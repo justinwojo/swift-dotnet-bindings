@@ -145,12 +145,17 @@ public struct ExistentialContainer0 : IExistentialContainer
     }
 
     /// <summary>
-    /// Unboxes an ExistentialContainer0 back to a C# object.
-    /// Uses the metadata pointer to determine the contained Swift type.
+    /// Unboxes an ExistentialContainer0 back to a C# object, borrowing it: the container keeps its
+    /// own reference to the value. Uses the metadata pointer to determine the contained Swift type.
+    /// Bool, the fixed-width integers, Float, Double and String read back as their C# values, and an
+    /// instance of a Swift class a binding registers reads back as its wrapper, which holds its own
+    /// reference.
     /// </summary>
     /// <param name="container">The existential container to unbox.</param>
     /// <returns>The contained value as a C# object.</returns>
-    /// <exception cref="NotSupportedException">Thrown if the contained type is not recognized.</exception>
+    /// <exception cref="NotSupportedException">
+    /// Thrown if the contained type has no C# reading; the message names the Swift type.
+    /// </exception>
     public static unsafe object Unbox(ExistentialContainer0 container)
     {
         var metadata = container.ObjectMetadata;
@@ -198,10 +203,80 @@ public struct ExistentialContainer0 : IExistentialContainer
             return swiftStr.ToString();
         }
 
+        if (TryUnboxFixedWidth(metadata, (byte*)&container, out var fixedWidth))
+            return fixedWidth;
+
+        // A class instance is stored as its reference in the first payload word. The container
+        // keeps its own reference; the wrapper takes another. Only a class a binding registered
+        // can be wrapped: its wrapper type is what the reference reads back as.
+        if (metadata.IsValid
+            && metadata.Kind is TypeMetadataKind.Class or TypeMetadataKind.ObjCClassWrapper
+            && SwiftClassRegistry.TryWrapBorrowedInstance(container.Payload0, out var instance))
+        {
+            return instance!;
+        }
+
         throw new NotSupportedException(
-            $"Cannot unbox ExistentialContainer0 with metadata handle 0x{metadata.Handle:X}. " +
-            $"Supported types: Bool, Int, Double, String.");
+            $"Cannot read a Swift 'Any' holding a value of type '{DescribeSwiftType(metadata)}'. " +
+            "An 'Any' reads back as Bool, a fixed-width integer, Float, Double or String, or as an " +
+            "instance of a Swift class a binding registers.");
     }
+
+    // The fixed-width numeric types a Swift 'Any' reads back as, beyond the Bool, Int, Int32,
+    // Double and String handled above. Each value fits the inline buffer and is stored at its
+    // start, so only its own bytes are read: the rest of the word was never written.
+    private static unsafe bool TryUnboxFixedWidth(TypeMetadata metadata, byte* value, out object result)
+    {
+        result = null!;
+        if (Is<byte>(metadata)) result = *value;
+        else if (Is<sbyte>(metadata)) result = *(sbyte*)value;
+        else if (Is<short>(metadata)) result = *(short*)value;
+        else if (Is<ushort>(metadata)) result = *(ushort*)value;
+        else if (Is<uint>(metadata)) result = *(uint*)value;
+        else if (Is<long>(metadata)) result = *(long*)value;
+        else if (Is<ulong>(metadata)) result = *(ulong*)value;
+        // Swift.UInt is pointer-width; it reads back as ulong, as Swift.Int reads back as long.
+        else if (Is<nuint>(metadata)) result = (ulong)*(nuint*)value;
+        else if (Is<float>(metadata)) result = *(float*)value;
+        else return false;
+        return true;
+
+        static bool Is<T>(TypeMetadata metadata) =>
+            TypeMetadata.Cache.TryGet(typeof(T), out var known) && metadata.Equals(known.Value);
+    }
+
+    /// <summary>
+    /// The fully qualified Swift name of the type <paramref name="metadata"/> describes, for an
+    /// error message. Falls back to the metadata's kind and address when the runtime cannot name it.
+    /// </summary>
+    internal static string DescribeSwiftType(TypeMetadata metadata)
+    {
+        if (metadata.Handle == IntPtr.Zero)
+            return "<no type metadata>";
+        try
+        {
+            var name = swift_getTypeName(metadata.Handle, qualified: true);
+            if (name.Data != IntPtr.Zero && name.Length > 0)
+                return Marshal.PtrToStringUTF8(name.Data, checked((int)name.Length));
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or OverflowException)
+        {
+        }
+        return $"{metadata.Kind} metadata 0x{metadata.Handle:X}";
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TypeNamePair
+    {
+        public IntPtr Data;
+        public nuint Length;
+    }
+
+    // The runtime entry point behind Swift's own _typeName(_:qualified:). It returns two words, in
+    // the same registers the C convention uses for a two-word struct on both arm64 and x86_64, and
+    // the name it points at stays owned by the runtime's cache.
+    [DllImport(KnownLibraries.SwiftCore, CallingConvention = CallingConvention.Cdecl)]
+    private static extern TypeNamePair swift_getTypeName(IntPtr type, [MarshalAs(UnmanagedType.U1)] bool qualified);
 
     /// <summary>
     /// Unboxes a container Swift handed over at +1, such as a getter's or a Swift closure's

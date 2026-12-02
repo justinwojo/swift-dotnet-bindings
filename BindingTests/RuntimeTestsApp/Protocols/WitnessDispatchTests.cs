@@ -103,6 +103,25 @@ public class BasicProtocolDispatchTests : TestBase
         AssertTrue((int)SwiftTaskStatus.Running != (int)SwiftTaskStatus.Pending, "TaskStatus Running and Pending raw values differ");
     }
 
+#pragma warning disable SB0001 // the direct Swift-convention import is the shape under test
+    /// <summary>
+    /// A frozen simple enum returned across the direct Swift-convention import: Swift returns its
+    /// one-byte tag, so a binding that reads a wider integer reads bits Swift never set.
+    /// </summary>
+    public void TestStatusEnumReturnedFromDirectImport()
+    {
+        using var seed = new SimpleStatusHandler(initialStatus: SwiftTaskStatus.Pending);
+        var handler = seed;
+        AssertEqual(SwiftTaskStatus.Running, TestLibFunctions.AdvanceStatus(ref handler), "Pending advances to Running");
+        AssertEqual(SwiftTaskStatus.Running, handler.GetCurrentStatus(), "The inout handler comes back holding Running");
+        var advanced = handler;
+        AssertEqual(SwiftTaskStatus.Completed, TestLibFunctions.AdvanceStatus(ref handler), "Running advances to Completed");
+        AssertEqual(SwiftTaskStatus.Completed, handler.GetCurrentStatus(), "The inout handler comes back holding Completed");
+        advanced.Dispose();
+        handler.Dispose();
+    }
+#pragma warning restore SB0001
+
     public void TestPriorityHandlerGetPriority()
     {
         using var handler = new SimplePriorityHandler(initialPriority: TaskPriority.High);

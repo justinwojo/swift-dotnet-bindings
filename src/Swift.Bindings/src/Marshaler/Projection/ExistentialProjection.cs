@@ -393,7 +393,9 @@ public class ExistentialProjection : ITypeProjection
         string expression;
         if (_isBareAny)
         {
-            expression = $"ExistentialContainer0.Unbox({resultName})";
+            // A returned `Any` is the callee's +1 container: unbox by copy and destroy it, as every
+            // other owned bare-Any read does. The borrowing Unbox would orphan that retain per call.
+            expression = $"global::Swift.Runtime.ExistentialContainer0.UnboxOwned({resultName})";
         }
         else
         {

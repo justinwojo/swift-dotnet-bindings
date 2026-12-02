@@ -97,6 +97,37 @@ internal class MethodMarshalPlanBuilder
     }
 
     /// <summary>
+    /// The <c>@_cdecl</c> result cleanup for a value of the C# generic parameter
+    /// <paramref name="csGenericParamName"/> read from the start of <c>_cdeclBuf</c>. The concrete
+    /// type is known only at run time, so the declared-semantics seam decides per carrier: an
+    /// adopting carrier keeps the buffer, a copying one leaves its <c>+1</c> to destroy, and an
+    /// inline read leaves only storage to free. Requires the result-live flag.
+    /// </summary>
+    private static string BuildGenericResultReleaseCleanup(string csGenericParamName) =>
+        $"if (!_cdeclResultLive) {{ NativeMemory.Free(_cdeclBuf); }} " +
+        $"else {{ TypeMetadata.TryGetTypeMetadata<{csGenericParamName}>(out var _ownedResultMeta); " +
+        $"if (global::Swift.Runtime.InteropServices.SwiftMarshal.ReleaseIndirectResultValue((IntPtr)_cdeclBuf, typeof({csGenericParamName}), _ownedResultMeta, valueEscapesSeam: true)) {{ NativeMemory.Free(_cdeclBuf); }} }}";
+
+    /// <summary>
+    /// Whether the Optional <paramref name="optionalSpec"/> wraps a bare generic parameter, and if so
+    /// its C# name. Uses the same projection test as the return emitter's generic-parameter arm, so
+    /// the cleanup and the read always agree on the shape.
+    /// </summary>
+    private bool TryGetDecomposedGenericInner(TypeSpec optionalSpec, out string csGenericParamName)
+    {
+        csGenericParamName = "";
+        if (OptionalMarshalClassifier.GetInnerSpec(optionalSpec) is not { } innerSpec)
+            return false;
+        var innerProjection = s_projectionFactory.Project(innerSpec,
+            _env.NewProjectionContext(isParameter: false, genericContext: _genericContext,
+                parentTypeDecl: _env.ParentDecl as TypeDecl));
+        if (innerProjection is not BlittableProjection { IsGenericParameter: true })
+            return false;
+        csGenericParamName = innerProjection.MarshalFromSwiftType;
+        return true;
+    }
+
+    /// <summary>
     /// Whether the managed read of an Optional existential return adopts the payload's +1, which
     /// decides whether the indirect-result buffer may simply be freed or still owes a value-witness
     /// destroy. Answers false for anything that is not an existential inner projection, so an
@@ -169,6 +200,7 @@ internal class MethodMarshalPlanBuilder
             ClosureHandleDeclarationLines = BuildClosureHandleDeclarationLines(),
             GenericArgumentMarshallingLines = BuildGenericArgumentMarshallingLines(),
             GenericInoutWritebackLines = BuildGenericInoutWritebackLines(),
+            UnreadDirectResultReleaseCode = BuildUnreadDirectResultReleaseCode(returnLocalName),
             WitnessTableStatements = BuildWitnessTableStatements(),
             PInvokeCallStatement = BuildPInvokeCallStatement(returnLocalName),
             ReturnLocalName = returnLocalName,
@@ -272,6 +304,75 @@ internal class MethodMarshalPlanBuilder
             lines.Add($"{csName} = SwiftMarshal.MarshalBorrowedValueFromSlot<{csTypeParamName}>((void*){payloadName}, {metadataName});");
         }
         return lines;
+    }
+
+    /// <summary>
+    /// Whether the body writes generic <c>inout</c> arguments back after the call. That writeback
+    /// materializes each argument through its carrier, which can throw, and it runs between the call
+    /// and the return read — so a result the call produced can be abandoned unread. Same predicate as
+    /// <see cref="BuildGenericInoutWritebackLines"/>.
+    /// </summary>
+    private bool HasGenericInoutWriteback =>
+        _env.MethodDecl.CSSignature.Skip(1).Any(a => a.IsGeneric && a.IsInOut);
+
+    /// <summary>
+    /// The release for an indirect result buffer the body abandons unread (see
+    /// <see cref="IndirectResultSetup.UnreadResultReleaseCode"/>): a value-witness destroy through
+    /// <paramref name="metadataExpr"/>, the metadata the buffer was sized from. Null when the member
+    /// has no throwing writeback, or when the buffer's layout is not the one that metadata describes:
+    /// a class-bound, <c>AnyObject</c>, <c>@objc</c> or boxed-error existential crosses in a compact
+    /// layout of its own, and destroying it as an opaque container would read past the cell.
+    /// </summary>
+    private string? BuildUnreadIndirectResultRelease(TypeSpec returnSpec, string bufferExpr, string metadataExpr)
+    {
+        if (!HasGenericInoutWriteback)
+            return null;
+        var protocolList = _env.ExistentialHandler.IsOptionalExistential(returnSpec)
+            ? _env.ExistentialHandler.UnwrapOptionalExistential(returnSpec)
+            : _env.ExistentialHandler.IsExistential(returnSpec)
+                ? _env.ExistentialHandler.ToProtocolListTypeSpec(returnSpec)
+                : null;
+        if ((_env.ExistentialHandler.IsOptionalExistential(returnSpec) || _env.ExistentialHandler.IsExistential(returnSpec))
+            && (protocolList == null
+                || ExistentialHandler.IsBoxedErrorExistential(protocolList)
+                || !(ExistentialHandler.IsZeroWitnessExistential(protocolList, _env.TypeDatabase)
+                     || _env.ExistentialHandler.HasOpaqueContainerLayout(protocolList))))
+            return null;
+        return $"global::Swift.Runtime.InteropServices.SwiftMarshal.DestroyWireBufferRetains((IntPtr){bufferExpr}, {metadataExpr});";
+    }
+
+    /// <summary>
+    /// The release for a directly returned result the body abandons unread (see
+    /// <see cref="SyncMethodPlan.UnreadDirectResultReleaseCode"/>). Two shapes are handled: a retained
+    /// object pointer (a Swift class or an Objective-C object, both returned at <c>+1</c> and released
+    /// through the unknown-object entry point that serves either), and a frozen struct with reference
+    /// fields returned in registers, whose lowered buffer is the Swift value itself and is destroyed
+    /// through its metadata. A Swift class's initializer and an Optional of a Swift class return the
+    /// same retained pointer, nil as null. A String or collection returned in registers is not
+    /// released here.
+    /// </summary>
+    private string? BuildUnreadDirectResultReleaseCode(string returnLocalName)
+    {
+        if (!HasGenericInoutWriteback || _requiresIndirectResult || _requiresSwiftAsync)
+            return null;
+        var releaseObject = $"if ({returnLocalName} != IntPtr.Zero) global::Swift.Runtime.Arc.UnknownObjectRelease({returnLocalName});";
+        if (_env.MethodDecl.IsConstructor)
+            return _env.MethodDecl.ParentDecl is ClassDecl { IsObjCRooted: false } ? releaseObject : null;
+        var returnArg = _env.MethodDecl.CSSignature.First();
+        if (!_env.MethodDecl.UsesCdeclWrapper
+            && MarshallingHelpers.IsOptionalSwiftClassReference(returnArg.SwiftTypeSpec, _env.MethodDecl.ParentDecl, _env.TypeDatabase))
+            return releaseObject;
+        if (returnArg.SwiftTypeSpec is not NamedTypeSpec returnNts || !returnNts.HasModule()
+            || !_env.TypeDatabase.TryGetTypeRecord(SwiftTypeName.FromTypeSpec(returnNts), out var returnRecord))
+            return null;
+        if (!_env.MethodDecl.UsesCdeclWrapper && ProjectReturn(returnArg) is FrozenWithMemoryProjection frozenReturn)
+            return $"global::Swift.Runtime.InteropServices.SwiftMarshal.DestroyWireBufferRetains((IntPtr)(&{returnLocalName}), "
+                + $"global::Swift.Runtime.TypeMetadata.GetTypeMetadataOrThrow<{frozenReturn.PublicType}>());";
+        if (returnRecord.Kind != TypeRecordKind.Class
+            && !MarshallingHelpers.IsObjCBridged(returnRecord)
+            && !MarshallingHelpers.IsObjCBridgeable(returnRecord))
+            return null;
+        return releaseObject;
     }
 
     /// <summary>
@@ -882,6 +983,10 @@ internal class MethodMarshalPlanBuilder
                 }
 
                 string allocCode;
+                // Set by each arm that sizes the buffer from a Swift metadata local, which is also
+                // the metadata that can destroy an unread result. A frozen blittable value holds no
+                // references and the decomposed Optional layout is a getter's, which never writes back.
+                string? unreadResultRelease = null;
                 if (isFrozenBlittable)
                 {
                     // Frozen blittable structs (CGSize, CGPoint, CGRect): plain C# structs with
@@ -951,6 +1056,7 @@ internal class MethodMarshalPlanBuilder
                             _cdeclBuf = NativeMemory.AllocZeroed(Math.Max((nuint){{_env.SyntheticLocals.ReturnMetadata}}.Size, 16));
                             var {{_env.SyntheticLocals.ResultPtr}} = (IntPtr)_cdeclBuf;
                             """;
+                        unreadResultRelease = BuildUnreadIndirectResultRelease(returnArg.SwiftTypeSpec, "_cdeclBuf", _env.SyntheticLocals.ReturnMetadata);
                     }
                     else if (returnArg.SwiftTypeSpec is TupleTypeSpec tupleSpec)
                     {
@@ -961,6 +1067,13 @@ internal class MethodMarshalPlanBuilder
                         var elementMetaCalls = new List<string>();
                         foreach (var element in tupleSpec.Elements)
                         {
+                            // A bare Any has no C# type that carries its metadata: its slot is the
+                            // zero-protocol existential container.
+                            if (WrapperEmitter.IsZeroWitnessTupleElement(element, _env.TypeDatabase))
+                            {
+                                elementMetaCalls.Add("TypeMetadata.GetExistentialTypeMetadata(0)");
+                                continue;
+                            }
                             var elemTypeName = GetTupleElementMetadataTypeName(element);
                             elementMetaCalls.Add($"TypeMetadata.GetTypeMetadataOrThrow<{elemTypeName}>()");
                         }
@@ -971,6 +1084,7 @@ internal class MethodMarshalPlanBuilder
                             _cdeclBuf = NativeMemory.Alloc((nuint){{_env.SyntheticLocals.ReturnMetadata}}.Size);
                             var {{_env.SyntheticLocals.ResultPtr}} = (IntPtr)_cdeclBuf;
                             """;
+                        unreadResultRelease = BuildUnreadIndirectResultRelease(returnArg.SwiftTypeSpec, "_cdeclBuf", _env.SyntheticLocals.ReturnMetadata);
                     }
                     else
                     {
@@ -979,6 +1093,7 @@ internal class MethodMarshalPlanBuilder
                             _cdeclBuf = NativeMemory.Alloc((nuint){{_env.SyntheticLocals.ReturnMetadata}}.Size);
                             var {{_env.SyntheticLocals.ResultPtr}} = (IntPtr)_cdeclBuf;
                             """;
+                        unreadResultRelease = BuildUnreadIndirectResultRelease(returnArg.SwiftTypeSpec, "_cdeclBuf", _env.SyntheticLocals.ReturnMetadata);
                     }
                 }
 
@@ -998,7 +1113,20 @@ internal class MethodMarshalPlanBuilder
                     !_env.MethodDecl.IsSubscriptAccessor &&
                     !ExistentialHandler.IsOptionalAnyErrorSpec(returnArg.SwiftTypeSpec) &&
                     OptionalMarshalClassifier.IsDecomposed(returnArg.SwiftTypeSpec, _env.TypeDatabase);
-                if (isDecomposedOptional)
+                if (isDecomposedOptional && TryGetDecomposedGenericInner(returnArg.SwiftTypeSpec, out var decomposedGenericParam))
+                {
+                    // Decomposed Optional<T> of a generic parameter: the concrete T is known only at
+                    // run time, so its carrier may adopt the inner payload (a non-frozen struct), copy
+                    // out of it (a frozen struct with references, a Swift collection) or read it
+                    // inline. Only the declared-semantics seam can release each correctly; assuming
+                    // adoption left a copying carrier's +1 and the buffer behind on every read. The
+                    // seam sees the inner payload at the buffer's start, exactly as for a bare T
+                    // result, and the return emitter clears the live flag on the None case, where
+                    // nothing was written.
+                    cleanupCode = BuildGenericResultReleaseCleanup(decomposedGenericParam);
+                    tracksResultLive = true;
+                }
+                else if (isDecomposedOptional)
                 {
                     // Decomposed Optional: the buffer is inner-payload + a separate hasValue byte
                     // (NOT an Optional<T> value-witness buffer), and the return emitter sets
@@ -1171,10 +1299,7 @@ internal class MethodMarshalPlanBuilder
                     // (Adopt: no free; a non-Swift T resolves to Inline: free, no destroy) and fixes the
                     // copy-out ones. valueEscapesSeam is true because MarshalFromSwift<T> hands the
                     // marshalled value straight back to the caller.
-                    cleanupCode =
-                        $"if (!_cdeclResultLive) {{ NativeMemory.Free(_cdeclBuf); }} " +
-                        $"else {{ TypeMetadata.TryGetTypeMetadata<{csGenericParamName}>(out var _ownedResultMeta); " +
-                        $"if (global::Swift.Runtime.InteropServices.SwiftMarshal.ReleaseIndirectResultValue((IntPtr)_cdeclBuf, typeof({csGenericParamName}), _ownedResultMeta, valueEscapesSeam: true)) {{ NativeMemory.Free(_cdeclBuf); }} }}";
+                    cleanupCode = BuildGenericResultReleaseCleanup(csGenericParamName);
                     tracksResultLive = true;
                 }
 
@@ -1184,7 +1309,8 @@ internal class MethodMarshalPlanBuilder
                     ReturnTypeName = allocTypeName,
                     AllocationCode = allocCode,
                     CleanupCode = cleanupCode,
-                    TracksResultLive = tracksResultLive && cleanupCode != null
+                    TracksResultLive = tracksResultLive && cleanupCode != null,
+                    UnreadResultReleaseCode = unreadResultRelease
                 };
             }
 
@@ -1204,6 +1330,7 @@ internal class MethodMarshalPlanBuilder
 
                 var allocBuilder = new System.Text.StringBuilder();
                 var cleanupBuilder = new System.Text.StringBuilder();
+                var unreadReleaseBuilder = new System.Text.StringBuilder();
                 for (int i = 0; i < elementCsTypes.Count; i++)
                 {
                     var elemCsType = elementCsTypes[i];
@@ -1218,6 +1345,13 @@ internal class MethodMarshalPlanBuilder
 
                     if (cleanupBuilder.Length > 0) cleanupBuilder.AppendLine();
                     cleanupBuilder.Append($"NativeMemory.Free({bufferVar});");
+
+                    var elementRelease = BuildUnreadIndirectResultRelease(tupleSpec.Elements[i], bufferVar, metaVar);
+                    if (elementRelease != null)
+                    {
+                        if (unreadReleaseBuilder.Length > 0) unreadReleaseBuilder.AppendLine();
+                        unreadReleaseBuilder.Append(elementRelease);
+                    }
                 }
 
                 return new IndirectResultSetup
@@ -1225,7 +1359,8 @@ internal class MethodMarshalPlanBuilder
                     IsConstructor = false,
                     ReturnTypeName = _wrapperSignature.ReturnType,
                     AllocationCode = allocBuilder.ToString(),
-                    CleanupCode = cleanupBuilder.ToString()
+                    CleanupCode = cleanupBuilder.ToString(),
+                    UnreadResultReleaseCode = unreadReleaseBuilder.Length > 0 ? unreadReleaseBuilder.ToString() : null
                 };
             }
 
@@ -1281,7 +1416,9 @@ internal class MethodMarshalPlanBuilder
                             var {{_env.SyntheticLocals.SwiftIndirectResult}} = new SwiftIndirectResult(_cdeclBuf);
                             """,
                         CleanupCode = swiftIndirectCleanup,
-                        TracksResultLive = swiftIndirectTracksResultLive
+                        TracksResultLive = swiftIndirectTracksResultLive,
+                        UnreadResultReleaseCode = BuildUnreadIndirectResultRelease(
+                            returnArg2.SwiftTypeSpec, "_cdeclBuf", _env.SyntheticLocals.ReturnMetadata)
                     };
                 }
             }
@@ -1397,7 +1534,12 @@ internal class MethodMarshalPlanBuilder
                     var {{_env.SyntheticLocals.SwiftIndirectResult}} = new SwiftIndirectResult(_cdeclBuf);
                     """,
                 CleanupCode = swiftIndirectCleanup,
-                TracksResultLive = swiftIndirectTracksResultLive && swiftIndirectCleanup != null
+                TracksResultLive = swiftIndirectTracksResultLive && swiftIndirectCleanup != null,
+                // An existential sized here is sized through its public spelling, not a container
+                // metadata, so only a non-existential result is destroyed through that metadata.
+                UnreadResultReleaseCode = _env.ExistentialHandler.IsExistential(returnArg2.SwiftTypeSpec)
+                    ? null
+                    : BuildUnreadIndirectResultRelease(returnArg2.SwiftTypeSpec, "_cdeclBuf", _env.SyntheticLocals.ReturnMetadata)
             };
         }
     }

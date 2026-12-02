@@ -208,8 +208,9 @@ namespace BindingsGeneration
             EmitConsumedNonCopyableParamCleanup(csWriter);
             EmitObjCExistentialConformerKeepAlive(csWriter);
 
-            // Write back inout generic params before error check (so mutations survive exceptions)
-            EmitGenericInoutWriteback(csWriter);
+            // Write back inout generic params before error check (so mutations survive exceptions).
+            // A class initializer's retained pointer is still unread here.
+            EmitGenericInoutWriteback(csWriter, releaseUnreadResult: isClassCdecl);
 
             // Check SwiftError if the constructor throws
             EmitSwiftError(csWriter);

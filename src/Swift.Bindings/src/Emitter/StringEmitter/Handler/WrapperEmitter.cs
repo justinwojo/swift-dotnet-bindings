@@ -326,8 +326,11 @@ namespace BindingsGeneration
             _syncPlan = builder.BuildSyncPlan();
             _needsUnsafeBody = _syncPlan.RequiresUnsafe;
 
-            // CdeclFrozenStruct params use stackalloc + byte* which require unsafe context
+            // CdeclFrozenStruct params (and an inout simple enum's buffer) use stackalloc + byte*,
+            // which require unsafe context
             if (_env.MethodDecl.CSSignature.Skip(1).Any(arg =>
+                    ClassifyCdeclInoutSimpleEnum(arg, _env, out _) == CdeclInoutSimpleEnum.Buffer)
+                || _env.MethodDecl.CSSignature.Skip(1).Any(arg =>
                     WrapperValidation.PassesFrozenStructByAddress(arg, _env) &&
                     !_env.BoundGenericsHandler.IsBoundGeneric(arg) &&
                     !_env.ClosureHandler.IsClosure(arg) &&
@@ -616,7 +619,7 @@ namespace BindingsGeneration
             EmitConsumedNonCopyableParamCleanup(csWriter);
             EmitInConventionOptionalCleanup(csWriter);
             EmitObjCExistentialConformerKeepAlive(csWriter);
-            EmitGenericInoutWriteback(csWriter);
+            EmitGenericInoutWriteback(csWriter, releaseUnreadResult: true);
             EmitSwiftError(csWriter, releaseUninitializedResult: true);
             EmitReturnConstructor(csWriter);
             EmitUnwrittenPayloadGuardEnd(csWriter, payloadWrittenFlag);
@@ -1059,7 +1062,7 @@ namespace BindingsGeneration
             EmitConsumedNonCopyableSelfCleanup(csWriter);
             EmitInConventionOptionalCleanup(csWriter);
             EmitObjCExistentialConformerKeepAlive(csWriter);
-            EmitGenericInoutWriteback(csWriter);
+            EmitGenericInoutWriteback(csWriter, releaseUnreadResult: true);
             EmitSwiftError(csWriter);
             EmitReturnMethod(csWriter);
             EmitRawBufferFixedEnd(csWriter);

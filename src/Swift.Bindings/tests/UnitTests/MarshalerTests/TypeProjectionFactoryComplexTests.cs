@@ -432,7 +432,7 @@ public class TypeProjectionFactoryComplexTests
         Assert.Equal("object", existential.PublicType);
         // Box/Unbox arm selected, exactly as for bare Any.
         Assert.Contains("ExistentialContainer0.Box", existential.GetParameterPlan("p").PInvokeExpression);
-        Assert.Contains("ExistentialContainer0.Unbox",
+        Assert.Contains("ExistentialContainer0.UnboxOwned",
             existential.GetReturnPlan("r", ReturnStrategy.Direct).PInvokeExpression);
 
         // The two source spellings use the same zero-witness ABI.

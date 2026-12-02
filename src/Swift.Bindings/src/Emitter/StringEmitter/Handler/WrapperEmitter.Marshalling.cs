@@ -1441,6 +1441,66 @@ namespace BindingsGeneration
         }
 
         /// <summary>
+        /// How a simple enum taken <c>inout</c> by a <c>@_cdecl</c> wrapper crosses: the wrapper takes
+        /// the address of the enum's Swift value, so the C# side hands over an address, never the
+        /// constant. Null for any other argument.
+        /// <list type="bullet">
+        /// <item><description><see cref="CdeclInoutSimpleEnum.CallerValue"/>: an enum stored as its raw
+        /// value (an <c>@objc</c> or imported one), whose C# value has Swift's bits at the same width:
+        /// the reference to the caller's own value is the address.</description></item>
+        /// <item><description><see cref="CdeclInoutSimpleEnum.Buffer"/>: any other enum, whose Swift
+        /// value is its case (the C# constant names the case, it is not the bytes): a buffer of the
+        /// enum's Swift size, written and read back through the enum's case codec.</description></item>
+        /// </list>
+        /// The P/Invoke signature, the body and its unsafe context all key off this one predicate.
+        /// </summary>
+        internal static CdeclInoutSimpleEnum? ClassifyCdeclInoutSimpleEnum(
+            ArgumentDecl argument, MethodEnvironment env, out TypeRecord? record)
+        {
+            record = null;
+            if (!argument.IsInOut || !env.MethodDecl.UsesCdeclWrapper || env.MethodDecl.IsAsync
+                || !env.TypeDatabase.TryGetTypeRecord(argument.SwiftTypeSpec, out var candidate)
+                || candidate.Kind != TypeRecordKind.Enum
+                || !candidate.Flags.HasFlag(TypeRecordFlags.SimpleEnum))
+                return null;
+            record = candidate;
+            return candidate.Flags.HasFlag(TypeRecordFlags.OptionSet) || SimpleEnumCrossing.CrossesAsRawValue(candidate)
+                ? CdeclInoutSimpleEnum.CallerValue
+                : CdeclInoutSimpleEnum.Buffer;
+        }
+
+        /// <summary>
+        /// The body half of <see cref="ClassifyCdeclInoutSimpleEnum"/>. The value going in passes
+        /// the enum's case floor first, exactly as a by-value argument does, so a case newer than the
+        /// running OS is refused in managed code rather than handed to Swift; the value Swift writes
+        /// back is Swift's own and is read as it is.
+        /// </summary>
+        private void EmitCdeclInoutSimpleEnum(CSharpWriter csWriter, ArgumentDecl argument, TypeRecord record, CdeclInoutSimpleEnum carrier)
+        {
+            var csName = NameProvider.GetMarshallingBaseName(argument);
+            var csTypeName = record.CSharpTypeName.FullyQualifiedName;
+            if (record.CaseFloorGuard != null)
+                csWriter.WriteLine($"{SimpleEnumCaseFloors.RequireAvailable(record, csName)};");
+            if (carrier == CdeclInoutSimpleEnum.CallerValue)
+                return;
+
+            // One stack byte at least: a one-case enum has no size and writes nothing, but the
+            // wrapper still needs an address to bind.
+            csWriter.WriteLines($$"""
+                var {{csName}}Metadata = TypeMetadata.GetTypeMetadataOrThrow<{{csTypeName}}>();
+                byte* {{csName}}Buffer = stackalloc byte[global::System.Math.Max((int){{csName}}Metadata.Size, 1)];
+                if ({{csName}}Metadata.Size != 0)
+                {
+                    var {{csName}}Span = new Span<byte>({{csName}}Buffer, (int){{csName}}Metadata.Size);
+                    SwiftMarshal.MarshalToSwift({{csName}}, ref {{csName}}Span);
+                }
+                IntPtr {{csName}}Ptr = (IntPtr){{csName}}Buffer;
+                """);
+            _cdeclFrozenStructInoutWritebacks.Add(
+                $"{csName} = SwiftMarshal.MarshalMovedValueFromSlot<{csTypeName}>({csName}Buffer, {csName}Metadata);");
+        }
+
+        /// <summary>
         /// Emits marshalling code for frozen struct parameters passed by address
         /// (<see cref="WrapperValidation.PassesFrozenStructByAddress"/>: @_cdecl wrappers, and
         /// native thunks for structs swiftcc passes indirectly).
@@ -1453,6 +1513,11 @@ namespace BindingsGeneration
         {
             foreach (var argument in _env.MethodDecl.CSSignature.Skip(1))
             {
+                if (ClassifyCdeclInoutSimpleEnum(argument, _env, out var enumRecord) is { } enumCarrier)
+                {
+                    EmitCdeclInoutSimpleEnum(csWriter, argument, enumRecord!, enumCarrier);
+                    continue;
+                }
                 if (!WrapperValidation.PassesFrozenStructByAddress(argument, _env))
                     continue;
 
@@ -2349,10 +2414,65 @@ namespace BindingsGeneration
         /// After a P/Invoke call, writes back modified generic inout payloads to the caller's ref parameters.
         /// Without this, mutations made by Swift to ref generic parameters would be lost.
         /// </summary>
-        private void EmitGenericInoutWriteback(CSharpWriter csWriter)
+        /// <remarks>
+        /// The writeback materializes each argument through its carrier, which can throw, and it runs
+        /// after the call produced its result but before the body reads it. Reading the result is what
+        /// hands its <c>+1</c> to a managed owner, so a method body passes
+        /// <paramref name="releaseUnreadResult"/> and a throwing writeback releases the result here —
+        /// the one point every owned result passes unread. The release runs only when Swift returned
+        /// normally (it wrote nothing otherwise) and clears the live flag, so the finally only frees
+        /// the storage. Constructors and failable factories own their results through paths of their own.
+        /// </remarks>
+        private void EmitGenericInoutWriteback(CSharpWriter csWriter, bool releaseUnreadResult = false)
         {
-            foreach (var line in _syncPlan.GenericInoutWritebackLines)
-                csWriter.WriteLine(line);
+            // An initializer's result buffer is the constructor's own, not the method setup's.
+            var indirect = _env.MethodDecl.IsConstructor ? null : _syncPlan.IndirectResultMethod;
+            var unreadRelease = !releaseUnreadResult || _syncPlan.GenericInoutWritebackLines.Count == 0
+                ? null
+                : indirect?.UnreadResultReleaseCode ?? _syncPlan.UnreadDirectResultReleaseCode;
+            if (unreadRelease != null)
+            {
+                // The flag is set from the error carrier right after the call; without one, the
+                // error carrier answers directly.
+                bool tracksLive = indirect?.UnreadResultReleaseCode != null && indirect.TracksResultLive;
+                var resultWritten = tracksLive ? "_cdeclResultLive" : _syncPlan.SwiftError?.SuccessCondition ?? "true";
+                csWriter.WriteLine("try");
+                csWriter.WriteLine("{");
+                csWriter.Indent++;
+                foreach (var line in _syncPlan.GenericInoutWritebackLines)
+                    csWriter.WriteLine(line);
+                csWriter.Indent--;
+                csWriter.WriteLine("}");
+                csWriter.WriteLine("catch");
+                csWriter.WriteLine("{");
+                csWriter.Indent++;
+                csWriter.WriteLine("// The result was never read, so nothing owns it yet: release it before the exception leaves.");
+                // With no error carrier the call cannot have failed, so the result is always there.
+                bool guarded = resultWritten != "true";
+                if (guarded)
+                {
+                    csWriter.WriteLine($"if ({resultWritten})");
+                    csWriter.WriteLine("{");
+                    csWriter.Indent++;
+                }
+                if (tracksLive)
+                    csWriter.WriteLine("_cdeclResultLive = false;");
+                foreach (var line in unreadRelease.Split('\n'))
+                    csWriter.WriteLine(line.TrimEnd('\r'));
+                if (guarded)
+                {
+                    csWriter.Indent--;
+                    csWriter.WriteLine("}");
+                }
+                csWriter.WriteLine("throw;");
+                csWriter.Indent--;
+                csWriter.WriteLine("}");
+            }
+            else
+            {
+                foreach (var line in _syncPlan.GenericInoutWritebackLines)
+                    csWriter.WriteLine(line);
+            }
             // Blittable frozen-struct inout readbacks, collected when their stack buffer was emitted.
             foreach (var line in _cdeclFrozenStructInoutWritebacks)
                 csWriter.WriteLine(line);
@@ -2410,5 +2530,15 @@ namespace BindingsGeneration
                 csWriter.WriteLine(line);
             csWriter.WriteLine();
         }
+    }
+
+    /// <summary>How a <c>@_cdecl</c> wrapper's <c>inout</c> simple enum crosses (<see cref="WrapperEmitter.ClassifyCdeclInoutSimpleEnum"/>).</summary>
+    internal enum CdeclInoutSimpleEnum
+    {
+        /// <summary>By reference to the caller's C# value, whose bits are Swift's.</summary>
+        CallerValue,
+
+        /// <summary>Through a buffer of the enum's Swift size, written and read by case.</summary>
+        Buffer,
     }
 }

@@ -66,6 +66,41 @@ public class FlooredEnumCaseTests : TestBase
     }
 
     /// <summary>
+    /// An <c>inout</c> enum argument is refused exactly as a by-value one is. The <c>@objc</c> enum is
+    /// stored as its raw value, so Swift would accept the unknown case without trapping; the Swift
+    /// raw-value enum would trap. Fixture: EdgeCases/FlooredEnumInOut.swift.
+    /// </summary>
+    public void TestFlooredCaseAsInOutArgument_RefusesBeforeSwift()
+    {
+        var objcFuture = Enum.Parse<FlooredObjCLevel>("Future");
+        AssertRefused(() => TestLibFunctions.FlooredObjCLevelRawValue(objcFuture), "A by-value @objc enum argument");
+        var level = objcFuture;
+        AssertRefused(() => TestLibFunctions.FlooredObjCLevelInOutRawValue(ref level), "An inout @objc enum argument");
+        AssertEqual(objcFuture, level, "A refused inout @objc enum argument is left as it was");
+        var mode = Future;
+        AssertRefused(() => TestLibFunctions.FlooredCaseModeInOutRawValue(ref mode), "An inout raw-value enum argument");
+        AssertEqual(Future, mode, "A refused inout raw-value enum argument is left as it was");
+    }
+
+    /// <summary>
+    /// An available case crosses <c>inout</c> as the value Swift reads, and the case Swift writes back
+    /// arrives in the caller's variable.
+    /// </summary>
+    public void TestAvailableCasesAsInOutArgument_RoundTrip()
+    {
+        var level = FlooredObjCLevel.Low;
+        AssertEqual((nint)0, TestLibFunctions.FlooredObjCLevelInOutRawValue(ref level), "Swift reads the inout @objc enum's value");
+        AssertEqual(FlooredObjCLevel.Mid, level, "Swift's write to the inout @objc enum comes back");
+        level = FlooredObjCLevel.Mid;
+        AssertEqual((nint)1, TestLibFunctions.FlooredObjCLevelInOutRawValue(ref level), "A second inout @objc enum value reaches Swift");
+
+        var mode = Enhanced;
+        AssertEqual(1, TestLibFunctions.FlooredCaseModeInOutRawValue(ref mode), "Swift reads the inout raw-value enum's case");
+        AssertEqual(FlooredCaseMode.Standard, mode, "Swift's write to the inout raw-value enum comes back");
+        AssertEqual(0, TestLibFunctions.FlooredCaseModeInOutRawValue(ref mode), "The written-back case crosses again");
+    }
+
+    /// <summary>
     /// A floored case Swift returns (the test lib has it on every OS) is projected as a plain value:
     /// the return direction neither throws nor traps.
     /// </summary>

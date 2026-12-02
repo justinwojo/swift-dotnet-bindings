@@ -10,13 +10,24 @@ namespace BindingsGeneration;
 internal class AccessorGetterConversionVisitor : IProjectionVisitor<(string? conversion, bool requiresDisposal)>
 {
     private readonly string _resultExpr;
-    public AccessorGetterConversionVisitor(string resultExpr) => _resultExpr = resultExpr;
+    private readonly bool _optionalIsDecomposed;
+
+    /// <param name="resultExpr">The accessor call (or the local holding its result).</param>
+    /// <param name="optionalIsDecomposed">
+    /// True when the accessor is a decomposed Optional getter, which already returns the inner value
+    /// as a C# nullable rather than a <c>SwiftOptional&lt;T&gt;</c> carrier.
+    /// </param>
+    public AccessorGetterConversionVisitor(string resultExpr, bool optionalIsDecomposed = false)
+    {
+        _resultExpr = resultExpr;
+        _optionalIsDecomposed = optionalIsDecomposed;
+    }
 
     public (string?, bool) Visit(StringProjection p) => ($"{_resultExpr}.ToString()", true);
     public (string?, bool) Visit(DataProjection p) => ($"{_resultExpr}.ToByteArray()", false);
     public (string?, bool) Visit(NativeRemappedProjection p) => ($"{_resultExpr}.{p.ToConversionMethod}()", p.RequiresDisposal);
     public (string?, bool) Visit(DateProjection p) => ($"{DateProjection.SwiftEpoch}.AddSeconds({_resultExpr})", false);
-    public (string?, bool) Visit(OptionalProjection p) => OptionalAccessorGetterConversion(p, _resultExpr);
+    public (string?, bool) Visit(OptionalProjection p) => OptionalAccessorGetterConversion(p, _resultExpr, _optionalIsDecomposed);
     public (string?, bool) Visit(ArrayProjection p) => ArrayGetterConversion(p, _resultExpr);
     public (string?, bool) Visit(DictionaryProjection p) => DictGetterConversion(p, _resultExpr);
     public (string?, bool) Visit(SetProjection p) => SetGetterConversion(p, _resultExpr);
@@ -98,9 +109,10 @@ internal class AccessorGetterConversionVisitor : IProjectionVisitor<(string? con
         return (null, false);
     }
 
-    internal static (string?, bool) OptionalAccessorGetterConversion(OptionalProjection opt, string resultExpr)
+    internal static (string?, bool) OptionalAccessorGetterConversion(OptionalProjection opt, string resultExpr,
+        bool optionalIsDecomposed = false)
     {
-        return opt.InnerProjection.Accept(new OptionalAccessorGetterVisitor(resultExpr));
+        return opt.InnerProjection.Accept(new OptionalAccessorGetterVisitor(resultExpr, optionalIsDecomposed));
     }
 
     internal static (string?, bool) OptionalContainerGetterConversion(
@@ -137,7 +149,13 @@ internal class AccessorGetterConversionVisitor : IProjectionVisitor<(string? con
 internal class OptionalAccessorGetterVisitor : IProjectionVisitor<(string? conversion, bool requiresDisposal)>
 {
     private readonly string _resultExpr;
-    public OptionalAccessorGetterVisitor(string resultExpr) => _resultExpr = resultExpr;
+    private readonly bool _optionalIsDecomposed;
+
+    public OptionalAccessorGetterVisitor(string resultExpr, bool optionalIsDecomposed = false)
+    {
+        _resultExpr = resultExpr;
+        _optionalIsDecomposed = optionalIsDecomposed;
+    }
 
     // SwiftString is a managed CLASS, so SwiftOptional<T>'s `implicit operator T?` yields a genuine
     // null for None here and `?.` short-circuits correctly.
@@ -189,10 +207,16 @@ internal class OptionalAccessorGetterVisitor : IProjectionVisitor<(string? conve
     public (string?, bool) Visit(ObjCRootedClassProjection p) =>
         ($"({_resultExpr} == IntPtr.Zero ? null : {MarshallingHelpers.FormatObjCBridgeCall(p.PublicType, _resultExpr, ownsReference: true)})", false);
 
-    // Default: cast to nullable public type.
-    // Generic param: accessor already returns TValue? directly via decomposed buffer path
-    // (UsesCdeclPropertyWrapper + IsDecomposed), so no SwiftOptional wrap is needed.
-    public (string?, bool) Visit(BlittableProjection p) => p.IsGenericParameter ? (null, false) : DefaultCast(p);
+    // Generic param: a decomposed getter (UsesCdeclPropertyWrapper + IsDecomposed) already returns
+    // TValue? from its (payload, hasValue) buffers, so there is nothing to convert. Any other route
+    // (a direct Swift-convention getter, a subscript) returns the SwiftOptional<TValue> carrier,
+    // which owns a +1 of the payload: reading it through the implicit TValue? conversion copies the
+    // payload out and abandons the carrier to its finalizer, so the payload's release waits on a GC.
+    // Bind it (requiresDisposal) and copy the value out of it, so the carrier is released on return.
+    // `.Some` is an independent copy, so it outlives the carrier.
+    public (string?, bool) Visit(BlittableProjection p) => p.IsGenericParameter
+        ? (_optionalIsDecomposed ? (null, false) : ($"({_resultExpr}?.HasValue == true ? {_resultExpr}.Some : default)", true))
+        : DefaultCast(p);
     public (string?, bool) Visit(BoolProjection p) => DefaultCast(p);
     public (string?, bool) Visit(SimpleEnumProjection p) => DefaultCast(p);
     public (string?, bool) Visit(FrozenWithMemoryProjection p) => DefaultCast(p);

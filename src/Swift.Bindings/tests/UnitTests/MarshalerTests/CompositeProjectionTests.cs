@@ -740,4 +740,37 @@ public class CompositeProjectionTests
     }
 
     #endregion
+
+    #region Optional generic-parameter getter
+
+    /// <summary>
+    /// A getter of an Optional generic parameter returns the <c>SwiftOptional&lt;T&gt;</c> carrier on
+    /// every route except the decomposed one, and the carrier owns a +1 of the payload. The
+    /// conversion binds it for disposal and copies the value out, so the payload is released when
+    /// the getter returns rather than when a collection gets round to the carrier. The decomposed
+    /// route already returns <c>T?</c> and converts nothing.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OptionalGenericParameterGetter_DisposesTheCarrierUnlessDecomposed(bool decomposed)
+    {
+        var optional = new OptionalProjection(new BlittableProjection("TValue", isGenericParameter: true));
+
+        var (conversion, requiresDisposal) =
+            AccessorGetterConversionVisitor.OptionalAccessorGetterConversion(optional, "__ret", decomposed);
+
+        if (decomposed)
+        {
+            Assert.Null(conversion);
+            Assert.False(requiresDisposal);
+            return;
+        }
+        Assert.True(requiresDisposal);
+        Assert.NotNull(conversion);
+        Assert.Contains("__ret.Some", conversion!);
+        Assert.Contains("__ret?.HasValue == true", conversion);
+    }
+
+    #endregion
 }

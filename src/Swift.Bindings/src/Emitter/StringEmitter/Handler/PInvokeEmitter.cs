@@ -933,6 +933,18 @@ namespace BindingsGeneration
                 {
                     if (argumentTypeRecord.Flags.HasFlag(TypeRecordFlags.SimpleEnum))
                     {
+                        // A @_cdecl wrapper takes an inout simple enum by address, never as the constant.
+                        var inoutCarrier = WrapperEmitter.ClassifyCdeclInoutSimpleEnum(argument, _env, out _);
+                        if (inoutCarrier == CdeclInoutSimpleEnum.CallerValue)
+                        {
+                            AddParameter(argumentTypeRecord.CSharpTypeName.FullyQualifiedName, csName, inoutModifier);
+                            continue;
+                        }
+                        if (inoutCarrier == CdeclInoutSimpleEnum.Buffer)
+                        {
+                            AddParameter(new MarshalledType.CdeclFrozenStruct(argumentTypeRecord.CSharpTypeName.FullyQualifiedName), csName);
+                            continue;
+                        }
                         var directCarrier = DirectSwiftCallLowering.IsDirectSwiftCall(_env)
                             ? DirectSwiftCallLowering.ClassifySimpleEnum(argumentTypeRecord, argument.IsInOut)
                             : DirectSimpleEnumCarrier.UnderlyingValue;

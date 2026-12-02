@@ -1262,6 +1262,100 @@ public class MethodMarshalPlanBuilderTests
         Assert.DoesNotContain("MarshalFromSwift<", writeback);
     }
 
+    /// <summary>
+    /// The generic write-back runs after the call and can throw while the result is still unread, so
+    /// each owning result shape carries the release that throwing exit runs: a retained object pointer
+    /// returned directly, a frozen struct's lowered buffer returned in registers, and an indirect
+    /// result buffer. Without a write-back there is no such exit and no release.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void UnreadResultRelease_DirectClassReturn_ReleasesTheRetainedPointerOnlyBehindAWriteback(bool isInOut)
+    {
+        var (typeDb, module) = CreateTypeDatabaseWithModule("Container");
+        RegisterType(module, "TestModule.Widget", "TestModule", "Widget",
+            TypeRecordFlags.RequiresMemoryManagement, TypeRecordKind.Class);
+        var (env, wrapperSig, pInvokeSig) = CreateGenericMethodSetup(
+            isInOut, new NamedTypeSpec("TestModule.Widget"), typeDb);
+        var plan = BuildPlan(env, wrapperSig, pInvokeSig);
+
+        if (!isInOut)
+        {
+            Assert.Null(plan.UnreadDirectResultReleaseCode);
+            return;
+        }
+        Assert.NotNull(plan.UnreadDirectResultReleaseCode);
+        Assert.Contains($"Arc.UnknownObjectRelease({plan.ReturnLocalName})", plan.UnreadDirectResultReleaseCode!);
+    }
+
+    /// <summary>
+    /// An Optional of a Swift class is the same single retained pointer, nil as null; a class's
+    /// initializer returns the new instance that way too.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UnreadResultRelease_OptionalClassOrInitializer_ReleasesTheRetainedPointer(bool isConstructor)
+    {
+        var (typeDb, module) = CreateTypeDatabaseWithModule("Container");
+        RegisterType(module, "TestModule.Widget", "TestModule", "Widget",
+            TypeRecordFlags.RequiresMemoryManagement, TypeRecordKind.Class);
+        var returnType = isConstructor
+            ? new NamedTypeSpec("TestModule.Container")
+            : new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("TestModule.Widget"));
+        var (env, wrapperSig, pInvokeSig) = CreateGenericMethodSetup(
+            isInOut: true, returnType, typeDb, isConstructor);
+        var plan = BuildPlan(env, wrapperSig, pInvokeSig);
+
+        Assert.NotNull(plan.UnreadDirectResultReleaseCode);
+        Assert.Contains($"{plan.ReturnLocalName} != IntPtr.Zero", plan.UnreadDirectResultReleaseCode!);
+        Assert.Contains($"Arc.UnknownObjectRelease({plan.ReturnLocalName})", plan.UnreadDirectResultReleaseCode);
+    }
+
+    [Fact]
+    public void UnreadResultRelease_DirectFrozenStructWithMemory_DestroysTheLoweredBuffer()
+    {
+        var (typeDb, module) = CreateTypeDatabaseWithModule("Container");
+        RegisterType(module, "TestModule.Label", "TestModule", "Label",
+            TypeRecordFlags.Frozen | TypeRecordFlags.RequiresMemoryManagement, TypeRecordKind.Struct);
+        var (env, wrapperSig, pInvokeSig) = CreateGenericMethodSetup(
+            isInOut: true, new NamedTypeSpec("TestModule.Label"), typeDb);
+        var plan = BuildPlan(env, wrapperSig, pInvokeSig);
+
+        Assert.NotNull(plan.UnreadDirectResultReleaseCode);
+        Assert.Contains($"DestroyWireBufferRetains((IntPtr)(&{plan.ReturnLocalName})", plan.UnreadDirectResultReleaseCode!);
+        Assert.Contains("GetTypeMetadataOrThrow<TestModule.Label>", plan.UnreadDirectResultReleaseCode);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void UnreadResultRelease_IndirectResult_DestroysTheBufferValueOnlyBehindAWriteback(bool isInOut)
+    {
+        var (typeDb, module) = CreateTypeDatabaseWithModule("Container");
+        RegisterType(module, "TestModule.Record", "TestModule", "Record",
+            TypeRecordFlags.RequiresMemoryManagement, TypeRecordKind.Struct);
+        var (env, wrapperSig, pInvokeSig) = CreateGenericMethodSetup(
+            isInOut, new NamedTypeSpec("TestModule.Record"), typeDb);
+        var plan = BuildPlan(env, wrapperSig, pInvokeSig, requiresIndirectResult: true);
+
+        Assert.NotNull(plan.IndirectResultMethod);
+        Assert.Null(plan.UnreadDirectResultReleaseCode);
+        if (!isInOut)
+        {
+            Assert.Null(plan.IndirectResultMethod!.UnreadResultReleaseCode);
+            return;
+        }
+        // The release destroys the value only; the buffer stays with the cleanup, which frees it
+        // once the live flag the catch clears says nothing owns it.
+        var release = plan.IndirectResultMethod!.UnreadResultReleaseCode;
+        Assert.NotNull(release);
+        Assert.Contains("DestroyWireBufferRetains((IntPtr)_cdeclBuf", release!);
+        Assert.DoesNotContain("NativeMemory.Free", release);
+        Assert.True(plan.IndirectResultMethod.TracksResultLive);
+    }
+
     #endregion
 
     #region FixedBlock Tests
@@ -1429,21 +1523,22 @@ public class MethodMarshalPlanBuilderTests
     }
 
     private static (MethodEnvironment env, Signature wrapperSig, Signature pInvokeSig)
-        CreateGenericMethodSetup(bool isInOut = false)
+        CreateGenericMethodSetup(bool isInOut = false, TypeSpec? returnType = null, TypeDatabase? typeDatabase = null,
+            bool isConstructor = false)
     {
         var moduleDecl = CreateModuleDecl();
         var classDecl = CreateClassDecl("Container", moduleDecl);
-        var typeDb = CreateTypeDatabase("Container");
+        var typeDb = typeDatabase ?? CreateTypeDatabase("Container");
 
         var method = new MethodDecl
         {
             Name = "process",
             MangledName = "$s10TestModule9Container7processSiyF",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
+            MethodType = isConstructor ? MethodType.Static : MethodType.Instance,
+            IsConstructor = isConstructor,
             CSSignature = new List<ArgumentDecl>
             {
-                CreateArg("", TupleTypeSpec.Empty, moduleDecl),
+                CreateArg("", returnType ?? TupleTypeSpec.Empty, moduleDecl),
                 new ArgumentDecl
                 {
                     Name = "item",
@@ -1899,17 +1994,20 @@ public class MethodMarshalPlanBuilderTests
             });
     }
 
-    [Fact]
-    public void IndirectResult_CdeclTupleReturn_UsesGetTupleTypeMetadataFromElements()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void IndirectResult_CdeclTupleReturn_UsesGetTupleTypeMetadataFromElements(bool firstIsAny)
     {
         // Tuple returns through @_cdecl must use GetTupleTypeMetadataFromElements()
         // instead of GetTypeMetadataOrThrow<ValueTuple<...>>() because the latter
-        // uses MakeGenericMethod which gets trimmed on NativeAOT.
+        // uses MakeGenericMethod which gets trimmed on NativeAOT. A bare Any element has no C#
+        // type carrying its metadata, so its slot is sized by the zero-protocol existential.
         var moduleDecl = CreateModuleDecl();
         var classDecl = CreateClassDecl("Calculator", moduleDecl);
         var tupleSpec = new TupleTypeSpec(new List<TypeSpec>
         {
-            new NamedTypeSpec("Swift.Int"),
+            new NamedTypeSpec(firstIsAny ? "Swift.Any" : "Swift.Int"),
             new NamedTypeSpec("Swift.Int")
         });
         var method = new MethodDecl
@@ -1946,6 +2044,11 @@ public class MethodMarshalPlanBuilderTests
         // Must use NativeAOT-safe tuple metadata, not the generic path
         Assert.Contains("GetTupleTypeMetadataFromElements", plan.IndirectResultMethod!.AllocationCode);
         Assert.DoesNotContain("GetTypeMetadataOrThrow<ValueTuple", plan.IndirectResultMethod.AllocationCode);
+        if (firstIsAny)
+        {
+            Assert.Contains("TypeMetadata.GetExistentialTypeMetadata(0)", plan.IndirectResultMethod.AllocationCode);
+            Assert.DoesNotContain("AnyType", plan.IndirectResultMethod.AllocationCode);
+        }
     }
 
     #endregion

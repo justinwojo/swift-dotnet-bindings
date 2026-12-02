@@ -465,31 +465,23 @@ namespace BindingsGeneration
                             return;
                         }
 
-                        // Unconstrained generic param TValue: the buffer's contents differ by kind.
-                        //   * Frozen value-type struct (C# struct): bytes ARE the struct payload.
-                        //     NewFromPayload dereferences resultPtr; the temp buffer is freed in finally.
-                        //   * ISwiftStruct (non-frozen Swift struct emitted as C# class with SafeHandle):
-                        //     bytes are the struct payload, but NewFromPayload TAKES OWNERSHIP of the
-                        //     buffer (stores it in SwiftSafeHandle). Suppress the finally-free.
-                        //   * ISwiftObject class: the buffer holds a single heap pointer (with retain).
-                        //     NewFromPayload expects that heap pointer, not the buffer address.
-                        // Dispatch on type at runtime.
+                        // Unconstrained generic param TValue: read the inner exactly as a bare T result
+                        // is read — a true Swift class's buffer holds its heap pointer, every other
+                        // carrier reads the payload at the buffer's start. What the read did to the
+                        // buffer (adopted it, copied out of it, read it inline) is the carrier's
+                        // declared semantics, which the plan's cleanup releases by. None wrote no
+                        // value, so it clears the live flag and the cleanup only frees the storage.
                         if (optProj.InnerProjection is BlittableProjection blitGeneric && blitGeneric.IsGenericParameter)
                         {
                             csWriter.WriteLines($$"""
                                 unsafe {
                                     {{OptionalMarshalClassifier.CSharpReadHasValue(HasValuePtrName)}}
-                                    {{OptionalMarshalClassifier.CSharpHasValueNullCheck()}}
-                                    if (typeof({{innerType}}).IsValueType) {
-                                        return SwiftMarshal.MarshalFromSwift<{{innerType}}>({{ResultPtrName}});
-                                    } else if (typeof(global::Swift.Runtime.ISwiftStruct).IsAssignableFrom(typeof({{innerType}}))) {
-                                        var _result = SwiftMarshal.MarshalFromSwift<{{innerType}}>({{ResultPtrName}});
-                                        _cdeclBuf = null; // NewFromPayload took ownership
-                                        return _result;
-                                    } else {
+                                    if ({{OptionalMarshalClassifier.CSharpHasValueLocal}} == 0) { _cdeclResultLive = false; return default; }
+                                    if (!typeof({{innerType}}).IsValueType && typeof(global::Swift.Runtime.ISwiftObject).IsAssignableFrom(typeof({{innerType}})) && !typeof(global::Swift.Runtime.ISwiftStruct).IsAssignableFrom(typeof({{innerType}}))) {
                                         IntPtr _classHandle = *(IntPtr*){{ResultPtrName}};
                                         return SwiftMarshal.MarshalFromSwift<{{innerType}}>(_classHandle);
                                     }
+                                    return SwiftMarshal.MarshalFromSwift<{{innerType}}>({{ResultPtrName}});
                                 }
                                 """);
                             return;
@@ -1499,12 +1491,15 @@ namespace BindingsGeneration
         /// String, Data), the inline data may be larger than IntPtr and NewFromPayload expects
         /// a pointer TO the data.
         /// </summary>
-        private bool IsTupleElementInlineValue(TypeSpec element)
+        internal bool IsTupleElementInlineValue(TypeSpec element)
         {
             // String (16 bytes) and Data (16 bytes) are inline value types
             if (MarshallingHelpers.IsSwiftString(element))
                 return true;
             if (element is NamedTypeSpec dataCheck && dataCheck.Name == "Foundation.Data")
+                return true;
+            // A bare Any is its whole 32-byte container, stored in the slot.
+            if (IsZeroWitnessTupleElement(element))
                 return true;
 
             if (element is NamedTypeSpec named)
@@ -1538,6 +1533,19 @@ namespace BindingsGeneration
             // Default to dereference (pointer) for unknown/generic types.
             return false;
         }
+
+        /// <summary>
+        /// A tuple element that crosses as an <c>ExistentialContainer0</c>: a bare <c>Any</c>, or a
+        /// composition of marker protocols only.
+        /// </summary>
+        internal static bool IsZeroWitnessTupleElement(TypeSpec element, ITypeDatabase typeDatabase) => element switch
+        {
+            NamedTypeSpec { Name: "Swift.Any", GenericParameters.Count: 0 } => true,
+            ProtocolListTypeSpec protocols => ExistentialHandler.IsZeroWitnessExistential(protocols, typeDatabase),
+            _ => false,
+        };
+
+        private bool IsZeroWitnessTupleElement(TypeSpec element) => IsZeroWitnessTupleElement(element, _env.TypeDatabase);
 
         /// <summary>
         /// Gets the C# type name for a tuple element.
@@ -1625,6 +1633,12 @@ namespace BindingsGeneration
             string ReadElement(string type) => ownedInlineSlot
                 ? $"SwiftMarshal.MarshalMovedValueFromSlot<{type}>((void*){itemName}, TypeMetadata.GetTypeMetadataOrThrow<{type}>())"
                 : $"SwiftMarshal.MarshalFromSwift<{type}>({itemName})";
+
+            // A bare Any in an owned slot: the slot holds the container at +1, so it is unboxed and
+            // destroyed in one step. Reading it as a pointer would treat the payload's first word as
+            // an address, and copying it out alone would leave the payload's reference behind.
+            if (ownedInlineSlot && IsZeroWitnessTupleElement(element))
+                return $"var {resultName} = global::Swift.Runtime.ExistentialContainer0.UnboxOwned(*(global::Swift.Runtime.ExistentialContainer0*){itemName});";
 
             // Handle generic type parameters (τ_0_0 → T) — received as IntPtr from heap-allocated buffer.
             // Use SwiftMarshal.MarshalFromSwift<T> which resolves via type metadata at runtime.

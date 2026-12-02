@@ -64,6 +64,72 @@ public class MethodHandlerOutputTests
         BorrowedOwnerAssert.HeldAfter(csOutput, "variant.Payload.DangerousGetHandle()", "variant");
     }
 
+    /// <summary>
+    /// A <c>@_cdecl</c> wrapper takes an <c>inout</c> simple enum by address, so the C# side hands it
+    /// an address, never the constant: the caller's own value when its bits are Swift's (an enum
+    /// stored as its raw value), otherwise a buffer written and read back through the case codec.
+    /// Either way the value going in passes the enum's case floor first, as a by-value one does.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Emit_InOutSimpleEnumThroughWrapper_CrossesByAddressBehindTheCaseFloor(bool storedAsRawValue)
+    {
+        var typeDatabase = CreateTypeDatabase();
+        var testModule = new ModuleTypeDatabase("TestModule.Enums", "/tmp/TestModule.dylib");
+        testModule.RegisterType(
+            SwiftTypeName.FromModuleQualifiedName("TestModule.Level"),
+            new TypeRecord
+            {
+                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "Level"),
+                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Level"),
+                MetadataAccessor = "$s10TestModule5LevelOMa",
+                Flags = TypeRecordFlags.SimpleEnum | (storedAsRawValue ? TypeRecordFlags.None : TypeRecordFlags.Frozen),
+                Kind = TypeRecordKind.Enum,
+                RawValueTypeName = "Swift.Int",
+                RawValueCrossesAsCaseTag = !storedAsRawValue,
+                HasCaseFloorGuard = true,
+            });
+        typeDatabase.AddModuleDatabase(testModule);
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var parentDecl = CreateClassDecl("Loader", moduleDecl);
+        var method = CreateMethodDecl(
+            name: "touch",
+            parentDecl: parentDecl,
+            moduleDecl: moduleDecl,
+            returnType: new NamedTypeSpec("Swift.Int"),
+            isAsync: false,
+            throws: false,
+            methodType: MethodType.Static);
+        var level = CreateArgument("level", new NamedTypeSpec("TestModule.Level"), moduleDecl);
+        level.IsInOut = true;
+        method.CSSignature.Add(level);
+        method.WrapperStrategy = WrapperStrategy.CdeclMethod;
+
+        var (csOutput, swiftOutput) = EmitMethod(method, typeDatabase);
+
+        Assert.Contains("UnsafeMutableRawPointer", swiftOutput);
+        Assert.Contains("__LevelCaseFloors.Require(level);", csOutput);
+        Assert.DoesNotContain("(long)global::TestModule.__LevelCaseFloors", csOutput);
+        if (storedAsRawValue)
+        {
+            Assert.Contains("PInvoke_touch_D2A28789(ref TestModule.Level level)", csOutput);
+            Assert.Contains("PInvoke_touch_D2A28789(ref level)", csOutput);
+            Assert.DoesNotContain("stackalloc", csOutput);
+        }
+        else
+        {
+            Assert.Contains("stackalloc byte[global::System.Math.Max((int)levelMetadata.Size, 1)]", csOutput);
+            Assert.Contains("SwiftMarshal.MarshalToSwift(level, ref levelSpan)", csOutput);
+            Assert.Contains("PInvoke_touch_D2A28789(IntPtr level)", csOutput);
+            Assert.Contains("PInvoke_touch_D2A28789(levelPtr)", csOutput);
+            Assert.Contains("level = SwiftMarshal.MarshalMovedValueFromSlot<TestModule.Level>(levelBuffer, levelMetadata);", csOutput);
+            Assert.True(csOutput.IndexOf("MarshalMovedValueFromSlot", StringComparison.Ordinal)
+                > csOutput.IndexOf("PInvoke_", csOutput.IndexOf("levelPtr", StringComparison.Ordinal), StringComparison.Ordinal),
+                "the value Swift wrote is read back after the call");
+        }
+    }
+
     [Fact]
     public void Emit_ActorAsyncMethod_ReturnsTaskWithAsyncSuffix()
     {
@@ -1173,9 +1239,11 @@ public class MethodHandlerOutputTests
 
         var (csOutput, _) = EmitMethod(method, typeDatabase);
 
-        // Bare Any uses ExistentialContainer0.Unbox() to convert the container to a C# object.
+        // Bare Any converts the container to a C# object. The returned container is the callee's
+        // +1, so it is unboxed by copy and destroyed (UnboxOwned), never borrowed (Unbox).
         // No proxy wrapping — bare Any has no protocols, so no proxy class.
-        Assert.Matches(@"ExistentialContainer0\.Unbox\(\w+\)", csOutput);
+        Assert.Matches(@"ExistentialContainer0\.UnboxOwned\(\w+\)", csOutput);
+        Assert.DoesNotMatch(@"ExistentialContainer0\.Unbox\(\w+\)", csOutput);
         Assert.DoesNotContain("Proxy(result)", csOutput);
     }
 

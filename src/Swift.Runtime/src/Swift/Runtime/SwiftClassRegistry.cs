@@ -127,6 +127,44 @@ internal static class SwiftClassRegistry
         return null;
     }
 
+    /// <summary>
+    /// Wraps a <b>borrowed</b> class instance reference (one held by a container the caller still
+    /// owns) as the instance's most-derived registered wrapper, which takes its own <c>+1</c>. A C#
+    /// subclass instance comes back as its tracked managed peer. Returns false, leaving the
+    /// reference's count unchanged, when no bound class sits on the instance's class chain.
+    /// </summary>
+    internal static bool TryWrapBorrowedInstance(IntPtr instance, out object? wrapper)
+    {
+        wrapper = null;
+        if (instance == IntPtr.Zero)
+            return false;
+        if (SwiftManagedPeerTable.TryGet(instance, out var peer) && peer is not null)
+        {
+            wrapper = peer;
+            return true;
+        }
+
+        var dynamicClass = object_getClass(instance);
+        if (dynamicClass == IntPtr.Zero)
+            return false;
+
+        foreach (var candidate in ChainOf(dynamicClass))
+        {
+            if (!NewFromPayloadDispatcher.Contains(candidate))
+                continue;
+            // The factory adopts a +1, and the caller's reference stays the caller's.
+            Arc.UnknownObjectRetain(instance);
+            var created = NewFromPayloadDispatcher.TryCreate(candidate, instance);
+            if (created is not null)
+            {
+                wrapper = created;
+                return true;
+            }
+            Arc.UnknownObjectRelease(instance);
+        }
+        return false;
+    }
+
     private static Type[] ChainOf(IntPtr dynamicClass)
     {
         int version = Volatile.Read(ref _version);

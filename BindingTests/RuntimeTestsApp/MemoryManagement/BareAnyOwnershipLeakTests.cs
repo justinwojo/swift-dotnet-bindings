@@ -10,13 +10,15 @@ namespace RuntimeTestsApp.MemoryManagement;
 /// <summary>
 /// Reads of a bare Swift <c>Any</c>, which crosses as an <c>ExistentialContainer0</c> that C#
 /// unboxes into a plain value. Wherever Swift hands the container over at +1 (a return, an
-/// Optional return, an async result, a stored property) or C# copies it out of a value it owns (an
-/// enum payload), the read must destroy that container once the value is out.
+/// Optional return, an async result, a stored property, a tuple element) or C# copies it out of a
+/// value it owns (an enum payload), the read must destroy that container once the value is out.
 ///
 /// Each probe stores a <see cref="LifetimeTracker"/>-counted <c>TrackedRef</c> in the <c>Any</c>.
-/// <c>ExistentialContainer0</c> cannot unbox a class, so every read of one throws
-/// <see cref="NotSupportedException"/>, and the probe checks that the container was released all the
-/// same. The string reads are the positive controls of the same shapes.
+/// A class instance reads back as its C# wrapper, which holds a reference of its own, so the probe
+/// disposes the wrapper and checks that the container's reference was released too. A value with
+/// no C# reading (a struct no binding projects) throws <see cref="NotSupportedException"/> naming
+/// its Swift type, and the probe checks that the container was released all the same. The string
+/// reads are the positive controls of the same shapes.
 /// </summary>
 public class BareAnyOwnershipLeakTests : TestBase
 {
@@ -50,6 +52,43 @@ public class BareAnyOwnershipLeakTests : TestBase
         LifetimeTracker.AssertNoLeaks(context);
     }
 
+    /// <summary>
+    /// Asserts <paramref name="value"/> is the <c>TrackedRef</c> tagged <paramref name="tag"/> and
+    /// disposes it, releasing the reference the read took.
+    /// </summary>
+    private void AssertTrackedRef(object? value, int tag, string message)
+    {
+        var tracked = value as TrackedRef;
+        try
+        {
+            AssertNotNull(tracked, $"{message}: reads back as TrackedRef, got {value?.GetType().FullName ?? "null"}");
+            AssertEqual(tag, tracked!.Tag, $"{message}: the instance Swift stored");
+        }
+        finally
+        {
+            (value as IDisposable)?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Runs <paramref name="read"/>, which must refuse with <see cref="NotSupportedException"/>, and
+    /// asserts the message names the hidden Swift type.
+    /// </summary>
+    private void AssertRefusesHidden(Action read, string message)
+    {
+        try
+        {
+            read();
+        }
+        catch (NotSupportedException ex)
+        {
+            AssertTrue(ex.Message.Contains("HiddenTrackedBox", StringComparison.Ordinal),
+                $"{message}: the refusal names the Swift type, got \"{ex.Message}\"");
+            return;
+        }
+        throw new AssertionException($"{message}: expected NotSupportedException");
+    }
+
     /// <summary>An enum payload typed <c>Any</c>, alone, labeled and Optional, releases its copy when read.</summary>
     public void TestEnumAnyPayloadReadsReleaseTheContainer()
     {
@@ -81,12 +120,13 @@ public class BareAnyOwnershipLeakTests : TestBase
             using var single = TestLibFunctions.MakeTrackedAnyPayloadSingle(i);
             using var labeled = TestLibFunctions.MakeTrackedAnyPayloadLabeled(i);
             using var optional = TestLibFunctions.MakeTrackedAnyPayloadOptional(i);
-            AssertThrows<NotSupportedException>(() => single.TryGetSingle(out _),
-                "a class in an Any payload does not unbox");
-            AssertThrows<NotSupportedException>(() => labeled.TryGetLabeled(out _, out _),
-                "a class in a labeled Any payload does not unbox");
-            AssertThrows<NotSupportedException>(() => optional.TryGetOptional(out _),
-                "a class in an Optional Any payload does not unbox");
+            AssertTrue(single.TryGetSingle(out var singleValue), "the single case reads");
+            AssertTrackedRef(singleValue, i, "a class in an Any payload");
+            AssertTrue(labeled.TryGetLabeled(out var name, out var labeledValue), "the labeled case reads");
+            AssertEqual($"n{i}", name, "the label beside the Any reads back");
+            AssertTrackedRef(labeledValue, i, "a class in a labeled Any payload");
+            AssertTrue(optional.TryGetOptional(out var optionalValue), "the optional case reads");
+            AssertTrackedRef(optionalValue, i, "a class in an Optional Any payload");
         }
     }
 
@@ -107,6 +147,21 @@ public class BareAnyOwnershipLeakTests : TestBase
         AssertEqual(42L, labeledValue is long l ? l : -1L, "the labeled Any payload unboxes the Int");
     }
 
+    /// <summary>
+    /// A class instance C# put in an <c>Any</c> reads back as the same Swift instance, in a wrapper
+    /// of its own.
+    /// </summary>
+    public void TestEnumAnyPayloadRoundTripsAClass()
+    {
+        AssertNoLeaksAfter(() =>
+        {
+            using var stored = new TrackedRef(5);
+            using var payload = TrackedAnyPayload.Single(stored);
+            AssertTrue(payload.TryGetSingle(out var value), "the single case reads");
+            AssertTrackedRef(value, 5, "a class C# stored in an Any payload");
+        }, "a class round-tripped through an Any payload is released with its wrappers");
+    }
+
     /// <summary>A returned <c>Any</c> and <c>Any?</c> are released when read.</summary>
     public void TestReturnedAnyReleasesTheContainer()
     {
@@ -121,11 +176,59 @@ public class BareAnyOwnershipLeakTests : TestBase
     {
         for (int i = 0; i < iterations; i++)
         {
-            AssertThrows<NotSupportedException>(() => _ = TestLibFunctions.MakeTrackedAny(i),
-                "a class returned as Any does not unbox");
-            AssertThrows<NotSupportedException>(() => _ = TestLibFunctions.MakeTrackedOptionalAny(i),
-                "a class returned as Any? does not unbox");
+            AssertTrackedRef(TestLibFunctions.MakeTrackedAny(i), i, "a class returned as Any");
+            AssertTrackedRef(TestLibFunctions.MakeTrackedOptionalAny(i), i, "a class returned as Any?");
         }
+    }
+
+    /// <summary>
+    /// A value with no C# reading is refused by name, and the container Swift returned is
+    /// released all the same.
+    /// </summary>
+    public void TestReturnedUnreadableAnyIsRefusedAndReleased()
+    {
+        AssertNoLeaksAfter(() =>
+        {
+            for (int i = 0; i < 10; i++)
+            {
+                AssertRefusesHidden(() => _ = TestLibFunctions.MakeHiddenTrackedAny(i),
+                    "a hidden struct returned as Any");
+                AssertRefusesHidden(() => _ = TestLibFunctions.MakeHiddenTrackedOptionalAny(i),
+                    "a hidden struct returned as Any?");
+            }
+        }, "a refused Any read must still destroy the container Swift returned at +1");
+    }
+
+    /// <summary>A bare <c>Any</c> tuple element is released when the tuple is read.</summary>
+    public void TestTupleAnyElementReleasesTheContainer()
+    {
+        var (text, length) = TestLibFunctions.MakeStringAnyPair("pair");
+        AssertEqual("pair", text as string, "a tuple's Any element unboxes the string Swift returned");
+        AssertEqual(4, length, "the plain element beside it reads back");
+
+        AssertNoLeaksAfter(() =>
+        {
+            for (int i = 0; i < 10; i++)
+            {
+                var (value, tag) = TestLibFunctions.MakeTrackedAnyPair(i);
+                AssertEqual(i, tag, "the plain element beside the Any reads back");
+                AssertTrackedRef(value, i, "a class returned as a tuple's Any element");
+            }
+        }, "reading a tuple's Any element must destroy the container Swift returned at +1");
+    }
+
+    /// <summary>Each fixed-width Swift number in an <c>Any</c> reads back as its C# counterpart.</summary>
+    public void TestFixedWidthNumbersReadBackFromAny()
+    {
+        AssertEqual((byte)0xFE, TestLibFunctions.MakeUInt8Any(0xFE) is byte u8 ? u8 : (byte)0, "UInt8 reads back as byte");
+        AssertEqual((sbyte)-7, TestLibFunctions.MakeInt8Any(-7) is sbyte i8 ? i8 : (sbyte)0, "Int8 reads back as sbyte");
+        AssertEqual((short)-1234, TestLibFunctions.MakeInt16Any(-1234) is short i16 ? i16 : (short)0, "Int16 reads back as short");
+        AssertEqual((ushort)0xFEDC, TestLibFunctions.MakeUInt16Any(0xFEDC) is ushort u16 ? u16 : (ushort)0, "UInt16 reads back as ushort");
+        AssertEqual(0xFEDCBA98u, TestLibFunctions.MakeUInt32Any(0xFEDCBA98u) is uint u32 ? u32 : 0u, "UInt32 reads back as uint");
+        AssertEqual(long.MinValue + 3, TestLibFunctions.MakeInt64Any(long.MinValue + 3) is long i64 ? i64 : 0L, "Int64 reads back as long");
+        AssertEqual(ulong.MaxValue - 5, TestLibFunctions.MakeUInt64Any(ulong.MaxValue - 5) is ulong u64 ? u64 : 0UL, "UInt64 reads back as ulong");
+        AssertEqual(ulong.MaxValue - 9, TestLibFunctions.MakeUIntAny(unchecked((nuint)(ulong.MaxValue - 9))) is ulong u ? u : 0UL, "UInt reads back as ulong");
+        AssertEqual(-2.5f, TestLibFunctions.MakeFloatAny(-2.5f) is float f ? f : 0f, "Float reads back as float");
     }
 
     /// <summary>A stored <c>Any</c> read through its getter is released.</summary>
@@ -152,8 +255,7 @@ public class BareAnyOwnershipLeakTests : TestBase
         for (int i = 0; i < iterations; i++)
         {
             using var holder = new TrackedAnyHolder(i);
-            AssertThrows<NotSupportedException>(() => _ = holder.Value,
-                "a class stored as Any does not unbox");
+            AssertTrackedRef(holder.Value, i, "a class stored as Any");
         }
     }
 
@@ -175,25 +277,8 @@ public class BareAnyOwnershipLeakTests : TestBase
     {
         for (int i = 0; i < iterations; i++)
         {
-            await AssertThrowsAsync(() => TestLibFunctions.MakeTrackedAnyAsync(i),
-                "a class returned as async Any does not unbox");
-            await AssertThrowsAsync(() => TestLibFunctions.MakeTrackedOptionalAnyAsync(i),
-                "a class returned as async Any? does not unbox");
+            AssertTrackedRef(await TestLibFunctions.MakeTrackedAnyAsync(i), i, "a class returned as async Any");
+            AssertTrackedRef(await TestLibFunctions.MakeTrackedOptionalAnyAsync(i), i, "a class returned as async Any?");
         }
-    }
-
-    private static async Task AssertThrowsAsync<T>(Func<Task<T>> call, string message)
-    {
-        object? unexpected;
-        try
-        {
-            unexpected = await call();
-        }
-        catch (NotSupportedException)
-        {
-            return;
-        }
-        throw new AssertionException(
-            $"{message}: expected NotSupportedException, got {unexpected?.GetType().FullName ?? "null"}");
     }
 }

@@ -99,6 +99,28 @@ public class TupleMarshallingEmitterTests
         Assert.DoesNotContain("GC.KeepAlive(pair)", csOutput);
     }
 
+    /// <summary>
+    /// The wrapper writes the whole tuple into the buffer, so a bare Any element's slot holds its
+    /// 32-byte container at +1 and the buffer is then freed raw. The slot is read by address and the
+    /// container consumed: reading its first word as a pointer treats the payload as an address, and
+    /// a borrowing unbox leaves the payload's reference behind.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OwnedInlineSlot_BareAny_UnboxesTheSlotAndDestroysIt(bool asProtocolList)
+    {
+        var emitter = CreateWrapperEmitter();
+        TypeSpec any = asProtocolList ? new ProtocolListTypeSpec() : new NamedTypeSpec("Swift.Any");
+
+        Assert.True(emitter.IsTupleElementInlineValue(any));
+        var code = emitter.GetTupleElementMarshalCode(any, "_raw0", "_te0", "object", ownedInlineSlot: true);
+
+        Assert.NotNull(code);
+        Assert.Contains("ExistentialContainer0.UnboxOwned(*(global::Swift.Runtime.ExistentialContainer0*)_raw0)", code!);
+        Assert.DoesNotContain("MarshalFromSwift", code);
+    }
+
     // ── Helpers ─────────────────────────────────────────────────────────────
 
     private static (string csOutput, string swiftOutput) EmitMethod(MethodDecl methodDecl, TypeDatabase typeDatabase)

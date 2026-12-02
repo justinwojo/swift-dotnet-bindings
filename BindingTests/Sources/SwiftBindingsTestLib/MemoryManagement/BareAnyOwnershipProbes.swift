@@ -3,9 +3,12 @@
 
 // A bare `Any` crosses as an ExistentialContainer0, which C# unboxes into a plain value. The
 // unbox only copies the value out, so wherever Swift hands the container over at +1 (a return,
-// an enum copy, an Optional, an async result, a stored property) the read must also destroy it. Each factory below puts a `TrackedRef` in the `Any`: ExistentialContainer0
-// cannot unbox a class, so the C# read throws, and the leak probe checks that the container was
-// released all the same. The string factories are the positive controls of the same shapes.
+// an enum copy, an Optional, an async result, a stored property, a tuple element) the read must
+// also destroy it. Each factory below puts a `TrackedRef` in the `Any`, which reads back as its
+// C# wrapper holding a reference of its own, so the leak probe checks that the container's
+// reference was released once the wrapper is gone. The hidden-struct factories hold a value C#
+// cannot read, so the read throws, and the probe checks that the container was released all the
+// same. The string factories are the positive controls of the same shapes.
 
 /// Enum payloads typed `Any`, alone, labeled beside another value, and wrapped in an Optional.
 public enum TrackedAnyPayload {
@@ -58,6 +61,39 @@ public func makeStringOptionalAnyAsync(_ text: String) async -> Any? {
 public func makeNoOptionalAnyAsync() async -> Any? {
     nil
 }
+
+/// A bare `Any` returned as a tuple element beside a plain value.
+public func makeTrackedAnyPair(tag: Int32) -> (Any, Int32) {
+    (TrackedRef(tag: tag), tag)
+}
+
+public func makeStringAnyPair(_ text: String) -> (Any, Int32) {
+    (text, Int32(text.count))
+}
+
+/// A value no binding projects, holding a `TrackedRef`: an `Any` holding it cannot be read in C#.
+private struct HiddenTrackedBox {
+    let ref: TrackedRef
+}
+
+public func makeHiddenTrackedAny(tag: Int32) -> Any {
+    HiddenTrackedBox(ref: TrackedRef(tag: tag))
+}
+
+public func makeHiddenTrackedOptionalAny(tag: Int32) -> Any? {
+    HiddenTrackedBox(ref: TrackedRef(tag: tag))
+}
+
+/// Fixed-width numbers in an `Any`, one function per Swift type.
+public func makeUInt8Any(_ value: UInt8) -> Any { value }
+public func makeInt8Any(_ value: Int8) -> Any { value }
+public func makeInt16Any(_ value: Int16) -> Any { value }
+public func makeUInt16Any(_ value: UInt16) -> Any { value }
+public func makeUInt32Any(_ value: UInt32) -> Any { value }
+public func makeInt64Any(_ value: Int64) -> Any { value }
+public func makeUInt64Any(_ value: UInt64) -> Any { value }
+public func makeUIntAny(_ value: UInt) -> Any { value }
+public func makeFloatAny(_ value: Float) -> Any { value }
 
 /// A stored `Any` property read through its getter.
 public final class TrackedAnyHolder {

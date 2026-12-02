@@ -95,7 +95,8 @@ public class ComplexProjectionTests
         Assert.False(bareAny.AdoptsOwnedReturn, "an Optional<Any> read borrows its buffer, so the frame still destroys it");
 
         Assert.Equal("ExistentialContainer0.Box(value)", bareAny.GetParameterPlan("value").PInvokeExpression);
-        Assert.Equal("ExistentialContainer0.Unbox(result)", bareAny.GetReturnPlan("result", ReturnStrategy.Direct).PInvokeExpression);
+        // A returned Any is owned (+1), so the return plan takes the owned form too.
+        Assert.Equal("global::Swift.Runtime.ExistentialContainer0.UnboxOwned(result)", bareAny.GetReturnPlan("result", ReturnStrategy.Direct).PInvokeExpression);
         Assert.Equal("ExistentialContainer0.Box(item)", bareAny.GetParameterElementConversion("item"));
     }
 

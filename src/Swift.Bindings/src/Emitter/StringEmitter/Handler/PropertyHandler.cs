@@ -1440,13 +1440,17 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
                 // element must name its owning module here too.
                 CurrentModuleName = propertyEnv.ExistentialHandler.CurrentModuleName,
             });
+        // A decomposed Optional getter returns the inner value as a C# nullable, not the
+        // SwiftOptional<T> carrier every other getter route returns; the conversion differs.
+        bool optionalIsDecomposed = getter.Method.UsesCdeclPropertyWrapper &&
+            OptionalMarshalClassifier.IsDecomposed(propertyDecl.SwiftTypeSpec, propertyEnv.TypeDatabase);
         if (projection != null)
         {
             string? conv;
             bool requiresDisposal;
             try
             {
-                (conv, requiresDisposal) = GetAccessorGetterConversion(projection, $"{methodName}()");
+                (conv, requiresDisposal) = GetAccessorGetterConversion(projection, $"{methodName}()", optionalIsDecomposed);
             }
             catch (SuppressedProxyReferenceException ex)
             {
@@ -1473,7 +1477,7 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
                 {
                     if (requiresDisposal)
                     {
-                        var (usingConv, _) = GetAccessorGetterConversion(projection, "__ret");
+                        var (usingConv, _) = GetAccessorGetterConversion(projection, "__ret", optionalIsDecomposed);
                         // The disposal-variant conversion comes from the same projection that just
                         // produced a non-null `conv`, so it is non-null here for the same reason the
                         // un-narrowed branch below interpolates it directly.
@@ -1488,7 +1492,7 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
                 {
                     if (requiresDisposal)
                     {
-                        var (usingConv, _) = GetAccessorGetterConversion(projection, "__ret");
+                        var (usingConv, _) = GetAccessorGetterConversion(projection, "__ret", optionalIsDecomposed);
                         csWriter.WriteLine($"get {{ using var __ret = {methodName}(); return {usingConv}; }}");
                     }
                     else
@@ -1499,7 +1503,7 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
                         var firstIdx = conv.IndexOf(methodCall, StringComparison.Ordinal);
                         if (firstIdx >= 0 && conv.IndexOf(methodCall, firstIdx + 1, StringComparison.Ordinal) >= 0)
                         {
-                            var (cachedConv, _) = GetAccessorGetterConversion(projection, "__ptr");
+                            var (cachedConv, _) = GetAccessorGetterConversion(projection, "__ptr", optionalIsDecomposed);
                             csWriter.WriteLine($"get {{ var __ptr = {methodName}(); return {cachedConv}; }}");
                         }
                         else
@@ -1824,9 +1828,9 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
     /// Returns (conversion_expression, requires_disposal). Null conversion means passthrough.
     /// </summary>
     private static (string? conversion, bool requiresDisposal) GetAccessorGetterConversion(
-        ITypeProjection projection, string resultExpr)
+        ITypeProjection projection, string resultExpr, bool optionalIsDecomposed = false)
     {
-        return projection.Accept(new AccessorGetterConversionVisitor(resultExpr));
+        return projection.Accept(new AccessorGetterConversionVisitor(resultExpr, optionalIsDecomposed));
     }
 
     internal static (string? conversion, bool requiresDisposal) GetOptionalAccessorGetterConversion(

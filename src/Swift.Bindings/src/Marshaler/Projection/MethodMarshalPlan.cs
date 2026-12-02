@@ -149,6 +149,17 @@ public record IndirectResultSetup
     /// dereferences garbage. Cleanups that only free the storage don't need the flag.
     /// </summary>
     public bool TracksResultLive { get; init; }
+
+    /// <summary>
+    /// Releases the references held by the value Swift wrote into the result buffer, for an exit
+    /// that throws after the call returned but before the body read the result (a generic
+    /// <c>inout</c> writeback whose carrier throws). Reading the result is what hands its
+    /// <c>+1</c> to a managed owner, so until then the buffer is the only owner, and the finally's
+    /// <see cref="CleanupCode"/> alone cannot tell an unread buffer from one an adopting carrier
+    /// now owns. Leaves the storage to <see cref="CleanupCode"/>. Null when the member has no such
+    /// throwing step or the buffer holds nothing to release.
+    /// </summary>
+    public string? UnreadResultReleaseCode { get; init; }
 }
 
 /// <summary>
@@ -207,6 +218,14 @@ public record SyncMethodPlan
 
     /// <summary>Generic inout writeback lines emitted after the P/Invoke call.</summary>
     public IReadOnlyList<string> GenericInoutWritebackLines { get; init; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Releases a result the call returned directly (not through <see cref="IndirectResultMethod"/>)
+    /// when a <see cref="GenericInoutWritebackLines"/> statement throws before the body reads it:
+    /// a retained object pointer, or a frozen struct's lowered buffer, in <see cref="ReturnLocalName"/>.
+    /// Null when there is nothing to release. The indirect counterpart is <see cref="IndirectResultSetup.UnreadResultReleaseCode"/>.
+    /// </summary>
+    public string? UnreadDirectResultReleaseCode { get; init; }
 
     /// <summary>Protocol witness table extraction statements.</summary>
     public IReadOnlyList<string> WitnessTableStatements { get; init; } = Array.Empty<string>();
