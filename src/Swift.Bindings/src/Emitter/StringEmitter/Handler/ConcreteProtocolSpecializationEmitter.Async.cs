@@ -652,7 +652,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
         IReadOnlyList<(ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)> pairing,
         ITypeDatabase typeDatabase)
     {
-        var suffix = HiddenConformerNameSuffix(originalMethod, pairing, typeDatabase);
+        var suffix = HiddenConformerNameSuffix(originalMethod, pairing, typeDatabase, primaryKeepsDefaults: true);
         return suffix.Length == 0 ? null : NameProvider.ToPascalCase(originalMethod.Name) + suffix;
     }
 

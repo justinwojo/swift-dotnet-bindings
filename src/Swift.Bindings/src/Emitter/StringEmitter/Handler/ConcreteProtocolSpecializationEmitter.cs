@@ -4311,11 +4311,19 @@ public static partial class ConcreteProtocolSpecializationEmitter
     /// receiver. The token keeps the namespace for the same reason: two modules' <c>Flag</c> types
     /// never contend for one name.
     /// </para>
+    /// <para>
+    /// Which parameters the caller passes depends on the lane. The sync primary omits a defaulted
+    /// parameter the pairing does not specialize (<see cref="IsOmittedDefault"/>). The async primary
+    /// (<paramref name="primaryKeepsDefaults"/>) keeps every parameter, so a defaulted
+    /// <c>styles: [T] = []</c> shows its conformer there; a defaulted metatype of the generic
+    /// (<c>T.Type = T.self</c>) still does not, since a metatype names no conformer in C#.
+    /// </para>
     /// </summary>
     internal static string HiddenConformerNameSuffix(
         MethodDecl method,
         IReadOnlyList<(ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)> pairing,
-        ITypeDatabase typeDatabase)
+        ITypeDatabase typeDatabase,
+        bool primaryKeepsDefaults = false)
     {
         if (method.IsConstructor || method.IsExtensionPropertyGetter)
             return string.Empty;
@@ -4334,7 +4342,9 @@ public static partial class ConcreteProtocolSpecializationEmitter
             var shown = method.CSSignature.Skip(1).Any(arg =>
                 !arg.SwiftTypeSpec.IsEmptyTuple
                 && !DefaultParameterOverloadEmitter.IsDebugParameter(arg)
-                && !IsOmittedDefault(arg, pairingArray, method)
+                && (primaryKeepsDefaults
+                    ? !arg.HasDefaultArg || !IsMetatypeOf(arg.SwiftTypeSpec, name, alternate)
+                    : !IsOmittedDefault(arg, pairingArray, method))
                 && (ContainsGenericParam(arg.SwiftTypeSpec, name)
                     || (alternate != name && ContainsGenericParam(arg.SwiftTypeSpec, alternate))));
             if (!shown)
@@ -4342,6 +4352,11 @@ public static partial class ConcreteProtocolSpecializationEmitter
         }
         return suffix.ToString();
     }
+
+    /// <summary>The metatype of generic parameter <paramref name="name"/> (or its alternate-depth twin).</summary>
+    private static bool IsMetatypeOf(TypeSpec typeSpec, string name, string alternate)
+        => typeSpec is NamedTypeSpec named
+           && (named.Name == name + ".Type" || named.Name == alternate + ".Type");
 
     /// <summary>
     /// A specialization as the binding report names it: the Swift declaration and the conformer
