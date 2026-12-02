@@ -8,9 +8,11 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -98,17 +100,19 @@ public static class GeneratedSwiftCallReader
         var publicMembers = new List<PublicMemberDraft>();
         var unresolved = new List<string>();
 
-        foreach (var path in sourceFiles.OrderBy(path => path, StringComparer.Ordinal))
+        // Each file is read, parsed and collected on its own, so the files are scanned in parallel and
+        // joined in path order: the lists come out exactly as a scan of one file after another builds
+        // them, and a file that cannot be read fails the scan with the error the first such file in
+        // that order raises.
+        var ordered = sourceFiles.OrderBy(path => path, StringComparer.Ordinal).ToArray();
+        var scans = new FileScan[ordered.Length];
+        Parallel.For(0, ordered.Length, i => scans[i] = ScanFile(ordered[i], parseOptions, evidenceRoot));
+        foreach (var scan in scans)
         {
-            var source = File.ReadAllText(path);
-            var tree = CSharpSyntaxTree.ParseText(source, parseOptions, path);
-            var errors = tree.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
-            if (errors.Count > 0)
-                unresolved.AddRange(errors.Select(error => $"{Path.GetFileName(path)}: {error}"));
-
-            var root = tree.GetCompilationUnitRoot();
-            CollectCallables(root, path, evidenceRoot, callables);
-            CollectPublicMembers(root, path, evidenceRoot, publicMembers);
+            scan.Failure?.Throw();
+            unresolved.AddRange(scan.Errors);
+            callables.AddRange(scan.Callables);
+            publicMembers.AddRange(scan.PublicMembers);
         }
 
         var callableIndex = callables
@@ -173,6 +177,36 @@ public static class GeneratedSwiftCallReader
             Observations = deduped,
             UnresolvedSpecimens = unresolved.Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToList(),
         };
+    }
+
+    private sealed record FileScan(
+        List<string> Errors,
+        List<CallableDraft> Callables,
+        List<PublicMemberDraft> PublicMembers,
+        ExceptionDispatchInfo? Failure);
+
+    private static FileScan ScanFile(string path, CSharpParseOptions parseOptions, string evidenceRoot)
+    {
+        var errors = new List<string>();
+        var callables = new List<CallableDraft>();
+        var publicMembers = new List<PublicMemberDraft>();
+        try
+        {
+            var source = File.ReadAllText(path);
+            var tree = CSharpSyntaxTree.ParseText(source, parseOptions, path);
+            errors.AddRange(tree.GetDiagnostics()
+                .Where(d => d.Severity == DiagnosticSeverity.Error)
+                .Select(error => $"{Path.GetFileName(path)}: {error}"));
+
+            var root = tree.GetCompilationUnitRoot();
+            CollectCallables(root, path, evidenceRoot, callables);
+            CollectPublicMembers(root, path, evidenceRoot, publicMembers);
+            return new FileScan(errors, callables, publicMembers, null);
+        }
+        catch (Exception ex)
+        {
+            return new FileScan(errors, callables, publicMembers, ExceptionDispatchInfo.Capture(ex));
+        }
     }
 
     private static void CollectCallables(

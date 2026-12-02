@@ -1723,7 +1723,7 @@ namespace BindingsGeneration
             if (string.IsNullOrWhiteSpace(swiftTypeName))
                 return false;
 
-            if (swiftTypeName.StartsWith("τ_"))
+            if (swiftTypeName.StartsWith("τ_", StringComparison.Ordinal))
             {
                 var parts = swiftTypeName.Split('_');
                 if (parts.Length > 0 && int.TryParse(parts[^1], out var index))

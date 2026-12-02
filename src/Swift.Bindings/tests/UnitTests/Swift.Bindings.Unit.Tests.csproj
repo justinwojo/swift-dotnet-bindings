@@ -45,6 +45,7 @@
     <!-- Keep the actual Nuke Swift argument builder under unit coverage without
          importing Nuke's process execution dependencies into the test project. -->
     <Compile Include="../../../../build/Tools/SwiftCompilerSettings.cs" Link="Tools/SwiftCompilerSettings.cs" />
+    <Compile Include="../../../../build/Tools/SwiftObjectBuild.cs" Link="Tools/SwiftObjectBuild.cs" />
     <Compile Include="../../../../build/Tools/ArgumentEscaper.cs" Link="Tools/ArgumentEscaper.cs" />
     <Compile Include="../../../../build/Models/ToolchainProfileContext.cs" Link="Models/ToolchainProfileContext.cs" />
     <Compile Include="../../../../build/Models/ToolchainTargets.cs" Link="Models/ToolchainTargets.cs" />

@@ -234,6 +234,91 @@ public sealed class GeneratedSwiftCallReaderTests
         }
     }
 
+    [Fact]
+    public void ManyFiles_JoinInPathOrder_WhateverOrderTheyAreListedIn()
+    {
+        var directory = Directory.CreateTempSubdirectory("swiftself-reader-many-");
+        try
+        {
+            // Each public member calls a helper declared in the next file, whose import is Swift-convention:
+            // the closure only resolves when every file's callables reach one index. Every file also
+            // declares Twin.Same, one row by identity, so the row kept is the one the first file in path
+            // order supplies.
+            const int count = 24;
+            var paths = new List<string>();
+            for (var i = 0; i < count; i++)
+            {
+                var next = (i + 1) % count;
+                var path = Path.Combine(directory.FullName, $"File{i:D2}.cs");
+                File.WriteAllText(path, $$"""
+                    using System.Runtime.CompilerServices;
+                    using System.Runtime.InteropServices;
+                    namespace Sample;
+                    public partial class Holder{{i}} {
+                      public int Member{{i}} { get => Shared.Helper{{next}}(); }
+                    }
+                    public partial class Twin {
+                      public int Same { get => Shared.Helper0(); }
+                    }
+                    public partial class Shared {
+                      internal static int Helper{{i}}() => Import{{i}}(new SwiftSelf());
+                      [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvSwift) })]
+                      [LibraryImport("One", EntryPoint="$sImport{{i}}")] private static partial int Import{{i}}(SwiftSelf self);
+                    }
+                    {{(i % 5 == 0 ? $"public class Broken{i} {{ int x = ; }}" : "")}}
+                    """);
+                paths.Add(path);
+            }
+            File.AppendAllText(paths[0], "public readonly struct SwiftSelf { }\n");
+
+            var forward = GeneratedSwiftCallReader.Scan(paths, directory.FullName);
+            var shuffled = GeneratedSwiftCallReader.Scan(paths.AsEnumerable().Reverse().ToList(), directory.FullName);
+
+            Assert.Equal(count + 1, forward.Observations.Count);
+            var twin = Assert.Single(forward.Observations, o => o.PublicName == "Same");
+            Assert.Equal("File00.cs", Path.GetFileName(twin.GeneratedFile));
+            var members = forward.Observations.Where(o => o.PublicName != "Same").ToList();
+            Assert.Equal(Enumerable.Range(0, count).Select(i => $"Member{i}").Order(StringComparer.Ordinal),
+                members.Select(o => o.PublicName).Order(StringComparer.Ordinal));
+            Assert.All(members, o =>
+                Assert.Equal($"$sImport{(int.Parse(o.PublicName["Member".Length..]) + 1) % count}", o.NativeCall.EntryPoint));
+            Assert.Equal(5, forward.UnresolvedSpecimens.Select(s => s.Split(':')[0]).Distinct().Count());
+            Assert.Equal(forward.Observations.Select(Describe), shuffled.Observations.Select(Describe));
+            Assert.Equal(forward.UnresolvedSpecimens, shuffled.UnresolvedSpecimens);
+            Assert.Equal(forward.InventoryHash, shuffled.InventoryHash);
+
+            // Every field of a row, the carrier list included (record equality compares a list by reference).
+            static string Describe(DirectSwiftSelfObservation row) =>
+                (row with { NativeCall = row.NativeCall with { ParameterCarriers = [] } }) + "|" +
+                string.Join(",", row.NativeCall.ParameterCarriers);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void AFileThatCannotBeRead_FailsTheScanWithTheFirstSuchFilesOwnError()
+    {
+        var directory = Directory.CreateTempSubdirectory("swiftself-reader-missing-");
+        try
+        {
+            var present = Path.Combine(directory.FullName, "B.cs");
+            File.WriteAllText(present, "namespace Sample; public class Holder { }");
+            var firstMissing = Path.Combine(directory.FullName, "A.cs");
+            var laterMissing = Path.Combine(directory.FullName, "C.cs");
+
+            var error = Assert.Throws<FileNotFoundException>(() =>
+                GeneratedSwiftCallReader.Scan([laterMissing, present, firstMissing], directory.FullName));
+            Assert.Equal(firstMissing, error.FileName);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     private static GeneratedSwiftCallScanResult Scan(string source)
     {
         var directory = Directory.CreateTempSubdirectory("swiftself-reader-");

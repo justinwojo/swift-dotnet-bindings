@@ -20,7 +20,9 @@ public static class TypeSpecHelpers
     {
         // Swift internal generic parameter notation: τ_0_0, τ_0_1, τ_1_0, etc.
         // This is the canonical form in Swift ABI JSON for generic type parameters.
-        if (typeName.StartsWith("τ_"))
+        // Ordinal: a culture-aware prefix test of a non-ASCII prefix costs an ICU collation per call,
+        // and this runs for nearly every type name the generator looks at.
+        if (typeName.StartsWith("τ_", StringComparison.Ordinal))
             return true;
 
         // Check for simple generic parameter names without module qualifier
@@ -105,7 +107,7 @@ public static class TypeSpecHelpers
     public static bool IsProtocolLevelGenericParam(string typeName)
     {
         // τ_0_0, τ_0_1, etc. are depth-0 (protocol-level) params including Self
-        if (typeName.StartsWith("τ_0_"))
+        if (typeName.StartsWith("τ_0_", StringComparison.Ordinal))
             return true;
 
         // Simple names (T, U, etc.) could be either — treat as Self conservatively

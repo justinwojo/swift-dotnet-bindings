@@ -60,6 +60,16 @@ internal static class ApiSurfaceReconciler
     private static readonly Regex IndexerRegex = new(@"\bthis\s*\[", RegexOptions.Compiled);
 
     /// <summary>
+    /// Matches where a property body begins: a whole word followed by <c>{</c> or <c>=&gt;</c>. For a
+    /// name made only of word characters, its occurrences are exactly the matches of
+    /// <c>\bName\s*(?:\{|=&gt;)</c>: the word that opens a body runs from a boundary to the
+    /// whitespace or brace after it, so it is the name itself and not a word the name ends.
+    /// </summary>
+    private static readonly Regex PropertyBodyRegex = new(@"\b(\w+)\s*(?:\{|=>)", RegexOptions.Compiled);
+
+    private static readonly Regex WordRegex = new(@"\A\w+\z", RegexOptions.Compiled);
+
+    /// <summary>
     /// Reconciles <paramref name="manifestEntries"/> against <paramref name="emittedCSharp"/>.
     /// Returns the manifest keys with no plausible emitted counterpart left to claim, in manifest
     /// order — which is the manifest's own Ordinal sort, so the report is deterministic when
@@ -71,14 +81,15 @@ internal static class ApiSurfaceReconciler
         var stripped = StripCommentsAndLiterals(emittedCSharp);
         var callableSupply = IndexCallables(stripped);
         var indexerSupply = IndexIndexers(stripped);
-        // Filled on demand: scanning for every property name up front would walk the module text
-        // once per name, and most modules reference only a fraction of them.
+        // Filled on demand from one walk of the module text that counts every word opening a body,
+        // rather than one walk per property name.
         var propertySupply = new Dictionary<string, int>(StringComparer.Ordinal);
+        var propertyBodies = new Lazy<Dictionary<string, int>>(() => IndexPropertyBodies(stripped));
 
         var unreconciled = new List<string>();
         foreach (var key in manifestEntries)
         {
-            if (!TryClaim(key, stripped, callableSupply, indexerSupply, propertySupply))
+            if (!TryClaim(key, stripped, callableSupply, indexerSupply, propertySupply, propertyBodies))
                 unreconciled.Add(key);
         }
         return unreconciled;
@@ -106,7 +117,7 @@ internal static class ApiSurfaceReconciler
     /// </summary>
     private static bool TryClaim(string key, string stripped,
         Dictionary<string, Dictionary<int, int>> callableSupply, Dictionary<int, int> indexerSupply,
-        Dictionary<string, int> propertySupply)
+        Dictionary<string, int> propertySupply, Lazy<Dictionary<string, int>> propertyBodies)
     {
         var member = MemberPortion(key);
 
@@ -120,8 +131,9 @@ internal static class ApiSurfaceReconciler
             // begins, so an incidental mention (a call argument, a local) does not reconcile it.
             if (!propertySupply.ContainsKey(member))
             {
-                propertySupply[member] =
-                    Regex.Matches(stripped, @"\b" + Regex.Escape(member) + @"\s*(?:\{|=>)").Count;
+                propertySupply[member] = WordRegex.IsMatch(member)
+                    ? propertyBodies.Value.GetValueOrDefault(member)
+                    : Regex.Matches(stripped, @"\b" + Regex.Escape(member) + @"\s*(?:\{|=>)").Count;
             }
             return Claim(propertySupply, member);
         }
@@ -129,6 +141,18 @@ internal static class ApiSurfaceReconciler
         string name = member.Substring(0, paren).Trim();
         return callableSupply.TryGetValue(name, out var arities)
             && Claim(arities, CountArguments(member, paren));
+    }
+
+    /// <summary>How many times each word opens a property body in <paramref name="stripped"/>.</summary>
+    private static Dictionary<string, int> IndexPropertyBodies(string stripped)
+    {
+        var bodies = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (Match match in PropertyBodyRegex.Matches(stripped))
+        {
+            var word = match.Groups[1].Value;
+            bodies[word] = bodies.GetValueOrDefault(word) + 1;
+        }
+        return bodies;
     }
 
     /// <summary>Takes one occurrence of <paramref name="shape"/> from <paramref name="supply"/>.</summary>

@@ -1104,7 +1104,7 @@ public class BoundGenericsHandler
             return true;
 
         // τ_D_I format: depth D, index I. Type-level params have depth 0.
-        if (baseType.StartsWith("τ_"))
+        if (baseType.StartsWith("τ_", StringComparison.Ordinal))
         {
             var parts = baseType.Substring(2).Split('_');
             if (parts.Length >= 2 && int.TryParse(parts[0], out var depth))

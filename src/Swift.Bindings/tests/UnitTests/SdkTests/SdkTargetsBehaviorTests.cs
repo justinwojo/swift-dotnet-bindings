@@ -13,17 +13,23 @@ namespace BindingsGeneration.Tests
     /// <summary>
     /// Behavioral tests that verify the actual shell commands and MSBuild patterns
     /// used by Sdk.targets work correctly at runtime — not just that the XML is present.
+    ///
+    /// The tests are split across several sealed classes over this base because xUnit runs one
+    /// class's tests one after another and different classes side by side: each test builds its
+    /// own project in its own temporary directory, so the classes are independent, and one class
+    /// would be the longest serial run in the suite. The base holds the per-test directory and the
+    /// shared helpers; it declares no tests, since every derived class would run them again.
     /// </summary>
-    public class SdkTargetsBehaviorTests : IDisposable
+    public abstract partial class SdkTargetsBehaviorTestBase : IDisposable
     {
-        private readonly string _tempDir;
+        private protected readonly string _tempDir;
 
         /// <summary>
         /// Lazy one-time check: can we invoke <c>dotnet msbuild</c>?
         /// Tests that require MSBuild use <c>Assert.SkipUnless</c> when this is false,
         /// but assert non-zero exit as a real failure when MSBuild IS available.
         /// </summary>
-        private static readonly Lazy<bool> MsbuildAvailable = new(() =>
+        private protected static readonly Lazy<bool> MsbuildAvailable = new(() =>
         {
             try
             {
@@ -38,7 +44,7 @@ namespace BindingsGeneration.Tests
         /// to stderr and exits 0. Used by tests that exercise the REAL _GenerateSwiftBindings
         /// target (which invokes <c>dotnet exec Swift.Bindings.dll</c>).
         /// </summary>
-        private static readonly Lazy<string?> StubGeneratorDir = new(() =>
+        private protected static readonly Lazy<string?> StubGeneratorDir = new(() =>
         {
             if (!MsbuildAvailable.Value) return null;
 
@@ -87,7 +93,7 @@ namespace BindingsGeneration.Tests
         /// --resolve-auto-deps — must run against the
         /// real generator, not the args-echoing stub. Probes Debug then Release.
         /// </summary>
-        private static readonly Lazy<string?> RealGeneratorDir = new(() =>
+        private protected static readonly Lazy<string?> RealGeneratorDir = new(() =>
         {
             var repoRoot = FindRepoRoot();
             foreach (var config in new[] { "Debug", "Release" })
@@ -101,7 +107,7 @@ namespace BindingsGeneration.Tests
             return null;
         });
 
-        public SdkTargetsBehaviorTests()
+        private protected SdkTargetsBehaviorTestBase()
         {
             _tempDir = Path.Combine(Path.GetTempPath(), $"swift-sdk-test-{Guid.NewGuid():N}");
             Directory.CreateDirectory(_tempDir);
@@ -112,7 +118,11 @@ namespace BindingsGeneration.Tests
             if (Directory.Exists(_tempDir))
                 Directory.Delete(_tempDir, recursive: true);
         }
+    }
 
+    /// <summary>xcframework discovery, the second-slice swap, output paths, module databases, the fingerprint stamp, the TargetFramework gate and the one-lane rule.</summary>
+    public sealed class SdkTargetsBehaviorTests : SdkTargetsBehaviorTestBase
+    {
         // ── find -type d discovers xcframework directories ──
 
         [Fact]
@@ -1367,7 +1377,11 @@ namespace BindingsGeneration.Tests
             var image = SwiftTransitionManifestTests.Compile("Kit", File.ReadAllText(record) + "\npublic static class Kit { }");
             Assert.Equal(expected.StdOut.Trim(), Assert.Single(SwiftBindings.TransitionGate.SwiftWrapperIdentityCheck.ReadPlatformSdks(image)));
         }
+    }
 
+    /// <summary>The empty-DLL trap and the pure-ObjC pack shape.</summary>
+    public sealed class SdkTargetsPackShapeTests : SdkTargetsBehaviorTestBase
+    {
         // ── SWIFTBIND005: the empty-DLL trap (issue #43) ──
         // A project that carries an @(ObjcBindingApiDefinition) item but omits
         // <IsBindingProject>true</IsBindingProject> ships an empty (0-type) binding
@@ -1905,7 +1919,11 @@ namespace BindingsGeneration.Tests
                 $"ObjC-lane guard fired on the Swift lane.\nStdOut: {result.StdOut}\nStdErr: {result.StdErr}");
             Assert.DoesNotContain("SWIFTBIND074", result.StdOut + "\n" + result.StdErr);
         }
+    }
 
+    /// <summary>Dependency resolution, the declared-dependency guard, cross-module ObjC companions and the wiring tripwires.</summary>
+    public sealed class SdkTargetsDependencyTests : SdkTargetsBehaviorTestBase
+    {
         // ── Auto-detected dependency resolution behavioral tests ──
 
         [Fact]
@@ -2956,7 +2974,11 @@ namespace BindingsGeneration.Tests
                     Assert.DoesNotContain("VALID_", text);
             }
         }
+    }
 
+    /// <summary>Multi-framework build order, search paths, source-xcframework inclusion, bridge validation and the mixed ObjC companion.</summary>
+    public sealed class SdkTargetsWiringTests : SdkTargetsBehaviorTestBase
+    {
         // ── Multi-framework first-build ordering (Gap #7): _BuildSiblingSwiftBindingDeps
         //    pre-builds user-declared sibling ProjectReferences before the database scan +
         //    generate. (Sibling Apple-framework deps need no in-tree pre-build — they are
@@ -5273,44 +5295,6 @@ namespace BindingsGeneration.Tests
             return (result.StdOut + "\n" + result.StdErr, result.ExitCode);
         }
 
-        /// <summary>
-        /// Creates a minimal project that imports the real Sdk.targets and overrides
-        /// targets that would fail without a real xcframework. The TestDump target
-        /// dumps collected _SwiftModuleDatabaseFile items via Message tasks.
-        /// </summary>
-        private string CreateCollectionTestProject(
-            string? swiftModuleDatabases = null,
-            string? swiftFrameworkDependencies = null)
-        {
-            var sdkTargetsPath = Path.Combine(FindRepoRoot(),
-                "src", "Swift.Bindings.Sdk", "Sdk", "Sdk.targets");
-
-            var smdItems = swiftModuleDatabases != null
-                ? $"<ItemGroup>{swiftModuleDatabases}</ItemGroup>"
-                : "";
-            var sfdItems = swiftFrameworkDependencies != null
-                ? $"<ItemGroup>{swiftFrameworkDependencies}</ItemGroup>"
-                : "";
-
-            return $"""
-                <Project>
-                  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
-                  <PropertyGroup>
-                    <TargetFramework>net10.0</TargetFramework>
-                  </PropertyGroup>
-                  {smdItems}
-                  {sfdItems}
-                  <Import Project="{sdkTargetsPath}" />
-                  <Target Name="_ComputeSwiftFingerprint" />
-                  <Target Name="_DiscoverSwiftFrameworks" />
-                  <Target Name="_ValidateSwiftPackageItems" />
-                  <Target Name="TestDump" DependsOnTargets="_CollectSwiftModuleDatabases">
-                    <Message Importance="High" Text="DB_ITEM:%(_SwiftModuleDatabaseFile.Identity)" />
-                  </Target>
-                </Project>
-                """;
-        }
-
         [Fact]
         public void ManagedReferences_UseTargetingAssetsWithoutResolvingProjectReferences()
         {
@@ -5345,20 +5329,11 @@ namespace BindingsGeneration.Tests
             Assert.Contains(reference, lines);
             Assert.DoesNotContain("UnresolvedName", lines);
         }
+    }
 
-        private void WriteTestProject(string projectContent)
-        {
-            // These target-only probes import Sdk.props without Sdk.targets, so framework
-            // resolution is normally absent. Supply its seam unless the probe exercises it.
-            if (!projectContent.Contains("Name=\"ResolveTargetingPackAssets\"", StringComparison.Ordinal))
-                projectContent = projectContent.Replace("</Project>",
-                    "<Target Name=\"ResolveTargetingPackAssets\" /></Project>", StringComparison.Ordinal);
-            File.WriteAllText(Path.Combine(_tempDir, "Test.csproj"), projectContent);
-            // Prevent repo-level Directory.Build files from interfering
-            File.WriteAllText(Path.Combine(_tempDir, "Directory.Build.props"), "<Project />");
-            File.WriteAllText(Path.Combine(_tempDir, "Directory.Build.targets"), "<Project />");
-        }
-
+    /// <summary>The Apple supplement, ObjC Apple-framework synthesis and link-with, and the Apple-framework second slice.</summary>
+    public sealed class SdkTargetsAppleFrameworkTests : SdkTargetsBehaviorTestBase
+    {
         // ── _InjectAppleSupplementPrototype: supplement signals reach the target via
         //    both binding-metadata.props (xcframework path, inlined) and apple-supplement.props
         //    (direct Apple-framework path, sibling file). XmlPeek reads raw XML and does NOT
@@ -6434,19 +6409,6 @@ namespace BindingsGeneration.Tests
             exitCode = result.ExitCode;
         }
 
-        private static string FindRepoRoot()
-        {
-            var dir = AppDomain.CurrentDomain.BaseDirectory;
-            while (dir != null)
-            {
-                var gitPath = Path.Combine(dir, ".git");
-                if (Directory.Exists(gitPath) || File.Exists(gitPath))
-                    return dir;
-                dir = Path.GetDirectoryName(dir);
-            }
-            throw new InvalidOperationException("Cannot find repo root.");
-        }
-
         // ── Apple-framework second wrapper slice: a generator run that compiled both slices (it
         //    collected the lowering receipt) names the simulator slice after its primary
         //    architecture, so the SDK must not add a slice of its own over it. ──
@@ -6501,14 +6463,82 @@ namespace BindingsGeneration.Tests
             Assert.True(result.ExitCode == 0, text);
             Assert.True(text.Contains($"NEEDS_SECOND_SLICE={(expected ? "true" : "false")} ", StringComparison.Ordinal), text);
         }
+    }
 
+    public abstract partial class SdkTargetsBehaviorTestBase
+    {
         // ── Helpers ──
+
+        /// <summary>
+        /// Creates a minimal project that imports the real Sdk.targets and overrides
+        /// targets that would fail without a real xcframework. The TestDump target
+        /// dumps collected _SwiftModuleDatabaseFile items via Message tasks.
+        /// </summary>
+        private protected string CreateCollectionTestProject(
+            string? swiftModuleDatabases = null,
+            string? swiftFrameworkDependencies = null)
+        {
+            var sdkTargetsPath = Path.Combine(FindRepoRoot(),
+                "src", "Swift.Bindings.Sdk", "Sdk", "Sdk.targets");
+
+            var smdItems = swiftModuleDatabases != null
+                ? $"<ItemGroup>{swiftModuleDatabases}</ItemGroup>"
+                : "";
+            var sfdItems = swiftFrameworkDependencies != null
+                ? $"<ItemGroup>{swiftFrameworkDependencies}</ItemGroup>"
+                : "";
+
+            return $"""
+                <Project>
+                  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  {smdItems}
+                  {sfdItems}
+                  <Import Project="{sdkTargetsPath}" />
+                  <Target Name="_ComputeSwiftFingerprint" />
+                  <Target Name="_DiscoverSwiftFrameworks" />
+                  <Target Name="_ValidateSwiftPackageItems" />
+                  <Target Name="TestDump" DependsOnTargets="_CollectSwiftModuleDatabases">
+                    <Message Importance="High" Text="DB_ITEM:%(_SwiftModuleDatabaseFile.Identity)" />
+                  </Target>
+                </Project>
+                """;
+        }
+
+        private protected void WriteTestProject(string projectContent)
+        {
+            // These target-only probes import Sdk.props without Sdk.targets, so framework
+            // resolution is normally absent. Supply its seam unless the probe exercises it.
+            if (!projectContent.Contains("Name=\"ResolveTargetingPackAssets\"", StringComparison.Ordinal))
+                projectContent = projectContent.Replace("</Project>",
+                    "<Target Name=\"ResolveTargetingPackAssets\" /></Project>", StringComparison.Ordinal);
+            File.WriteAllText(Path.Combine(_tempDir, "Test.csproj"), projectContent);
+            // Prevent repo-level Directory.Build files from interfering
+            File.WriteAllText(Path.Combine(_tempDir, "Directory.Build.props"), "<Project />");
+            File.WriteAllText(Path.Combine(_tempDir, "Directory.Build.targets"), "<Project />");
+        }
+
+        private protected static string FindRepoRoot()
+        {
+            var dir = AppDomain.CurrentDomain.BaseDirectory;
+            while (dir != null)
+            {
+                var gitPath = Path.Combine(dir, ".git");
+                if (Directory.Exists(gitPath) || File.Exists(gitPath))
+                    return dir;
+                dir = Path.GetDirectoryName(dir);
+            }
+            throw new InvalidOperationException("Cannot find repo root.");
+        }
+
 
         /// <summary>
         /// Marks the test as skipped (via <see cref="Xunit.Sdk.SkipException"/>) when the
         /// condition is false. The xUnit runner (2.8+) reports these as "Skipped" rather than "Passed".
         /// </summary>
-        private static void SkipUnless(bool condition, string reason)
+        private protected static void SkipUnless(bool condition, string reason)
         {
             if (!condition)
                 throw Xunit.Sdk.SkipException.ForSkip(reason);
@@ -6517,22 +6547,22 @@ namespace BindingsGeneration.Tests
         /// <summary>
         /// Runs the exact same find command used in Sdk.targets _DiscoverSwiftFrameworks.
         /// </summary>
-        private static (int ExitCode, string StdOut, string StdErr) RunFind(string searchDir)
+        private protected static (int ExitCode, string StdOut, string StdErr) RunFind(string searchDir)
         {
             return RunShell($"find \"{searchDir}\" -maxdepth 1 -type d -name '*.xcframework' 2>/dev/null || true");
         }
 
-        private static (int ExitCode, string StdOut, string StdErr) RunDotnet(string args)
+        private protected static (int ExitCode, string StdOut, string StdErr) RunDotnet(string args)
         {
             return RunProcess("dotnet", args);
         }
 
-        private static (int ExitCode, string StdOut, string StdErr) RunShell(string command)
+        private protected static (int ExitCode, string StdOut, string StdErr) RunShell(string command)
         {
             return RunProcess("/bin/sh", $"-c \"{command.Replace("\"", "\\\"")}\"");
         }
 
-        private static (int ExitCode, string StdOut, string StdErr) RunProcess(string fileName, string arguments)
+        private protected static (int ExitCode, string StdOut, string StdErr) RunProcess(string fileName, string arguments)
         {
             var psi = new ProcessStartInfo
             {

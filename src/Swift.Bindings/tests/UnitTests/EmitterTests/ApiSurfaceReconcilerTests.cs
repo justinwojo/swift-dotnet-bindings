@@ -281,4 +281,46 @@ public class ApiSurfaceReconcilerTests : IDisposable
             ReportCollector.Reset();
         }
     }
+
+    /// <summary>
+    /// The property supply is counted in one pass over the module text. For every name it must be
+    /// exactly what a search for that name alone — <c>\bName\s*(?:\{|=&gt;)</c> — finds: a name another
+    /// word ends or begins with, one after a member access or an <c>@</c>, a non-ASCII one, and one that
+    /// is not a single word, which is searched for on its own.
+    /// </summary>
+    [Theory]
+    [InlineData("Amount")]
+    [InlineData("TotalAmount")]
+    [InlineData("Amount2")]
+    [InlineData("_Amount")]
+    [InlineData("Über")]
+    [InlineData("ÜberAmount")]
+    [InlineData("Missing")]
+    [InlineData("Odd-Name")]
+    public void Reconcile_PropertySupplyMatchesASearchForTheNameAlone(string name)
+    {
+        const string emitted = """
+            public sealed class Widget
+            {
+                public int Amount { get; }
+                public int TotalAmount { get; }
+                public int Amount2 => 2;
+                public int _Amount=>3;
+                public int @Amount { get; }
+                public int Über
+                {
+                    get;
+                }
+                public int ÜberAmount { get; }
+                public void Use() { Consume(Amount); other.Amount {}; Amount2Amount => x; }
+                Odd-Name { }
+                Amount_ { }
+            }
+            """;
+        var supply = System.Text.RegularExpressions.Regex.Matches(emitted, @"\b" + System.Text.RegularExpressions.Regex.Escape(name) + @"\s*(?:\{|=>)").Count;
+        var key = "Widget." + name;
+
+        Assert.Empty(ApiSurfaceReconciler.FindUnreconciledEntries(Enumerable.Repeat(key, supply), emitted));
+        Assert.Equal(new[] { key }, ApiSurfaceReconciler.FindUnreconciledEntries(Enumerable.Repeat(key, supply + 1), emitted));
+    }
 }

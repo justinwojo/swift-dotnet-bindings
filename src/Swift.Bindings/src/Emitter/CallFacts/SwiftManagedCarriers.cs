@@ -315,30 +315,41 @@ public sealed class SwiftManagedTypeIndex
     /// <summary>Adds every enum and struct a compilation unit declares.</summary>
     public void Add(SyntaxNode root)
     {
-        foreach (var directive in root.DescendantNodes().OfType<UsingDirectiveSyntax>())
+        var declarations = DeclarationSpine(root);
+        foreach (var directive in declarations.OfType<UsingDirectiveSyntax>())
         {
             if (!directive.GlobalKeyword.IsKind(SyntaxKind.None) && Using(directive) is { } global)
                 _globalUsings.Add(global);
         }
-        foreach (var e in root.DescendantNodes().OfType<EnumDeclarationSyntax>())
+        foreach (var e in declarations.OfType<EnumDeclarationSyntax>())
         {
             var underlying = e.BaseList?.Types.FirstOrDefault()?.Type is { } t ? SwiftManagedSignature.Spell(t) : "int";
             _enums.TryAdd(FullNameOf(e), underlying);
         }
-        foreach (var s in root.DescendantNodes().OfType<StructDeclarationSyntax>())
+        foreach (var s in declarations.OfType<StructDeclarationSyntax>())
             _structs.TryAdd(FullNameOf(s), Describe(s));
-        foreach (var type in root.DescendantNodes().OfType<TypeDeclarationSyntax>())
+        foreach (var type in declarations.OfType<TypeDeclarationSyntax>())
         {
             if (type is ClassDeclarationSyntax or InterfaceDeclarationSyntax
                 || type is RecordDeclarationSyntax record && !record.ClassOrStructKeyword.IsKind(SyntaxKind.StructKeyword))
                 _references.Add(FullNameOf(type));
         }
-        foreach (var d in root.DescendantNodes().OfType<DelegateDeclarationSyntax>())
+        foreach (var d in declarations.OfType<DelegateDeclarationSyntax>())
         {
             var context = ContextOf(d);
             _references.Add(context.Length == 0 ? d.Identifier.ValueText : context + "." + d.Identifier.ValueText);
         }
     }
+
+    /// <summary>
+    /// The nodes of <paramref name="root"/> in document order, without descending below a member that
+    /// is not a namespace or type: every using directive and type, enum and delegate declaration, since
+    /// C# declares those only in a compilation unit, a namespace or a type, never inside a body,
+    /// accessor or initializer. Walking the bodies too finds the same declarations in the same order,
+    /// at the cost of every expression in the module.
+    /// </summary>
+    internal static List<SyntaxNode> DeclarationSpine(SyntaxNode root) =>
+        root.DescendantNodes(static node => node is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax or TypeDeclarationSyntax).ToList();
 
     /// <summary>True when the module declares <paramref name="fullName"/> as a class, interface, record class or delegate.</summary>
     public bool IsReference(string fullName) => _references.Contains(fullName);

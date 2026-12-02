@@ -659,7 +659,7 @@ internal static class ProtocolSignatureHelper
         }
 
         // Fallback for generic parameter like τ_0_0
-        if (assocRef.BaseType.StartsWith("τ_") || assocRef.BaseType.StartsWith("T"))
+        if (assocRef.BaseType.StartsWith("τ_", StringComparison.Ordinal) || assocRef.BaseType.StartsWith("T"))
         {
             // Already a generic param reference
             return assocRef.BaseType;

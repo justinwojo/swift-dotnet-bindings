@@ -722,7 +722,7 @@ namespace BindingsGeneration.Tests
             // A wrapper that already ships the other slice gets none added; the other-slice properties
             // the SwiftUI bridge's second slice reads are still computed.
             var second = Target("_CompileAppleFrameworkSecondWrapperSlice");
-            // (SdkTargetsBehaviorTests.AppleFrameworkSecondSlice_IsAddedOnlyWhenNoSliceOfThatKindShips
+            // (SdkTargetsAppleFrameworkTests.AppleFrameworkSecondSlice_IsAddedOnlyWhenNoSliceOfThatKindShips
             // evaluates the decision against shipped slices.)
             var needs = second.Descendants().Single(e => e.Name.LocalName == "_AFW_NeedsSecondSlice"
                 && ((string?)e.Attribute("Condition") ?? "").Contains("_AFW_OtherSliceDirs", StringComparison.Ordinal));

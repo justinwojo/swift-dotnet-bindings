@@ -91,7 +91,7 @@ internal static class SwiftTransitionSyntax
         var tree = CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion.Preview));
         var root = tree.GetRoot();
         types?.Add(root);
-        var enums = root.DescendantNodes().OfType<EnumDeclarationSyntax>().Select(e => e.Identifier.ValueText).ToHashSet(StringComparer.Ordinal);
+        var enums = SwiftManagedTypeIndex.DeclarationSpine(root).OfType<EnumDeclarationSyntax>().Select(e => e.Identifier.ValueText).ToHashSet(StringComparer.Ordinal);
         var sites = new List<SwiftTransitionSite>();
         var callbacks = new Dictionary<string, List<MethodDeclarationSyntax>>(StringComparer.Ordinal);
 

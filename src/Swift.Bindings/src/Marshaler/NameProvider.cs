@@ -642,7 +642,7 @@ public static class NameProvider
     public static string GetCSharpGenericParameterName(GenericArgumentDecl param, int index)
     {
         var sugared = param.SugaredTypeName;
-        if (string.IsNullOrEmpty(sugared) || sugared.StartsWith("τ_"))
+        if (string.IsNullOrEmpty(sugared) || sugared.StartsWith("τ_", StringComparison.Ordinal))
             return $"T{index}";
         // Single uppercase letter: use as-is (T, U, V, W — standard C# convention)
         if (sugared.Length == 1 && char.IsUpper(sugared[0]))
@@ -1000,7 +1000,7 @@ public static class NameProvider
             return "dictionary";
 
         // Generic placeholders (τ_0_0, τ_0_1, etc.) → "value" to avoid leaking ABI names
-        if (typeName.StartsWith("τ_") || typeName.StartsWith("\u03C4_"))
+        if (typeName.StartsWith("τ_", StringComparison.Ordinal))
             return "value";
 
         // Primitives → generic "value"

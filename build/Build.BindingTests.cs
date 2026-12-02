@@ -1196,7 +1196,11 @@ partial class Build
         foreach (var arg in GetCatalystSearchPathArgs(platform.SimulatorTarget, sdkPath))
             settings.AddExtraArgument(arg);
 
-        var process = SwiftCompiler.Run(settings);
+        // Keep the objects (under the scratch directory, removed with it) so the weak-link relink
+        // below links them again rather than recompiling the whole wrapper.
+        var objectBuild = new SwiftObjectBuild(settings, cleanedDir / ".objects");
+        objectBuild.Prepare();
+        var process = SwiftCompiler.Run(objectBuild.CompileSettings());
         process.WaitForExit();
 
         if (process.ExitCode != 0)
@@ -1215,14 +1219,7 @@ partial class Build
 
         // Load safety (P1): weak-link every OS framework the wrapper loads, as the generator's own
         // wrapper link does, so a symbol an older OS lacks can never stop the wrapper loading.
-        WeakLinkOsFrameworks(WrapperModule, outputFwDir / WrapperModule, extra =>
-        {
-            foreach (var arg in extra)
-                settings.AddExtraArgument(arg);
-            var relink = SwiftCompiler.Run(settings);
-            relink.WaitForExit();
-            return relink.ExitCode == 0;
-        });
+        WeakLinkOsFrameworks(WrapperModule, outputFwDir / WrapperModule, extra => SwiftCompiler.Relink(objectBuild, extra));
 
         // Clean up temporary build directory
         CleanupWrapperBuild(cleanedDir);
@@ -1342,17 +1339,23 @@ partial class Build
         if (Directory.Exists(depXcfwSliceDir))
             settings.AddFrameworkSearchPath(depXcfwSliceDir + "/");
 
-        SwiftCompiler.Execute(settings);
-
-        // Load safety (P1): weak-link every OS framework the bridge loads.
-        WeakLinkOsFrameworks(BridgeModule, (AbsolutePath)Path.Combine(outputDir, BridgeModule), extra =>
+        // Keep the objects so the weak-link relink below links them again rather than recompiling.
+        // The scratch directory is per target, beside the generated bridge, and removed once linked.
+        var objectDir = BtOutputDir / $".bridge-build-{target}";
+        var objectBuild = new SwiftObjectBuild(settings, objectDir);
+        try
         {
-            foreach (var arg in extra)
-                settings.AddExtraArgument(arg);
-            var relink = SwiftCompiler.Run(settings);
-            relink.WaitForExit();
-            return relink.ExitCode == 0;
-        });
+            objectBuild.Prepare();
+            SwiftCompiler.Execute(objectBuild.CompileSettings());
+
+            // Load safety (P1): weak-link every OS framework the bridge loads.
+            WeakLinkOsFrameworks(BridgeModule, (AbsolutePath)Path.Combine(outputDir, BridgeModule),
+                extra => SwiftCompiler.Relink(objectBuild, extra));
+        }
+        finally
+        {
+            CleanupWrapperBuild(objectDir);
+        }
 
         // Create Info.plist
         PlistGenerator.WriteFrameworkPlist(
@@ -1569,6 +1572,13 @@ partial class Build
                     // regenerated output and write their own place, so they run side by side. Their
                     // verdicts are still taken in the order a serial run took them.
                     var (compileCheck, wrapperBuild, bridgeBuild) = StartGeneratedArtifactBuilds();
+                    // The stdlib-shadow trap typechecks the regenerated Swift against the fixture
+                    // slices and writes only its own scratch directory under the output, so it runs
+                    // alongside the three builds; its verdict is taken after theirs, where a serial
+                    // run took it. Fail-closed regardless of --permissive: a bare stdlib name in
+                    // emitted Swift is a capture a consumer's library can trigger, not a
+                    // local-exploration nuisance.
+                    var stdlibShadowTrap = Task.Run(RunStdlibShadowTrapGate);
                     try
                     {
                         compileCheck.GetAwaiter().GetResult();
@@ -1604,15 +1614,13 @@ partial class Build
                         }
 
                         bridgeBuild.GetAwaiter().GetResult();
+                        stdlibShadowTrap.GetAwaiter().GetResult();
                     }
                     finally
                     {
-                        WaitQuietly(compileCheck, wrapperBuild, bridgeBuild);
+                        WaitQuietly(compileCheck, wrapperBuild, bridgeBuild, stdlibShadowTrap);
                     }
 
-                    // Fail-closed regardless of --permissive: a bare stdlib name in emitted Swift is a
-                    // capture a consumer's library can trigger, not a local-exploration nuisance.
-                    RunStdlibShadowTrapGate();
                     ReportBindingTestResults();
 
                     // Cross-artifact parity gate: diff the generated C# against the built

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Justin Wojciechowski.
 // Licensed under the MIT License.
 
+using System.Collections.Generic;
 using Nuke.Common.Tooling;
 using Serilog;
 
@@ -33,5 +34,17 @@ public static class SwiftCompiler
         process.AssertWaitForExit();
         process.AssertZeroExitCode();
         return process;
+    }
+
+    /// <summary>
+    /// Relinks <paramref name="build"/>'s library from the objects its compile kept, with
+    /// <paramref name="extraArguments"/> appended, and returns whether the link succeeded. The shape
+    /// <c>WeakLinkOsFrameworks</c> takes for its relink.
+    /// </summary>
+    public static bool Relink(SwiftObjectBuild build, IReadOnlyList<string> extraArguments)
+    {
+        var process = Run(build.RelinkSettings(extraArguments));
+        process.WaitForExit();
+        return process.ExitCode == 0;
     }
 }

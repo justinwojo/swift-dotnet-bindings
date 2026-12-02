@@ -277,7 +277,7 @@ internal sealed class SwiftTransitionGuards
 
     /// <summary>The names of the enums <paramref name="roots"/> declare, which are primitive carriers.</summary>
     internal static HashSet<string> EnumsOf(IEnumerable<SyntaxNode> roots) =>
-        roots.SelectMany(r => r.DescendantNodes().OfType<EnumDeclarationSyntax>()).Select(e => e.Identifier.ValueText).ToHashSet(StringComparer.Ordinal);
+        roots.SelectMany(r => SwiftManagedTypeIndex.DeclarationSpine(r).OfType<EnumDeclarationSyntax>()).Select(e => e.Identifier.ValueText).ToHashSet(StringComparer.Ordinal);
 
     /// <summary>
     /// Every direct Swift-convention transition of <paramref name="root"/> with a shape, and the node

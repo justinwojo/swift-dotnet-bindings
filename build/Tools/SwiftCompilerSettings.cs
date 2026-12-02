@@ -30,12 +30,12 @@ public class SwiftCompilerSettings
     public string? SwiftVersion { get; private set; } = "5";
     public string? WorkingDirectory { get; private set; }
 
-    private readonly List<string> _frameworkSearchPaths = new();
-    private readonly List<string> _includeSearchPaths = new();
-    private readonly List<string> _librarySearchPaths = new();
-    private readonly List<string> _linkedLibraries = new();
-    private readonly List<string> _sourceFiles = new();
-    private readonly List<string> _extraArguments = new();
+    private List<string> _frameworkSearchPaths = new();
+    private List<string> _includeSearchPaths = new();
+    private List<string> _librarySearchPaths = new();
+    private List<string> _linkedLibraries = new();
+    private List<string> _sourceFiles = new();
+    private List<string> _extraArguments = new();
 
     public IReadOnlyList<string> FrameworkSearchPaths => _frameworkSearchPaths;
     public IReadOnlyList<string> IncludeSearchPaths => _includeSearchPaths;
@@ -67,6 +67,26 @@ public class SwiftCompilerSettings
     public SwiftCompilerSettings AddSourceFile(string path) { _sourceFiles.Add(path); return this; }
     public SwiftCompilerSettings AddSourceFiles(IEnumerable<string> paths) { _sourceFiles.AddRange(paths); return this; }
     public SwiftCompilerSettings AddExtraArgument(string arg) { _extraArguments.Add(arg); return this; }
+
+    /// <summary>A copy of these settings that later changes to either one leave the other untouched.</summary>
+    public SwiftCompilerSettings Clone()
+    {
+        var copy = (SwiftCompilerSettings)MemberwiseClone();
+        copy._frameworkSearchPaths = new List<string>(_frameworkSearchPaths);
+        copy._includeSearchPaths = new List<string>(_includeSearchPaths);
+        copy._librarySearchPaths = new List<string>(_librarySearchPaths);
+        copy._linkedLibraries = new List<string>(_linkedLibraries);
+        copy._sourceFiles = new List<string>(_sourceFiles);
+        copy._extraArguments = new List<string>(_extraArguments);
+        return copy;
+    }
+
+    /// <summary>Replaces the input list (Swift sources and objects alike) with <paramref name="paths"/>, in order.</summary>
+    public SwiftCompilerSettings ReplaceSourceFiles(IEnumerable<string> paths)
+    {
+        _sourceFiles = new List<string>(paths);
+        return this;
+    }
 
     /// <summary>
     /// Builds the argument string for xcrun swiftc.

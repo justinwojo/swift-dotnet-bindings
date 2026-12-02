@@ -2332,7 +2332,7 @@ public static class ProtocolExtensionEmitter
         // resolved by ResolveSelfElement (e.g., Self.Element → τ_0_0). The bridge
         // only supports method-level generics, which appear as unqualified sugared
         // names (e.g., "Result") from swiftinterface parsing, handled below.
-        if (namedRet.Name.StartsWith("τ_")) return false;
+        if (namedRet.Name.StartsWith("τ_", StringComparison.Ordinal)) return false;
 
         // Reject Swift keywords that appear as opaque type placeholders
         if (namedRet.Name is "some" or "any" or "Self" or "Error" or "Never")
