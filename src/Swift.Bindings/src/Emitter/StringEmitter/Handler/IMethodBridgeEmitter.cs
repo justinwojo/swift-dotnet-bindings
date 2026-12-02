@@ -185,6 +185,13 @@ namespace BindingsGeneration
                 context.CsWriter, context.SwiftWriter, context.MethodEnv,
                 context.ParentDecl, context.EmissionContext))
             {
+                // A member this bridge emits skips the post-processor table, which is where the
+                // ordinary path gets its Task overload. An `any Error` callback argument can route a
+                // completion handler here (`(Error?)`, `(SomeClass?, Error?)`, `(Result<T, Error>)`),
+                // so without this call those handlers had none. The shape is null when the callback
+                // hands over a value that does not outlive it, which a Task cannot carry.
+                if (MethodClosureBridge.CompletionPrimaryShapeFor(context.MethodEnv) is { } primaryShape)
+                    MethodHandler.TryEmitCompletionHandlerOverload(context.CsWriter, context.MethodEnv, primaryShape);
                 return new BridgeEmitResult("MethodClosureBridge",
                     "Closure parameter with bound generic args bridged via @_silgen_name wrapper.");
             }

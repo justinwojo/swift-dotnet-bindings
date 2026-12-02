@@ -31,6 +31,8 @@ public static class CompletionHandlerDetector
         ResultWithError,
         /// <summary>(Error?) -> Void — completion with optional error only</summary>
         ErrorOnly,
+        /// <summary>(Result&lt;T, Error&gt;) -> Void — completion with a success value or an error</summary>
+        ResultOrError,
         /// <summary>Unrecognized closure shape — no Task overload generated</summary>
         Unsupported
     }
@@ -128,6 +130,10 @@ public static class CompletionHandlerDetector
             if (IsOptionalErrorType(arg))
                 return CallbackShape.ErrorOnly;
 
+            // (Result<T, Error>) -> Void: the same contract as (T?, Error?), carried in one value
+            if (MethodClosureBridge.IsSwiftResultWithAnyErrorFailure(arg))
+                return CallbackShape.ResultOrError;
+
             // (T) -> Void — single result (T may be optional)
             return CallbackShape.SingleResult;
         }
@@ -137,8 +143,9 @@ public static class CompletionHandlerDetector
             var arg0 = closureSpec.GetArgument(0);
             var arg1 = closureSpec.GetArgument(1);
 
-            // (T?, Error?) -> Void pattern
-            if (IsOptionalType(arg0) && IsOptionalErrorType(arg1))
+            // (T?, Error?) -> Void pattern. An error in the first position is not a result: the
+            // callback lends it for the call only, so a Task could not carry it.
+            if (IsOptionalType(arg0) && !IsOptionalErrorType(arg0) && IsOptionalErrorType(arg1))
                 return CallbackShape.ResultWithError;
 
             return CallbackShape.Unsupported;
@@ -152,6 +159,7 @@ public static class CompletionHandlerDetector
     /// Extracts the C# result type from a completion handler closure.
     /// For VoidResult, returns null. For SingleResult, returns the parameter type.
     /// For ResultWithError, returns the first parameter type (nullable).
+    /// For ResultOrError, returns the Result's success type.
     /// For ErrorOnly, returns null.
     /// </summary>
     /// <param name="closureSpec">The closure type specification.</param>
@@ -182,6 +190,13 @@ public static class CompletionHandlerDetector
             {
                 var argType = closureSpec.GetArgument(0);
                 return ResolveTypeName(argType, typeDatabase, typeConversionHandler, currentModuleName);
+            }
+
+            case CallbackShape.ResultOrError:
+            {
+                // The Task carries the success value; a failure faults it instead.
+                var successType = ((NamedTypeSpec)closureSpec.GetArgument(0)).GenericParameters[0];
+                return ResolveTypeName(successType, typeDatabase, typeConversionHandler, currentModuleName);
             }
 
             case CallbackShape.ResultWithError:
@@ -257,18 +272,16 @@ public static class CompletionHandlerDetector
     }
 
     /// <summary>
-    /// Checks if a TypeSpec is an Optional Error type (Swift.Optional&lt;Swift.Error&gt;).
+    /// Checks if a TypeSpec is an optional error existential, <c>(any Swift.Error)?</c>, however
+    /// the closure type spells it.
     /// </summary>
+    /// <remarks>
+    /// Recognized by the closure bridge's own predicate, not by a printed name: the bridge is what
+    /// hands the callback a borrowed <c>Swift.Foundation.AnyError?</c> for exactly this type, and the
+    /// Task overload's error branch reads that value. A name compare missed every spelling the
+    /// parser actually produces (<c>any Swift.Error</c> prints with its <c>any</c>), so neither
+    /// error shape ever received its Task overload.
+    /// </remarks>
     private static bool IsOptionalErrorType(TypeSpec typeSpec)
-    {
-        if (!IsOptionalType(typeSpec))
-            return false;
-
-        var namedType = (NamedTypeSpec)typeSpec;
-        if (namedType.GenericParameters.Count != 1)
-            return false;
-
-        var innerType = namedType.GenericParameters[0];
-        return innerType.ToString() == "Swift.Error";
-    }
+        => MethodClosureBridge.IsOptionalAnyErrorExistential(typeSpec);
 }

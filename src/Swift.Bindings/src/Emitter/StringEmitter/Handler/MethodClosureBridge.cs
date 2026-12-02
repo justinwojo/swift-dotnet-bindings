@@ -2237,6 +2237,49 @@ public static class MethodClosureBridge
         }
     }
 
+    /// <summary>
+    /// The shape of the primary form this bridge emits, for the Task overload that forwards to it:
+    /// the non-closure parameters it takes (every one without a default, in the C# type the bridge
+    /// declares) and the C# type its callback delegate gives each closure argument. Built from the
+    /// same helpers <see cref="TryEmit"/> uses, so the overload calls the member that exists.
+    /// Null when the completion handler's value does not outlive the callback (see
+    /// <see cref="CompletionValueOutlivesCallback"/>): a Task would hand the caller a dead value.
+    /// </summary>
+    internal static MethodHandler.CompletionPrimaryShape? CompletionPrimaryShapeFor(MethodEnvironment env)
+    {
+        var signature = env.MethodDecl.CSSignature;
+        if (signature.Count < 2 || env.ClosureHandler.GetClosureTypeSpec(signature[^1]) is not { } completion
+            || !CompletionValueOutlivesCallback(completion, env))
+            return null;
+
+        var forwarded = new List<(ArgumentDecl Arg, string CsType)>();
+        foreach (var arg in env.MethodDecl.CSSignature.Skip(1))
+        {
+            if (env.ClosureHandler.GetClosureTypeSpec(arg) != null) continue;
+            if (arg.HasDefaultArg) continue; // the primary leaves it to Swift
+            forwarded.Add((arg, GetNonClosureParamCSharpType(arg, env).csType));
+        }
+        return new MethodHandler.CompletionPrimaryShape(forwarded, argType => GetCSharpTypeForClosureArg(argType, env));
+    }
+
+    /// <summary>
+    /// Whether what this bridge's callback hands a completion handler can be kept after the callback
+    /// returns, which is what a Task does with it. <see cref="EmitArgMarshal"/> decides: an
+    /// <c>any Error</c> and a bound-generic value are borrowed for the call only, while an optional
+    /// class arrives with its own retain (or as the caller's existing peer) and a <c>Result</c> as an
+    /// owned copy whose success value is copied again. The error-only shape keeps nothing: its
+    /// overload reads the error inside the callback.
+    /// </summary>
+    private static bool CompletionValueOutlivesCallback(ClosureTypeSpec completion, MethodEnvironment env) =>
+        CompletionHandlerDetector.GetCallbackShape(completion) switch
+        {
+            CompletionHandlerDetector.CallbackShape.ErrorOnly => true,
+            CompletionHandlerDetector.CallbackShape.ResultOrError => true,
+            CompletionHandlerDetector.CallbackShape.ResultWithError =>
+                env.ClosureHandler.IsOptionalReferenceArg(completion.GetArgument(0)),
+            _ => false,
+        };
+
     // ─── Type Helpers ──────────────────────────────────────────────────
 
     /// <summary>

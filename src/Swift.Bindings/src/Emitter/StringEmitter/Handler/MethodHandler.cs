@@ -2145,6 +2145,38 @@ namespace BindingsGeneration
             methodEnv.MethodDecl.CSSignature.First().SwiftTypeSpec is ProtocolListTypeSpec { IsOpaque: true };
 
         /// <summary>
+        /// Whether a native <c>async</c> member declared beside the completion-handler method, and
+        /// public in the module's interface, projects to <paramref name="asyncMethodName"/>: the name
+        /// its Task overload would take. Same name, not same signature: an async twin whose optional
+        /// parameters cover the overload's arguments makes a call satisfied by both ambiguous.
+        /// </summary>
+        private static bool NativeAsyncSiblingOwns(MethodEnvironment methodEnv, string asyncMethodName)
+        {
+            var methodDecl = methodEnv.MethodDecl;
+            var siblings = methodDecl.ParentDecl switch
+            {
+                TypeDecl type => type.Methods,
+                ModuleDecl module => module.Methods,
+                _ => null,
+            };
+            if (siblings == null)
+                return false;
+            foreach (var sibling in siblings)
+            {
+                if (!sibling.IsAsync || sibling.IsConstructor || ReferenceEquals(sibling, methodDecl)
+                    || sibling.IsModuleInternal || sibling.IsSpiProtected)
+                    continue;
+                var siblingKey = BaseHandler.GetProjectedCSharpMethodKey(
+                    sibling, methodEnv.TypeDatabase, logger: null, methodEnv.SiblingPropertyNames);
+                // The key is `Name[`arity](types)`; compare the name alone.
+                int nameEnd = siblingKey.IndexOfAny(new[] { '(', '`' });
+                if ((nameEnd < 0 ? siblingKey : siblingKey.Substring(0, nameEnd)) == asyncMethodName)
+                    return true;
+            }
+            return false;
+        }
+
+        /// <summary>
         /// Emits a Task-returning overload for methods with completion handler closures.
         /// The overload calls the original method with a TCS-based lambda and returns the Task.
         /// </summary>
@@ -2161,12 +2193,13 @@ namespace BindingsGeneration
         /// core key's name portion also drops its method-generic arity marker, which is correct here —
         /// the emitted overload declares no generic parameter list of its own.
         /// </summary>
-        private static string BuildCompletionOverloadProjectedKey(MethodEnvironment methodEnv, string asyncMethodName)
+        private static string BuildCompletionOverloadProjectedKey(
+            MethodEnvironment methodEnv, string asyncMethodName, IReadOnlyList<ArgumentDecl> forwardedParams)
         {
             var methodDecl = methodEnv.MethodDecl;
             var reducedDecl = methodDecl with
             {
-                CSSignature = methodDecl.CSSignature.Take(methodDecl.CSSignature.Count - 1).ToList(),
+                CSSignature = methodDecl.CSSignature.Take(1).Concat(forwardedParams).ToList(),
                 IsAsync = true,
             };
             var coreKey = BaseHandler.GetProjectedCSharpMethodKey(
@@ -2178,7 +2211,20 @@ namespace BindingsGeneration
                 : $"{asyncMethodName}(System.Threading.CancellationToken)";
         }
 
-        internal static void TryEmitCompletionHandlerOverload(CSharpWriter csWriter, MethodEnvironment methodEnv)
+        /// <summary>
+        /// What a bridge-emitted primary actually declares, for a Task overload that forwards to it:
+        /// the non-closure parameters it takes (with their C# types) and the C# type its callback
+        /// delegate gives each closure argument. The ordinary path's primary declares every
+        /// parameter in its projected type and translates callback arguments through the closure
+        /// handler, so it passes none; a bridge that shapes its member differently has to say how,
+        /// or the overload forwards to a member that does not exist.
+        /// </summary>
+        internal sealed record CompletionPrimaryShape(
+            IReadOnlyList<(ArgumentDecl Arg, string CsType)> ForwardedParameters,
+            Func<TypeSpec, string> CallbackArgType);
+
+        internal static void TryEmitCompletionHandlerOverload(
+            CSharpWriter csWriter, MethodEnvironment methodEnv, CompletionPrimaryShape? primaryShape = null)
         {
             var methodDecl = methodEnv.MethodDecl;
             var parameters = methodDecl.CSSignature.Skip(1).ToList();
@@ -2211,7 +2257,8 @@ namespace BindingsGeneration
             // (e.g., bound generic Result<T, Error> with unresolvable generic args)
             if (resultTypeName == null &&
                 (shape == CompletionHandlerDetector.CallbackShape.SingleResult ||
-                 shape == CompletionHandlerDetector.CallbackShape.ResultWithError))
+                 shape == CompletionHandlerDetector.CallbackShape.ResultWithError ||
+                 shape == CompletionHandlerDetector.CallbackShape.ResultOrError))
                 return;
 
             // Guard: verify the callback result type (as seen by the lambda) is compatible with
@@ -2221,8 +2268,15 @@ namespace BindingsGeneration
             if (resultTypeName != null)
             {
                 var resultArg = closureSpec.GetArgument(0);
-                var closureArgType = methodEnv.ClosureHandler.TranslateTypeSpecToCSharp(resultArg);
-                if (!IsCompletionResultCompatible(closureArgType, resultTypeName))
+                var closureArgType = primaryShape != null
+                    ? primaryShape.CallbackArgType(resultArg)
+                    : methodEnv.ClosureHandler.TranslateTypeSpecToCSharp(resultArg);
+                // A Result arrives as the runtime's SwiftResult over the success type the Task
+                // carries and the boxed error; the overload reads both out of it.
+                bool compatible = shape == CompletionHandlerDetector.CallbackShape.ResultOrError
+                    ? IsSwiftResultOfAnyError(closureArgType, resultTypeName)
+                    : IsCompletionResultCompatible(closureArgType, resultTypeName);
+                if (!compatible)
                     return;
             }
 
@@ -2230,12 +2284,20 @@ namespace BindingsGeneration
             var tcsType = resultTypeName != null ? $"TaskCompletionSource<{resultTypeName}>" : "TaskCompletionSource<bool>";
             var tcsSetResult = resultTypeName != null ? "" : "true";
 
-            // Build non-closure parameters for the overload signature
-            var nonClosureParams = parameters.Take(parameters.Count - 1).ToList();
+            // Build non-closure parameters for the overload signature: the ones the primary takes,
+            // in the types it takes them.
+            var nonClosureParams = primaryShape != null
+                ? primaryShape.ForwardedParameters.Select(p => p.Arg).ToList()
+                : parameters.Take(parameters.Count - 1).ToList();
             var overloadParams = new List<string>();
             foreach (var p in nonClosureParams)
             {
                 var csName = NameProvider.GetCSharpParameterName(p);
+                if (primaryShape != null)
+                {
+                    overloadParams.Add($"{primaryShape.ForwardedParameters.First(f => ReferenceEquals(f.Arg, p)).CsType} {csName}");
+                    continue;
+                }
                 var factory = new TypeProjectionFactory();
                 var projection = factory.Project(p.SwiftTypeSpec, new ProjectionContext
                 {
@@ -2283,6 +2345,15 @@ namespace BindingsGeneration
                 callArgs.Add(NameProvider.GetCSharpParameterName(p));
             }
 
+            // The error shapes follow Swift's own reading of an `(Error?)` / `(T?, Error?)` handler
+            // (the one its importer uses to make such a method `async throws`): a non-nil error
+            // faults the Task whatever else was delivered, and otherwise the value (nil included)
+            // completes it. The fault is the SwiftException every untyped Swift error becomes,
+            // carrying the error's String(describing:); it is read inside the callback, while the
+            // borrowed error is alive. A value delivered beside an error reaches no caller; the
+            // callback does not dispose it, because a class value can arrive as an object the caller
+            // still holds (its own managed peer, handed back by Swift), so a wrapper made for the
+            // call is left to its finalizer like any other unreferenced wrapper.
             string lambdaBody;
             switch (shape)
             {
@@ -2297,7 +2368,7 @@ namespace BindingsGeneration
                         {{callbackErrorName}} =>
                                 {
                                     if ({{callbackErrorName}} is { } {{callbackErrName}})
-                                        {{tcsName}}.TrySetException(new SwiftException({{callbackErrName}}.ToString()));
+                                        {{tcsName}}.TrySetException(new SwiftException({{callbackErrName}}.LocalizedDescription));
                                     else
                                         {{tcsName}}.TrySetResult(true);
                                 }
@@ -2308,9 +2379,29 @@ namespace BindingsGeneration
                         ({{callbackResultName}}, {{callbackErrorName}}) =>
                                 {
                                     if ({{callbackErrorName}} is { } {{callbackErrName}})
-                                        {{tcsName}}.TrySetException(new SwiftException({{callbackErrName}}.ToString()));
+                                        {{tcsName}}.TrySetException(new SwiftException({{callbackErrName}}.LocalizedDescription));
                                     else
                                         {{tcsName}}.TrySetResult({{callbackResultName}});
+                                }
+                        """;
+                    break;
+                case CompletionHandlerDetector.CallbackShape.ResultOrError:
+                    // The callback owns the SwiftResult it is handed (a copy of Swift's) and the
+                    // Task never exposes it, so the callback disposes it once it has read it out:
+                    // the success value is an independent copy, the error is read and released.
+                    lambdaBody = $$"""
+                        {{callbackResultName}} =>
+                                {
+                                    using ({{callbackResultName}})
+                                    {
+                                        if ({{callbackResultName}}.TryGetFailure(out var {{callbackErrName}}))
+                                        {
+                                            using ({{callbackErrName}})
+                                                {{tcsName}}.TrySetException(new SwiftException({{callbackErrName}}.LocalizedDescription));
+                                        }
+                                        else
+                                            {{tcsName}}.TrySetResult({{callbackResultName}}.Success);
+                                    }
                                 }
                         """;
                     break;
@@ -2323,7 +2414,15 @@ namespace BindingsGeneration
             // never emits an async overload — unresolvable result type, incompatible callback result,
             // unhandled shape — still claim the `{Name}Async(...)` slot, which then silently suppressed
             // a genuine sibling that could have emitted under it.
-            var overloadKey = BuildCompletionOverloadProjectedKey(methodEnv, asyncMethodName);
+            var overloadKey = BuildCompletionOverloadProjectedKey(methodEnv, asyncMethodName, nonClosureParams);
+
+            // A native `async` sibling of the same name owns it, whichever of the two the type body
+            // visits first: the dedup and ambiguity checks below only see members already emitted,
+            // so a completion handler declared ahead of its async twin would take the signature (or
+            // make calls to the twin ambiguous) and push the real async method, which can cancel
+            // Swift, off it.
+            if (NativeAsyncSiblingOwns(methodEnv, asyncMethodName))
+                return;
 
             // Every parameter this lane writes is required except the trailing
             // `CancellationToken cancellationToken = default` it appends — so the candidate carries
@@ -2511,6 +2610,18 @@ namespace BindingsGeneration
         /// while the TCS type is the idiomatic C# type (e.g., string?). SwiftArray&lt;T&gt; implements
         /// IReadOnlyList&lt;T&gt; and IEnumerable&lt;T&gt;, so those conversions are compatible when element types match.
         /// </summary>
+        /// <summary>
+        /// True when the callback hands over the runtime's <c>SwiftResult</c> of exactly the Task's
+        /// success type and the boxed error, so <c>.Success</c> is a <paramref name="successType"/>.
+        /// Spellings are compared without their <c>global::</c> qualifiers, which only some
+        /// producers write.
+        /// </summary>
+        private static bool IsSwiftResultOfAnyError(string closureType, string successType)
+        {
+            static string Bare(string type) => type.Replace("global::", "", StringComparison.Ordinal);
+            return Bare(closureType) == $"Swift.SwiftResult<{Bare(successType)}, Swift.Foundation.AnyError>";
+        }
+
         private static bool IsCompletionResultCompatible(string closureType, string tcsType)
         {
             if (closureType == tcsType)

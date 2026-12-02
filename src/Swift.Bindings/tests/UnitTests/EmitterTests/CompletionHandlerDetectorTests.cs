@@ -29,28 +29,82 @@ public class CompletionHandlerDetectorTests
         Assert.Equal(CompletionHandlerDetector.CallbackShape.SingleResult, CompletionHandlerDetector.GetCallbackShape(closure));
     }
 
-    [Fact]
-    public void GetCallbackShape_OptionalError_ReturnsErrorOnly()
+    /// <summary>
+    /// Every spelling of an optional error the closure type can arrive in. The parser reads a
+    /// closure from swift-api-digester's printed name, which spells an error existential
+    /// <c>any Swift.Error</c> however the source wrote it (<c>Error?</c>, <c>Swift.Error?</c>,
+    /// <c>(any Error)?</c>), and the optional either as sugar or as <c>Swift.Optional&lt;…&gt;</c>.
+    /// </summary>
+    [Theory]
+    [InlineData("((any Swift.Error)?) -> ()")]
+    [InlineData("(Swift.Optional<any Swift.Error>) -> ()")]
+    [InlineData("(_: (any Swift.Error)?) -> ()")]
+    public void GetCallbackShape_OptionalError_ReturnsErrorOnly(string printed)
     {
-        // (Error?) -> Void
+        Assert.Equal(CompletionHandlerDetector.CallbackShape.ErrorOnly,
+            CompletionHandlerDetector.GetCallbackShape(ParseClosure(printed)));
+    }
+
+    [Theory]
+    [InlineData("(Swift.String?, (any Swift.Error)?) -> ()")]
+    [InlineData("(Swift.Int?, (any Swift.Error)?) -> ()")]
+    [InlineData("(TestModule.Tracked?, (any Swift.Error)?) -> ()")]
+    [InlineData("(Swift.Optional<Swift.Int>, Swift.Optional<any Swift.Error>) -> ()")]
+    public void GetCallbackShape_ResultAndError_ReturnsResultWithError(string printed)
+    {
+        Assert.Equal(CompletionHandlerDetector.CallbackShape.ResultWithError,
+            CompletionHandlerDetector.GetCallbackShape(ParseClosure(printed)));
+    }
+
+    /// <summary>
+    /// The error is matched as the error existential, not by a name that merely prints alike: a
+    /// one-protocol composition is the same type, so it is recognized too.
+    /// </summary>
+    [Fact]
+    public void GetCallbackShape_OptionalErrorComposition_ReturnsErrorOnly()
+    {
+        var composition = new ProtocolListTypeSpec();
+        composition.Protocols.Add(new NamedTypeSpec("Swift.Error"), false);
         var optionalError = new NamedTypeSpec("Swift.Optional");
-        optionalError.GenericParameters.Add(new NamedTypeSpec("Swift.Error"));
+        optionalError.GenericParameters.Add(composition);
         var closure = new ClosureTypeSpec(optionalError, TupleTypeSpec.Empty);
         Assert.Equal(CompletionHandlerDetector.CallbackShape.ErrorOnly, CompletionHandlerDetector.GetCallbackShape(closure));
     }
 
-    [Fact]
-    public void GetCallbackShape_ResultAndError_ReturnsResultWithError()
+    /// <summary>
+    /// Look-alikes that are not an optional error: a value of some other type named <c>Error</c>,
+    /// a non-optional error (an ordinary single value), an error in first position (alone or as
+    /// the "result" beside a second error), and an existential of another protocol.
+    /// </summary>
+    [Theory]
+    [InlineData("(TestModule.Error?) -> ()", CompletionHandlerDetector.CallbackShape.SingleResult)]
+    [InlineData("(any Swift.Error) -> ()", CompletionHandlerDetector.CallbackShape.SingleResult)]
+    [InlineData("((any TestModule.Failure)?) -> ()", CompletionHandlerDetector.CallbackShape.SingleResult)]
+    [InlineData("((any Swift.Error)?, Swift.Int?) -> ()", CompletionHandlerDetector.CallbackShape.Unsupported)]
+    [InlineData("(Swift.Int?, (any TestModule.Failure)?) -> ()", CompletionHandlerDetector.CallbackShape.Unsupported)]
+    [InlineData("(Swift.Int, (any Swift.Error)?) -> ()", CompletionHandlerDetector.CallbackShape.Unsupported)]
+    [InlineData("((any Swift.Error)?, (any Swift.Error)?) -> ()", CompletionHandlerDetector.CallbackShape.Unsupported)]
+    public void GetCallbackShape_ErrorLookalikes_AreNotErrorShapes(string printed, CompletionHandlerDetector.CallbackShape expected)
     {
-        // (String?, Error?) -> Void
-        var optionalString = new NamedTypeSpec("Swift.Optional");
-        optionalString.GenericParameters.Add(new NamedTypeSpec("Swift.String"));
-        var optionalError = new NamedTypeSpec("Swift.Optional");
-        optionalError.GenericParameters.Add(new NamedTypeSpec("Swift.Error"));
-        var args = new TupleTypeSpec(new TypeSpec[] { optionalString, optionalError });
-        var closure = new ClosureTypeSpec(args, TupleTypeSpec.Empty);
-        Assert.Equal(CompletionHandlerDetector.CallbackShape.ResultWithError, CompletionHandlerDetector.GetCallbackShape(closure));
+        Assert.Equal(expected, CompletionHandlerDetector.GetCallbackShape(ParseClosure(printed)));
     }
+
+    /// <summary>
+    /// <c>(Result&lt;T, Error&gt;) -&gt; Void</c> carries the same contract as <c>(T?, Error?)</c> in one
+    /// value. Only an untyped error failure is that contract: a typed failure stays an ordinary
+    /// single value.
+    /// </summary>
+    [Theory]
+    [InlineData("(Swift.Result<Swift.Int, any Swift.Error>) -> ()", CompletionHandlerDetector.CallbackShape.ResultOrError)]
+    [InlineData("(Swift.Result<TestModule.Tracked, any Swift.Error>) -> ()", CompletionHandlerDetector.CallbackShape.ResultOrError)]
+    [InlineData("(Swift.Result<Swift.Int, TestModule.Failure>) -> ()", CompletionHandlerDetector.CallbackShape.SingleResult)]
+    public void GetCallbackShape_ResultOfError(string printed, CompletionHandlerDetector.CallbackShape expected)
+    {
+        Assert.Equal(expected, CompletionHandlerDetector.GetCallbackShape(ParseClosure(printed)));
+    }
+
+    private static ClosureTypeSpec ParseClosure(string printed)
+        => Assert.IsType<ClosureTypeSpec>(TypeSpecParser.Parse(printed));
 
     [Fact]
     public void GetCallbackShape_ThreeParams_ReturnsUnsupported()
@@ -258,36 +312,121 @@ public class CompletionHandlerDetectorTests
         Assert.Contains("static async Task<", csOutput);
     }
 
-    [Fact]
-    public void CompletionHandler_ErrorOnly_EmitsErrorBranch()
+    [Theory]
+    [InlineData("((any Swift.Error)?) -> ()")]
+    [InlineData("(Swift.Optional<any Swift.Error>) -> ()")]
+    public void CompletionHandler_ErrorOnly_EmitsErrorBranch(string printed)
     {
-        var optionalError = new NamedTypeSpec("Swift.Optional");
-        optionalError.GenericParameters.Add(new NamedTypeSpec("Swift.Error"));
-        var csOutput = GenerateMethodWithCompletionHandler(
-            new ClosureTypeSpec(optionalError, TupleTypeSpec.Empty));
+        var csOutput = GenerateMethodWithCompletionHandler(ParseClosure(printed));
 
-        Assert.Contains("TrySetException", csOutput);
-        Assert.Contains("SwiftException", csOutput);
+        Assert.Contains("async Task LoadDataAsync(", csOutput);
+        // The fault carries what Swift's error describes (String(describing:), the message every
+        // other untyped Swift error carries), read while the borrowed error is still alive.
+        Assert.Contains("tcs.TrySetException(new SwiftException(err.LocalizedDescription))", csOutput);
         Assert.Contains("tcs.TrySetResult(true)", csOutput);
     }
 
-    [Fact]
-    public void CompletionHandler_ResultWithError_EmitsErrorBranch()
+    [Theory]
+    [InlineData("(Swift.Int?, (any Swift.Error)?) -> ()")]
+    [InlineData("(Swift.Optional<Swift.Int>, Swift.Optional<any Swift.Error>) -> ()")]
+    public void CompletionHandler_ResultWithError_EmitsErrorBranch(string printed)
     {
-        // Use Optional<Int> (primitive) — the closure handler produces nint? which matches
-        // the TCS result type. Optional<String> produces SwiftOptional<SwiftString> in closures,
-        // which can't implicitly convert to the TCS's string? (CS1503), so the overload is skipped.
-        var optionalInt = new NamedTypeSpec("Swift.Optional");
-        optionalInt.GenericParameters.Add(new NamedTypeSpec("Swift.Int"));
-        var optionalError = new NamedTypeSpec("Swift.Optional");
-        optionalError.GenericParameters.Add(new NamedTypeSpec("Swift.Error"));
-        var args = new TupleTypeSpec(new TypeSpec[] { optionalInt, optionalError });
-        var csOutput = GenerateMethodWithCompletionHandler(
-            new ClosureTypeSpec(args, TupleTypeSpec.Empty));
+        var csOutput = GenerateMethodWithCompletionHandler(ParseClosure(printed));
 
-        Assert.Contains("TrySetException", csOutput);
-        Assert.Contains("SwiftException", csOutput);
+        Assert.Contains("async Task<", csOutput);
+        Assert.Contains("LoadDataAsync(", csOutput);
+        Assert.Contains("tcs.TrySetException(new SwiftException(err.LocalizedDescription))", csOutput);
         Assert.Contains("tcs.TrySetResult(result)", csOutput);
+    }
+
+    [Fact]
+    public void CompletionHandler_ResultOrError_UnwrapsSuccessAndFaultsOnFailure()
+    {
+        var csOutput = GenerateMethodWithCompletionHandler(
+            ParseClosure("(Swift.Result<Swift.Int, any Swift.Error>) -> ()"));
+
+        // The Task carries the success value, not the Result: a failure faults it.
+        // (This harness's database maps Swift.Int to Int64.)
+        Assert.Contains("async Task<long> LoadDataAsync(", csOutput);
+        Assert.Contains("TryGetFailure(out var err)", csOutput);
+        Assert.Contains("tcs.TrySetException(new SwiftException(err.LocalizedDescription))", csOutput);
+        Assert.Contains("tcs.TrySetResult(result.Success)", csOutput);
+        // The callback owns the SwiftResult and the extracted error; both are released.
+        Assert.Contains("using (result)", csOutput);
+        Assert.Contains("using (err)", csOutput);
+    }
+
+    [Fact]
+    public void CompletionHandler_BridgedErrorShape_ForwardsOnlyThePrimaryParameters()
+    {
+        // The closure bridge's primary form omits a defaulted parameter. The Task overload calls
+        // that primary, so it must omit the parameter too: forwarding it would name a member the
+        // bridge never emitted.
+        var csOutput = GenerateMethodWithCompletionHandler(
+            ParseClosure("((any Swift.Error)?) -> ()"), leadingDefaultedParam: true);
+
+        var overloadStart = csOutput.IndexOf("LoadDataAsync(", StringComparison.Ordinal);
+        Assert.True(overloadStart >= 0, csOutput);
+        var signature = csOutput.Substring(overloadStart, csOutput.IndexOf(')', overloadStart) - overloadStart);
+        Assert.DoesNotContain("limit", signature);
+        Assert.Contains("CancellationToken", signature);
+        // The overload's body calls the primary with the callback alone.
+        Assert.Matches(@"LoadData\(\w+ =>", csOutput.Substring(overloadStart));
+    }
+
+    [Fact]
+    public void CompletionHandler_BridgedBorrowedValue_GetsNoTaskOverload()
+    {
+        // `(any Error) -> Void` routes through the closure bridge, which lends the callback its
+        // AnyError for the call only. A Task would hand the caller that error after Swift released
+        // it, so the bridge offers no Task overload for the shape.
+        var csOutput = GenerateMethodWithCompletionHandler(ParseClosure("(any Swift.Error) -> ()"));
+
+        Assert.Contains("void LoadData(", csOutput);
+        Assert.DoesNotContain("LoadDataAsync(", csOutput);
+    }
+
+    [Theory]
+    [InlineData("((any Swift.Error)?) -> ()", false)]
+    [InlineData("() -> ()", false)]
+    [InlineData("((any Swift.Error)?) -> ()", true)]
+    public void CompletionHandler_NativeAsyncSiblingDeclaredLater_KeepsItsName(string printed, bool twinTakesDefault)
+    {
+        // The type body visits the completion-handler method first, so the native async twin has
+        // not been emitted yet. The Task overload must still yield the name to it, including when
+        // the twin's signature differs only by an optional parameter (a call passing the shared
+        // arguments would bind both equally well).
+        var csOutput = GenerateMethodWithCompletionHandler(ParseClosure(printed),
+            nativeAsyncSibling: twin => twinTakesDefault ? WithDefaultedParameter(twin) : twin);
+
+        Assert.Contains("void LoadData(", csOutput);
+        Assert.DoesNotContain("LoadDataAsync(", csOutput);
+    }
+
+    [Fact]
+    public void CompletionHandler_NativeAsyncSiblingNotPublic_DoesNotTakeTheName()
+    {
+        // An async twin the interface does not make public is never bound, so it owns no name.
+        var csOutput = GenerateMethodWithCompletionHandler(ParseClosure("((any Swift.Error)?) -> ()"),
+            nativeAsyncSibling: twin => twin with { IsModuleInternal = true });
+
+        Assert.Contains("LoadDataAsync(", csOutput);
+    }
+
+    private static MethodDecl WithDefaultedParameter(MethodDecl method)
+    {
+        var retries = new ArgumentDecl
+        {
+            SwiftTypeSpec = new NamedTypeSpec("Swift.Int"),
+            Name = "retries",
+            PrivateName = "retries",
+            IsInOut = false,
+            IsGeneric = false,
+            HasDefaultArg = true,
+            ParentDecl = method.ParentDecl,
+            ModuleDecl = method.ModuleDecl
+        };
+        return method with { CSSignature = method.CSSignature.Append(retries).ToList() };
     }
 
     #endregion
@@ -300,19 +439,13 @@ public class CompletionHandlerDetectorTests
     /// </summary>
     private static ClosureTypeSpec ClosureOfShape(string shape)
     {
-        NamedTypeSpec Optional(string wrapped)
-        {
-            var optional = new NamedTypeSpec("Swift.Optional");
-            optional.GenericParameters.Add(new NamedTypeSpec(wrapped));
-            return optional;
-        }
         return shape switch
         {
-            "VoidResult" => new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty),
-            "SingleResult" => new ClosureTypeSpec(new NamedTypeSpec("Swift.Int"), TupleTypeSpec.Empty),
-            "ErrorOnly" => new ClosureTypeSpec(Optional("Swift.Error"), TupleTypeSpec.Empty),
-            "ResultWithError" => new ClosureTypeSpec(
-                new TupleTypeSpec(new TypeSpec[] { Optional("Swift.Int"), Optional("Swift.Error") }), TupleTypeSpec.Empty),
+            "VoidResult" => ParseClosure("() -> ()"),
+            "SingleResult" => ParseClosure("(Swift.Int) -> ()"),
+            "ErrorOnly" => ParseClosure("((any Swift.Error)?) -> ()"),
+            "ResultWithError" => ParseClosure("(Swift.Int?, (any Swift.Error)?) -> ()"),
+            "ResultOrError" => ParseClosure("(Swift.Result<Swift.Int, any Swift.Error>) -> ()"),
             _ => throw new ArgumentOutOfRangeException(nameof(shape)),
         };
     }
@@ -322,6 +455,7 @@ public class CompletionHandlerDetectorTests
     [InlineData("SingleResult")]
     [InlineData("ErrorOnly")]
     [InlineData("ResultWithError")]
+    [InlineData("ResultOrError")]
     public void CompletionHandler_TokenNeverSettlesTheTask_CompletionHandlerDoes(string shape)
     {
         // The Swift method returns nothing that could cancel it, so once it has been called the
@@ -368,9 +502,7 @@ public class CompletionHandlerDetectorTests
     [Fact]
     public void GetResultTypeName_ErrorOnly_ReturnsNull()
     {
-        var optionalError = new NamedTypeSpec("Swift.Optional");
-        optionalError.GenericParameters.Add(new NamedTypeSpec("Swift.Error"));
-        var closure = new ClosureTypeSpec(optionalError, TupleTypeSpec.Empty);
+        var closure = ParseClosure("((any Swift.Error)?) -> ()");
         var typeDatabase = new TypeDatabase();
         var tch = new TypeConversionHandler(typeDatabase);
         var result = CompletionHandlerDetector.GetResultTypeName(
@@ -672,6 +804,15 @@ public class CompletionHandlerDetectorTests
             Flags = TypeRecordFlags.Frozen,
             Kind = TypeRecordKind.Struct
         });
+        var resultTypeName = SwiftTypeName.FromModuleQualifiedName("Swift.Result");
+        swiftModule.RegisterType(resultTypeName, new TypeRecord
+        {
+            CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Swift", "SwiftResult"),
+            SwiftTypeName = resultTypeName,
+            MetadataAccessor = "$ss6ResultOMa",
+            Flags = TypeRecordFlags.Frozen | TypeRecordFlags.RequiresMemoryManagement,
+            Kind = TypeRecordKind.Enum
+        });
         var errorTypeName = SwiftTypeName.FromModuleQualifiedName("Swift.Error");
         swiftModule.RegisterType(errorTypeName, new TypeRecord
         {
@@ -753,7 +894,9 @@ public class CompletionHandlerDetectorTests
     /// Generates the full C# output for a method with a completion handler closure,
     /// returning the output string for assertion.
     /// </summary>
-    private static string GenerateMethodWithCompletionHandler(ClosureTypeSpec closureSpec, bool freeFunction = false)
+    private static string GenerateMethodWithCompletionHandler(
+        ClosureTypeSpec closureSpec, bool freeFunction = false, bool leadingDefaultedParam = false,
+        Func<MethodDecl, MethodDecl> nativeAsyncSibling = null)
     {
         // Mark as escaping (completion handlers are escaping closures)
         if (!closureSpec.IsEscaping)
@@ -791,6 +934,20 @@ public class CompletionHandlerDetectorTests
             },
             closureParam
         };
+        if (leadingDefaultedParam)
+        {
+            csSignature.Insert(1, new ArgumentDecl
+            {
+                SwiftTypeSpec = new NamedTypeSpec("Swift.Int"),
+                Name = "limit",
+                PrivateName = "limit",
+                IsInOut = false,
+                IsGeneric = false,
+                HasDefaultArg = true,
+                ParentDecl = owner,
+                ModuleDecl = moduleDecl
+            });
+        }
 
         var methodDecl = new MethodDecl
         {
@@ -808,6 +965,19 @@ public class CompletionHandlerDetectorTests
         };
 
         var typeDatabase = CreateTypeDatabase(parentDecl);
+
+        if (nativeAsyncSibling != null)
+        {
+            // `func loadData() async`, declared after the completion-handler form.
+            var asyncTwin = nativeAsyncSibling(methodDecl with
+            {
+                MangledName = "$s10TestModule8PipelineC8loadDatayyYaF",
+                CSSignature = csSignature.Take(1).ToList(),
+                IsAsync = true,
+            });
+            if (owner is ClassDecl ownerClass)
+                ownerClass.Methods.AddRange(new[] { methodDecl, asyncTwin });
+        }
 
         var csStringWriter = new StringWriter();
         var swiftStringWriter = new StringWriter();
