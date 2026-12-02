@@ -50,9 +50,8 @@ partial class Build
     /// precondition of those paths — so each builds the parser on demand when missing. (Generator
     /// modes that consume no <c>.swiftinterface</c> — the stdlib-conformances ABI-dump pass and the
     /// apple-types-manifest probe — opt out via <c>ensureSwiftInterfaceParser: false</c>. The opt-in
-    /// SDK-pack legs — <c>--mixed-pack</c>/<c>--mixed-direct</c>/<c>--appstore-hygiene</c> — run the
-    /// generator through a packed SDK, not <see cref="EnsureGeneratorBuilt"/>, and keep their own
-    /// loud presence assert by design; they are never in the default run or CI.)
+    /// legs that pack a throwaway SDK need the STAGED binary whatever the override says, because
+    /// the package ships it; they go through <see cref="EnsureStagedSwiftInterfaceParserForPack"/>.)
     ///
     /// Existence guard, not a source fingerprint: a prior <c>nuke compile</c>/binding-tests run
     /// already staged the binary, so this is a no-op after the first build and the inner loop
@@ -79,6 +78,35 @@ partial class Build
 
         Log.Information("SwiftInterfaceParser host binary missing — building it (required by the generator).");
         RunCompileSwiftInterfaceParser();
+    }
+
+    /// <summary>
+    /// Ensure the staged SwiftInterfaceParser binary exists before a binding-tests leg packs a
+    /// throwaway <c>SwiftBindings.Sdk</c>, building it when missing, then fail loudly if it still
+    /// is not there. The SDK package ships the staged binary (its <c>tools/**/*</c> glob) and every
+    /// consumer's binding build runs it, so a package packed without it certifies a shape that
+    /// cannot generate. Unlike <see cref="EnsureSwiftInterfaceParserBuilt"/> this ignores
+    /// <c>SWIFT_INTERFACE_PARSER_PATH</c>: that override serves this process's own generator runs,
+    /// never the packed SDK. These legs do not depend on <see cref="Compile"/>, and a toolchain
+    /// profile's workspace never carries a staged binary (the launcher discards it and drops the
+    /// override), so without this a fresh profile workspace fails every such leg. Called from the
+    /// shared feed builders (<c>BuildLocalPackageFeed</c>, <c>BuildSdkDirectFeed</c>), the one place
+    /// every packaged-consumer leg packs the SDK.
+    /// </summary>
+    void EnsureStagedSwiftInterfaceParserForPack(string leg)
+    {
+        var stagedBinary = SwiftInterfaceParserStagingDir / "SwiftInterfaceParser";
+        if (!File.Exists(stagedBinary) && OperatingSystem.IsMacOS())
+        {
+            Log.Information("{Leg}: SwiftInterfaceParser is not staged — building it (the packed SDK ships it).", leg);
+            RunCompileSwiftInterfaceParser();
+        }
+        if (!File.Exists(stagedBinary))
+            throw new InvalidOperationException(
+                $"{leg}: expected SwiftInterfaceParser binary at '{stagedBinary}' but it is missing and could not be built. " +
+                "The SDK package ships it; build it on a macOS host with the Swift toolchain installed (`nuke compile-swift-interface-parser`).");
+        // Parity with Pack and PackGate: a single-arch binary fails with "Bad CPU type" on the other host architecture.
+        AssertUniversal2(stagedBinary);
     }
 
     /// <summary>

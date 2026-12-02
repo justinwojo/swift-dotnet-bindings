@@ -476,12 +476,18 @@ namespace BindingsGeneration
         /// awaits the read on the actor's executor. Outside code cannot mutate actor-isolated
         /// storage at all, so the setter stays synchronous and the async-property path drops it.
         /// @MainActor and nonisolated properties stay synchronous, as their methods do.
+        ///
+        /// A static property is lifted when it is isolated to a global actor (the type's own
+        /// isolation, which the interface prints on each member, or the member's attribute), as the
+        /// static methods are. An actor isolates its instances, not its type, so an actor's static
+        /// property is isolated only by an attribute of its own.
         /// </summary>
         private static void LiftActorIsolatedPropertyToAsync(PropertyDecl propertyDecl, TypeDecl parentTypeDecl)
         {
-            if (propertyDecl.IsStatic || propertyDecl.IsNonisolated || propertyDecl.IsMainActorIsolated)
+            if (propertyDecl.IsNonisolated || propertyDecl.IsMainActorIsolated)
                 return;
-            if (parentTypeDecl is not ClassDecl { IsActor: true } && !propertyDecl.IsActorIsolated)
+            bool isolatedByParentActor = !propertyDecl.IsStatic && parentTypeDecl is ClassDecl { IsActor: true };
+            if (!isolatedByParentActor && !propertyDecl.IsActorIsolated)
                 return;
 
             foreach (var getter in propertyDecl.Accessors.OfType<GetAccessorDecl>())
@@ -3728,7 +3734,10 @@ namespace BindingsGeneration
             // through the async @_cdecl wrapper pipeline so the Swift wrapper emits
             // `Task { await self.method() }` and the C# side surfaces a Task<T>-returning API.
             // Scope: instance methods (not @MainActor — exposed as sync per Xamarin.iOS precedent;
-            // not nonisolated — opts out of isolation).
+            // not nonisolated — opts out of isolation), and static methods isolated to a global
+            // actor, whose callers in another module `await` them just the same. An actor isolates
+            // its instances, not its type, so an actor's static method is isolated only by an
+            // attribute (or an `isolated` parameter) of its own.
             //
             // Constructors on @<CustomActor>-isolated types follow the same pattern: Swift 6 has
             // no synchronous entry into a custom global actor's isolation domain, so the binding
@@ -3744,8 +3753,8 @@ namespace BindingsGeneration
                 bool parentIsCustomActorIsolated = parentDecl is TypeDecl { IsCustomActorIsolated: true };
 
                 if (!methodDecl.IsConstructor &&
-                    methodDecl.MethodType == MethodType.Instance &&
-                    (parentIsActor || methodDecl.IsActorIsolated))
+                    (methodDecl.IsActorIsolated ||
+                     (parentIsActor && methodDecl.MethodType == MethodType.Instance)))
                 {
                     methodDecl.IsAsync = true;
                     methodDecl.IsAsyncByIsolation = true;

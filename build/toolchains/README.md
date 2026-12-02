@@ -173,8 +173,15 @@ when the toolchain, parser package/source inventory and `Build.SwiftInterfacePar
 are unchanged. The previous source receipt must match the owned checkout and its
 source fingerprint. The launcher temporarily moves only that cache within profile
 state while refreshing the checkout; interrupted holders are never reused. Staged
-parser binaries and managed outputs are discarded, so Nuke still builds the parser,
-stages it and checks its universal2 architectures. Reuse flags
+parser binaries and managed outputs are discarded, and the launcher does not pass
+`SWIFT_INTERFACE_PARSER_PATH` through, so the workspace builds and stages its own parser
+on first use and checks its universal2 architectures. Every target that needs it does
+this itself: `compile` and the targets that depend on it rebuild it, the generator runs
+of `binding-tests` (regeneration and the kitchen gates) build it when it is missing,
+and every `binding-tests` leg that packs a throwaway SDK (`--mixed-pack`,
+`--mixed-direct`, `--bridge-consumer`, `--mono-crossinit`,
+`--static-dependency-force-load`, `--multi-toolchain-package`) builds and stages it
+before packing, because the package ships it. Reuse flags
 such as `--skip-regen`, `--skip-build` and `--quick` reject a changed identity rather
 than reusing incompatible artifacts. Save any evidence needed from `workspace/`
 before changing source and running the profile again.

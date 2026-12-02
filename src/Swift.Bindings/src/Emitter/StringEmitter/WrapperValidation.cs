@@ -274,7 +274,8 @@ public static class WrapperValidation
                 !isMainActorIsolated;
 
             if (!actorInitSync &&
-                IsActorIsolatedMember(env.ParentDecl, isActorIsolated, isMainActorIsolated, effectiveNonisolated))
+                IsActorIsolatedMember(env.ParentDecl, isActorIsolated, isMainActorIsolated, effectiveNonisolated,
+                    memberIsStatic: env.MethodDecl.MethodType == MethodType.Static))
                 return "actor_isolated";
         }
 
@@ -837,13 +838,16 @@ public static class WrapperValidation
     /// <summary>
     /// Checks whether a member should be blocked from @_cdecl wrapper emission due to actor isolation.
     /// Blocks:
-    /// (a) Custom actor types (ClassDecl { IsActor: true }) — isolated members require async dispatch
+    /// (a) Instance members of custom actor types (ClassDecl { IsActor: true }) — isolated members
+    ///     require async dispatch
     /// (b) Per-member custom actor isolation (e.g., @ProcessingActor) on non-actor classes
     ///
     /// Does NOT block:
     /// - @MainActor members — exposed as synchronous C# APIs following the Xamarin.iOS precedent.
     /// - `nonisolated` members on actor types — these opt out of the actor's isolation and are
     ///   safe to call from any context (Swift 6 guarantees via the compiler).
+    /// - An actor's own static members — an actor isolates its instances, not its type, so a
+    ///   static is isolated only by an attribute of its own, which (b) reads.
     ///
     /// Note: Type-level custom global actor isolation (e.g., <c>@CustomActor class X</c>)
     /// is NOT handled here. Constructor-specific blocking is in <see cref="CanEmitMember"/>'s
@@ -855,15 +859,16 @@ public static class WrapperValidation
         BaseDecl? parentDecl,
         bool memberIsActorIsolated,
         bool memberIsMainActorIsolated,
-        bool memberIsNonisolated = false)
+        bool memberIsNonisolated = false,
+        bool memberIsStatic = false)
     {
         // Nonisolated members explicitly opt out of the parent's actor isolation —
         // they run in the caller's context and can be reached synchronously via @_cdecl.
         if (memberIsNonisolated)
             return false;
 
-        // (a) Parent is a custom actor class — isolated members require async dispatch
-        if (parentDecl is ClassDecl { IsActor: true })
+        // (a) Instance member of a custom actor class — isolated members require async dispatch
+        if (parentDecl is ClassDecl { IsActor: true } && !memberIsStatic)
             return true;
 
         // (b) Per-member custom actor isolation (not @MainActor) — requires async dispatch
@@ -1936,8 +1941,10 @@ public static class WrapperValidation
         // contains a parameterized-protocol type that requires iOS 16+ runtime support).
         // Async methods (including instance methods normalized from actor isolation) route
         // through the async @_cdecl wrapper and are safe — Task { await self.method() }
-        // handles the actor hop automatically.
+        // handles the actor hop automatically. An actor isolates its instances, not its type, so
+        // its own static methods are not guarded here.
         if (parentTypeDecl is ClassDecl { IsActor: true } && !env.MethodDecl.IsAsync &&
+            env.MethodDecl.MethodType != MethodType.Static &&
             (!env.MethodDecl.IsNonisolated ||
              SignatureContainsParameterizedProtocol(env.MethodDecl, env.TypeDatabase)))
             return false;

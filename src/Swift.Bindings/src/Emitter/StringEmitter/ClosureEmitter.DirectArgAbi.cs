@@ -285,7 +285,8 @@ public static partial class ClosureEmitter
                 property.ParentDecl,
                 property.IsActorIsolated,
                 property.IsMainActorIsolated,
-                effectiveNonisolated);
+                effectiveNonisolated,
+                memberIsStatic: property.IsStatic);
 
         // A generic parent adds two more refusals the closure shape cannot express — the wrapper takes
         // a concrete-typed property on a generic CLASS but defers one on a generic struct that is not

@@ -124,7 +124,8 @@ public static class NativeThunkEmitter
 
         // Actor isolation — needs async dispatch (nonisolated members opt out)
         if (WrapperValidation.IsActorIsolatedMember(env.ParentDecl,
-            methodDecl.IsActorIsolated, methodDecl.IsMainActorIsolated, methodDecl.IsNonisolated))
+            methodDecl.IsActorIsolated, methodDecl.IsMainActorIsolated, methodDecl.IsNonisolated,
+            memberIsStatic: methodDecl.MethodType == MethodType.Static))
             return false;
 
         // Struct constructors: The thunk handles x8 indirect return correctly (AAPCS64 x8 works

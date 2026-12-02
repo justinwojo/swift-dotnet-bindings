@@ -168,6 +168,63 @@ public class ActorMetadataParserTests
         Assert.All(property.Accessors.OfType<SetAccessorDecl>(), set => Assert.False(set.Method.IsAsync));
     }
 
+    [Theory]
+    [InlineData("global", false, true)]       // a static isolated to a global actor: read and called on the actor
+    [InlineData("mainActor", false, false)]   // a @MainActor static binds synchronously, as @MainActor instance members do
+    [InlineData("nonisolated", false, false)] // a nonisolated static opts out of the type's actor
+    [InlineData("none", true, false)]         // an actor isolates its instances, not its type
+    [InlineData("none", false, false)]        // a plain type's static
+    public void ParseModule_StaticMember_IsAsyncByIsolationOnlyWhenIsolatedToAGlobalActor(
+        string isolation, bool parentIsActor, bool expectAsync)
+    {
+        // A static property or method isolated to a global actor (the type's own isolation, or an
+        // attribute on the member) takes an `await` from another module exactly as an isolated
+        // instance member does, so its getter and the method are lifted to async. A static of an
+        // `actor` type is not isolated (the actor is an instance), so the parent-is-actor fallback
+        // that covers instance members must not reach statics.
+        var int32 = CreateNode(kind: "TypeNominal", name: "Int32", moduleName: "Swift", mangledName: "$ss5Int32V")
+            with { PrintedName = "Swift.Int32" };
+        var getter = CreateNode(kind: "Accessor", declKind: "Accessor", name: "_",
+            mangledName: "$s10TestModule8RegistryC5countSivgZ", children: [int32]) with { AccessorKind = "get", @static = true };
+        var setter = CreateNode(kind: "Accessor", declKind: "Accessor", name: "_",
+            mangledName: "$s10TestModule8RegistryC5countSivsZ", children: [CreateNode(kind: "TypeNominal", name: "Void", moduleName: "Swift") with { PrintedName = "()" }, int32])
+            with { AccessorKind = "set", @static = true };
+        var count = CreateNode(kind: "Var", declKind: "Var", name: "count",
+            mangledName: "$s10TestModule8RegistryC5countSivpZ", children: [int32]) with { Accessors = [getter, setter], @static = true };
+        var register = CreateNode(kind: "Function", declKind: "Func", name: "register",
+            mangledName: "$s10TestModule8RegistryC8registers5Int32VyFZ", children: [int32]) with { PrintedName = "register()", @static = true };
+        var typeNode = CreateNode(kind: "TypeDecl", declKind: "Class", name: "Registry",
+            mangledName: "$s10TestModule8RegistryCN", children: new[] { count, register });
+        if (parentIsActor)
+            typeNode.Conformances = new[] { CreateConformanceNode("Actor", "$sScA") };
+
+        var memberKeys = new[] { "Registry.count", "Registry.register()" };
+        var facts = isolation switch
+        {
+            "global" => SwiftInterfaceFacts.Empty with { ActorIsolatedMembers = new HashSet<string>(memberKeys) },
+            "mainActor" => SwiftInterfaceFacts.Empty with
+            {
+                ActorIsolatedMembers = new HashSet<string>(memberKeys),
+                MainActorIsolatedMembers = new HashSet<string>(memberKeys),
+            },
+            "nonisolated" => SwiftInterfaceFacts.Empty with { NonisolatedMembers = new HashSet<string>(memberKeys) },
+            _ => SwiftInterfaceFacts.Empty,
+        };
+
+        var cls = Assert.IsType<ClassDecl>(Assert.Single(ParseModule(typeNode, facts).Types));
+        var property = Assert.Single(cls.Properties, p => p.Name == "count");
+        Assert.True(property.IsStatic);
+        var get = Assert.Single(property.Accessors.OfType<GetAccessorDecl>());
+        Assert.Equal(expectAsync, get.Method.IsAsync);
+        Assert.Equal(expectAsync, get.Method.IsAsyncByIsolation);
+        Assert.All(property.Accessors.OfType<SetAccessorDecl>(), set => Assert.False(set.Method.IsAsync));
+
+        var method = Assert.Single(cls.Methods, m => m.Name == "register");
+        Assert.Equal(MethodType.Static, method.MethodType);
+        Assert.Equal(expectAsync, method.IsAsync);
+        Assert.Equal(expectAsync, method.IsAsyncByIsolation);
+    }
+
     #region Test Helpers
 
     private static Node CreateConformanceNode(string protocolName, string mangledName) =>
@@ -176,7 +233,7 @@ public class ActorMetadataParserTests
     private static ClassDecl ParseClass(Node node) =>
         Assert.IsType<ClassDecl>(Assert.Single(ParseModule(node).Types));
 
-    private static ModuleDecl ParseModule(Node node)
+    private static ModuleDecl ParseModule(Node node, SwiftInterfaceFacts? facts = null)
     {
         var root = new ABIRootNode
         {
@@ -187,7 +244,7 @@ public class ActorMetadataParserTests
         {
             File.WriteAllText(path, JsonConvert.SerializeObject(root));
             var parser = new SwiftABIParser(path, new TypeDatabase(), CreateEmptyDemanglingResults(),
-                NullLogger.Instance, SwiftInterfaceFacts.Empty);
+                NullLogger.Instance, facts ?? SwiftInterfaceFacts.Empty);
             return parser.ParseModule().ModuleDecl;
         }
         finally

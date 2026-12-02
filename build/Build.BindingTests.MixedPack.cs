@@ -110,15 +110,8 @@ partial class Build
         Log.Information("   sim: {Sim}   device: {Device}", sim, device);
         Log.Information("=================================================");
 
-        // Hard-fail guard parity with PackGate: the SDK ships SwiftInterfaceParser; if it's
-        // missing the fixture pack would silently certify a packaging shape that doesn't ship
-        // the host parser. Run `nuke compile` on a Darwin host with the Swift toolchain first.
-        var stagedBinary = SwiftInterfaceParserStagingDir / "SwiftInterfaceParser";
-        if (!File.Exists(stagedBinary))
-            throw new InvalidOperationException(
-                $"--mixed-pack: expected SwiftInterfaceParser binary at '{stagedBinary}' but it is missing. " +
-                "Run `nuke compile` on a macOS host with the Swift toolchain installed before exercising this leg.");
-
+        // The feed builder stages SwiftInterfaceParser (building it when missing) before it packs
+        // the SDK, which ships it.
         var scratch = MixedPackScratch;
         if (Directory.Exists(scratch)) scratch.DeleteDirectory();
         var nupkgDir = scratch / "packages";
@@ -168,6 +161,7 @@ partial class Build
     void BuildLocalPackageFeed(AbsolutePath nupkgDir, VersionScope scope, string leg, string version, string appleVersion,
         string fixturePackageId)
     {
+        EnsureStagedSwiftInterfaceParserForPack(leg);
         Log.Information("=== {Leg}: building local feed at {Version} ===", leg, version);
 
         Log.Information("  [1/3] Publishing generator into SDK tools");

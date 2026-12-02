@@ -81,15 +81,8 @@ partial class Build
         Log.Information("   (consumption path b: the app IS the binding)");
         Log.Information("====================================================");
 
-        // Hard-fail guard parity with --mixed-pack: the SDK ships SwiftInterfaceParser; if it's
-        // missing the SDK-direct build would fail to generate the binding. Run `nuke compile` on a
-        // Darwin host with the Swift toolchain first.
-        var stagedBinary = SwiftInterfaceParserStagingDir / "SwiftInterfaceParser";
-        if (!File.Exists(stagedBinary))
-            throw new InvalidOperationException(
-                $"--mixed-direct: expected SwiftInterfaceParser binary at '{stagedBinary}' but it is missing. " +
-                "Run `nuke compile` on a macOS host with the Swift toolchain installed before exercising this leg.");
-
+        // The feed builder stages SwiftInterfaceParser (building it when missing) before it packs
+        // the SDK, which ships it and whose SDK-direct build runs it.
         var scratch = MixedDirectScratch;
         if (Directory.Exists(scratch)) scratch.DeleteDirectory();
         var nupkgDir = scratch / "packages";
@@ -178,6 +171,7 @@ partial class Build
     // prior run can't shadow these), minus the fixture (there is no fixture package in path b).
     void BuildSdkDirectFeed(AbsolutePath nupkgDir, VersionScope scope, string leg, string version, string appleVersion)
     {
+        EnsureStagedSwiftInterfaceParserForPack(leg);
         Log.Information("=== {Leg}: building local feed at {Version} ===", leg, version);
 
         Log.Information("  [1/3] Publishing generator into SDK tools");

@@ -307,6 +307,21 @@ public class WrapperConsistencyTests
         Assert.True(WrapperValidation.IsActorIsolatedMember(actorDecl, memberIsActorIsolated: false, memberIsMainActorIsolated: false));
     }
 
+    [Theory]
+    [InlineData(false, false, false)] // an actor's own static: an actor isolates its instances, not its type
+    [InlineData(true, false, true)]   // an actor's static isolated to a global actor by its own attribute
+    [InlineData(true, true, false)]   // an actor's @MainActor static binds synchronously, as other @MainActor members do
+    public void IsActorIsolatedMember_ActorStatic_IsIsolatedOnlyByItsOwnAttribute(
+        bool memberIsActorIsolated, bool memberIsMainActorIsolated, bool expected)
+    {
+        var moduleDecl = CreateModuleDecl();
+        var actorDecl = CreateClassDecl("MyActor", moduleDecl);
+        actorDecl.IsActor = true;
+
+        Assert.Equal(expected, WrapperValidation.IsActorIsolatedMember(
+            actorDecl, memberIsActorIsolated, memberIsMainActorIsolated, memberIsStatic: true));
+    }
+
     [Fact]
     public void IsActorIsolatedMember_MainActorIsolatedParent_ReturnsFalse()
     {

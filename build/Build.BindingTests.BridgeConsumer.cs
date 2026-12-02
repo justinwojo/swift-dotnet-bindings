@@ -217,11 +217,9 @@ partial class Build
         if (RuntimeLane.IsNet11 && !RuntimeLane.CoreClrInterpreter)
             throw new Exception("--bridge-consumer measures the .NET 11 CoreCLR interpreter on .NET 11. Run it with --coreclr-interp: " +
                 "bash build.sh --toolchain-profile net11-xcode27 -- binding-tests --bridge-consumer --coreclr-interp [--sim] [--device] [--catalyst] [--tvos]");
-        // Also stages SwiftInterfaceParser, which the SDK package ships and every binding build runs.
+        // The feed builder stages SwiftInterfaceParser, which the SDK package ships and every binding
+        // build runs.
         EnsureGeneratorBuilt();
-        var stagedParser = SwiftInterfaceParserStagingDir / "SwiftInterfaceParser";
-        if (!File.Exists(stagedParser))
-            throw new InvalidOperationException($"--bridge-consumer: SwiftInterfaceParser is missing at '{stagedParser}'.");
 
         if (Directory.Exists(BcfScratch)) BcfScratch.DeleteDirectory();
         BcfReceipts.CreateDirectory();
@@ -1600,7 +1598,7 @@ partial class Build
                         {
                             Console.WriteLine("BCF ROLLBACK settle refused");
                             var refusal = refusals[^1];
-                            Check("rollback-refused-before-swift", stacks.Length == 0, $"{stacks.Split('\n').Length} frame line(s) recorded");
+                            Check("rollback-refused-before-swift", stacks.Length == 0, $"{stacks.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length} frame line(s) recorded");
                             Check("rollback-refused-where-unsupported",
                                 refusal.Facts == settleFacts && refusal.RefusedFacts != 0 && refusal.RefusedFacts == (settleFacts & unsupported),
                                 $"engine refuses {unsupported}, facts {refusal.Facts}, refused {refusal.RefusedFacts}");

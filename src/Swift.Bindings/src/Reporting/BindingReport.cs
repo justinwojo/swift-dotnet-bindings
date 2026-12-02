@@ -714,7 +714,8 @@ public enum SkipReason
     AsyncRequirementCalledSynchronously,
 
     /// <summary>
-    /// The setter of an actor-isolated instance property. Swift lets only code isolated to the
+    /// The setter of an actor-isolated property: an actor's instance property, or a property
+    /// (instance or static) isolated to a global actor. Swift lets only code isolated to the
     /// actor write such storage, so another module (the binding's wrapper included) cannot call
     /// the setter, and a direct call to Swift's own setter symbol would race the actor's own
     /// accesses. The getter is bound as <c>Get{Name}Async</c>, which awaits the read on the

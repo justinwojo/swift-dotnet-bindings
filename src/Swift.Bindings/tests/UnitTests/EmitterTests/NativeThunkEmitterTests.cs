@@ -256,15 +256,17 @@ namespace BindingsGeneration.Tests
             Assert.False(NativeThunkEmitter.ShouldEmitThunk(env));
         }
 
-        [Fact]
-        public void ShouldEmitThunk_ActorClass_ReturnsFalse()
+        [Theory]
+        [InlineData(MethodType.Instance, false)] // isolated to the actor: needs the async path
+        [InlineData(MethodType.Static, true)]    // an actor isolates its instances, not its type
+        public void ShouldEmitThunk_ActorClass_OnlyForItsStatics(MethodType methodType, bool expected)
         {
             var actorClass = CreateClassDecl();
             actorClass.IsActor = true;
 
-            var env = CreateMethodEnv(parentDecl: actorClass);
+            var env = CreateMethodEnv(methodType: methodType, parentDecl: actorClass);
 
-            Assert.False(NativeThunkEmitter.ShouldEmitThunk(env));
+            Assert.Equal(expected, NativeThunkEmitter.ShouldEmitThunk(env));
         }
 
         [Fact]

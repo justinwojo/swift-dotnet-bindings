@@ -71,12 +71,9 @@ partial class Build
         Log.Information("   sim: {Sim}   catalyst: {Catalyst}   device (Mono full-AOT): {Device}", sim, catalyst, device);
         Log.Information("====================================================");
 
-        // The SDK package ships SwiftInterfaceParser and the binding build runs it; a fresh profile
-        // workspace has not built it yet.
+        // The SDK package ships SwiftInterfaceParser and the binding build runs it; the feed builder
+        // stages it, since a fresh profile workspace has not built it yet.
         EnsureGeneratorBuilt();
-        var stagedBinary = SwiftInterfaceParserStagingDir / "SwiftInterfaceParser";
-        if (!File.Exists(stagedBinary))
-            throw new InvalidOperationException($"{CrossInitLeg}: SwiftInterfaceParser is missing at '{stagedBinary}'.");
 
         var platforms = new List<CrossInitPlatform>();
         if (sim) platforms.Add(new CrossInitPlatform("simulator", "ios", "iossimulator-arm64", OnDevice: false, Catalyst: false));

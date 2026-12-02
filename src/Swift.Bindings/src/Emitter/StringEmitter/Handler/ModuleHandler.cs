@@ -559,16 +559,7 @@ namespace BindingsGeneration
         }
 
         /// <summary>
-        /// Records a row for every operator function the module declares at module level
-        /// (<c>public func &amp;&amp; &lt;V&gt;(l: P&lt;V&gt;, r: P&lt;V&gt;) -&gt; P&lt;V&gt;</c>). The generator binds operators
-        /// declared inside a type only (<see cref="TypeDecl.Operators"/>); a module-level operator has
-        /// no C# home, since C# declares an operator in one of its operand types, and its Swift spelling
-        /// may be one C# cannot overload at all (<c>&amp;&amp;</c>, <c>||</c>). Before this, the parser
-        /// discarded these declarations and nothing reported them. A member the validation pipeline
-        /// declines for its own reason (internal, SPI, unavailable) keeps that reason.
-        /// </summary>
-        /// <summary>
-        /// Records the setter of every actor-isolated instance property as skipped. The parser lifts
+        /// Records the setter of every actor-isolated property, instance or static, as skipped. The parser lifts
         /// such a property's getter to async (it binds as <c>Get{Name}Async</c>), and the async
         /// property path declares no setter: Swift lets only code isolated to the actor write the
         /// storage. Without this row the setter would vanish from the report as well as the binding.
@@ -586,14 +577,17 @@ namespace BindingsGeneration
 
             foreach (var property in type.Properties)
             {
-                if (property.IsStatic || property.IsModuleInternal)
+                if (property.IsModuleInternal)
                     continue;
                 var liftedGetter = property.Accessors.OfType<GetAccessorDecl>().Any(g => g.Method.IsAsyncByIsolation);
                 var setter = property.Accessors.OfType<SetAccessorDecl>().FirstOrDefault();
                 if (!liftedGetter || setter is null || setter.Method.IsModuleInternal)
                     continue;
+                // An actor's static is never isolated to the actor instance: a lifted one carries a
+                // global actor of its own.
+                var isolatedTo = type is ClassDecl { IsActor: true } && !property.IsStatic ? "its actor" : "a global actor";
                 ReportCollector.RecordMemberSkipped(property, SkipReason.ActorIsolatedSetter,
-                    $"'{property.Name}' is isolated to {(type is ClassDecl { IsActor: true } ? "its actor" : "a global actor")}: " +
+                    $"'{property.Name}' is isolated to {isolatedTo}: " +
                     "only code isolated to the actor can call the setter, so it has no binding (the getter, where it binds, is an async method).",
                     AccessorKind.Setter);
             }
@@ -602,6 +596,15 @@ namespace BindingsGeneration
                 ReportActorIsolatedSetters(nested);
         }
 
+        /// <summary>
+        /// Records a row for every operator function the module declares at module level
+        /// (<c>public func &amp;&amp; &lt;V&gt;(l: P&lt;V&gt;, r: P&lt;V&gt;) -&gt; P&lt;V&gt;</c>). The generator binds operators
+        /// declared inside a type only (<see cref="TypeDecl.Operators"/>); a module-level operator has
+        /// no C# home, since C# declares an operator in one of its operand types, and its Swift spelling
+        /// may be one C# cannot overload at all (<c>&amp;&amp;</c>, <c>||</c>). Before this, the parser
+        /// discarded these declarations and nothing reported them. A member the validation pipeline
+        /// declines for its own reason (internal, SPI, unavailable) keeps that reason.
+        /// </summary>
         private static void ReportModuleLevelOperators(ModuleDecl moduleDecl, ITypeDatabase typeDatabase)
         {
             if (moduleDecl.Operators.Count == 0)

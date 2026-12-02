@@ -83,13 +83,9 @@ partial class Build
         Log.Information("   sim: {Sim}   device: {Device}{MonoAot}", sim, device, monoAot ? " (Mono full-AOT)" : "");
         Log.Information("====================================================");
 
-        // Stages SwiftInterfaceParser, which the SDK package ships and the binding build runs; a
-        // fresh profile workspace has not built it yet.
+        // The SDK package ships SwiftInterfaceParser and the binding build runs it; the feed builder
+        // stages it, since a fresh profile workspace has not built it yet.
         EnsureGeneratorBuilt();
-        var stagedBinary = SwiftInterfaceParserStagingDir / "SwiftInterfaceParser";
-        if (!File.Exists(stagedBinary))
-            throw new InvalidOperationException(
-                $"--static-dependency-force-load: SwiftInterfaceParser is missing at '{stagedBinary}'.");
 
         var scratch = ForceLoadScratch;
         if (Directory.Exists(scratch)) scratch.DeleteDirectory();
