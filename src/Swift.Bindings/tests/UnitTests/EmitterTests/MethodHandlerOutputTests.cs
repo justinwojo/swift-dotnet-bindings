@@ -1240,10 +1240,14 @@ public class MethodHandlerOutputTests
         var (csOutput, _) = EmitMethod(method, typeDatabase);
 
         // Bare Any converts the container to a C# object. The returned container is the callee's
-        // +1, so it is unboxed by copy and destroyed (UnboxOwned), never borrowed (Unbox).
+        // +1. A class instance method is a direct Swift-convention call, where the container comes
+        // back through the indirect-result register: the return borrows it (Unbox) and the
+        // indirect-result cleanup destroys it, so it is released exactly once and never unboxed
+        // owned as well.
         // No proxy wrapping — bare Any has no protocols, so no proxy class.
-        Assert.Matches(@"ExistentialContainer0\.UnboxOwned\(\w+\)", csOutput);
-        Assert.DoesNotMatch(@"ExistentialContainer0\.Unbox\(\w+\)", csOutput);
+        Assert.Matches(@"ExistentialContainer0\.Unbox\(\w+\)", csOutput);
+        Assert.Contains("DestroyWireBufferRetains((IntPtr)_cdeclBuf, TypeMetadata.GetExistentialTypeMetadata(0))", csOutput);
+        Assert.DoesNotContain("UnboxOwned", csOutput);
         Assert.DoesNotContain("Proxy(result)", csOutput);
     }
 
