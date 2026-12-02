@@ -2661,10 +2661,18 @@ public sealed class ModuleEmissionContext
     /// SDK that adds a Swift overload with the overload's C# shape, or another convenience overload,
     /// takes over its C# signature, and only a record that tells the overload and its target apart
     /// sees that move.
+    /// <para>
+    /// <paramref name="entrySymbol"/>, when given, also lists the member in the API manifest against
+    /// the native symbol it reaches (<see cref="RecordApiManifestEntry"/>), for a lane that records
+    /// its members here rather than at an overload-disambiguation chokepoint.
+    /// </para>
     /// </summary>
     public void RecordSwiftDeclaration(string memberSignature, BaseDecl declaration, ITypeDatabase? typeDatabase,
-        string? forwardsTo = null, string forwarderKind = SwiftDeclarationMapEmitter.NativeWidthForwarder)
+        string? forwardsTo = null, string forwarderKind = SwiftDeclarationMapEmitter.NativeWidthForwarder,
+        string? entrySymbol = null)
     {
+        if (entrySymbol is not null)
+            _apiManifest[memberSignature] = entrySymbol;
         if (SwiftDeclarationMapEmitter.Describe(declaration) is not { } described)
             return;
         _swiftMemberDeclarations[memberSignature] = forwardsTo is null
@@ -2683,13 +2691,15 @@ public sealed class ModuleEmissionContext
     /// one of several C# shapes of it (<see cref="SwiftDeclarationMapEmitter"/>'s forwarder kinds).
     /// </summary>
     public void RecordSwiftDeclarationAt(string ownerPath, string name, IEnumerable<string>? parameterTypes,
-        BaseDecl declaration, ITypeDatabase? typeDatabase, string? via = null, string? viaKind = null)
+        BaseDecl declaration, ITypeDatabase? typeDatabase, string? via = null, string? viaKind = null,
+        string? entrySymbol = null)
     {
         var key = parameterTypes is null ? $"{ownerPath}.{name}" : $"{ownerPath}.{name}({string.Join(",", parameterTypes)})";
         if (via is null)
-            RecordSwiftDeclaration(key, declaration, typeDatabase);
+            RecordSwiftDeclaration(key, declaration, typeDatabase, entrySymbol: entrySymbol);
         else
-            RecordSwiftDeclaration(key, declaration, typeDatabase, via, viaKind ?? SwiftDeclarationMapEmitter.NativeWidthForwarder);
+            RecordSwiftDeclaration(key, declaration, typeDatabase, via, viaKind ?? SwiftDeclarationMapEmitter.NativeWidthForwarder,
+                entrySymbol);
     }
 
     /// <summary>
@@ -2698,8 +2708,32 @@ public sealed class ModuleEmissionContext
     /// in no <see cref="BaseDecl"/> (a protocol or foreign-type extension member read from its printed
     /// interface). The description has <see cref="SwiftDeclarationMapEmitter.Describe"/>'s shape.
     /// </summary>
-    public void RecordSwiftDeclarationDescription(string memberSignature, string description) =>
+    public void RecordSwiftDeclarationDescription(string memberSignature, string description, string? entrySymbol = null)
+    {
         _swiftMemberDeclarations[memberSignature] = description;
+        if (entrySymbol is not null)
+            _apiManifest[memberSignature] = entrySymbol;
+    }
+
+    /// <summary>
+    /// The API-manifest symbol of a member that stands for a protocol requirement and binds no entry
+    /// point of its own (an interface member, which a C# implementation fills): the requirement's
+    /// Swift symbol, accessor symbols joined with <c>|</c> for a property or subscript, as a bound
+    /// property records its getter and setter. A newer SDK that hands the member's C# signature to
+    /// another requirement changes this symbol, which is the retarget the manifest gate reports.
+    /// Null when the declaration names no symbol.
+    /// </summary>
+    public static string? RequirementEntrySymbol(BaseDecl declaration)
+    {
+        var symbol = declaration switch
+        {
+            MethodDecl method => method.MangledName,
+            PropertyDecl property => string.Join("|", property.Accessors.Select(a => a.Method.MangledName).Where(m => !string.IsNullOrEmpty(m))),
+            SubscriptDecl subscript => string.Join("|", subscript.Accessors.Select(a => a.Method.MangledName).Where(m => !string.IsNullOrEmpty(m))),
+            _ => null,
+        };
+        return string.IsNullOrEmpty(symbol) ? null : symbol;
+    }
 
     /// <summary>
     /// Records that the emitted type at the C# path <paramref name="path"/>, which stands for no
@@ -2763,6 +2797,18 @@ public sealed class ModuleEmissionContext
 
     /// <summary>The accumulated C# signature → entry symbol map, Ordinal-sorted.</summary>
     public IReadOnlyDictionary<string, string> ApiManifestEntries => _apiManifest;
+
+    private readonly List<string> _supplementaryCSharp = new();
+
+    /// <summary>
+    /// C# the module writes outside its own files (the SwiftUI bridge's <c>{ns}.SwiftUIBridge.cs</c>)
+    /// that declares members the API manifest lists, so <see cref="ApiSurfaceReconciler"/> reads it
+    /// beside the module's own text.
+    /// </summary>
+    public void RecordSupplementaryCSharp(string text) => _supplementaryCSharp.Add(text);
+
+    /// <summary>The texts recorded by <see cref="RecordSupplementaryCSharp"/>, in order.</summary>
+    public IReadOnlyList<string> SupplementaryCSharp => _supplementaryCSharp;
 
     private readonly HashSet<string> _notCallableMembers = new(StringComparer.Ordinal);
 

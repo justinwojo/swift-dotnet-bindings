@@ -77,6 +77,15 @@ public class ConcreteSpecializationEngine
         IReadOnlyList<string>? AllowedModules = null)
     {
         internal AssociatedTypePathResolver? AssociatedTypeScope { get; init; }
+
+        /// <summary>
+        /// A standard-library scalar (<c>Swift.Int</c>, <c>Swift.Double</c>, …) the indexed module
+        /// itself declares conforming to one of its protocols (<c>extension Int: P</c>). Its C#
+        /// projection is a .NET primitive passed by value, which a specialization can name; a
+        /// primitive arriving any other way is still left out, see
+        /// <see cref="IsUsableConformerProjection"/>.
+        /// </summary>
+        public bool IsModuleDeclaredStdlibScalar { get; init; }
     }
 
     /// <summary>
@@ -258,6 +267,28 @@ public class ConcreteSpecializationEngine
             IndexTypeConformances(typeDecl);
     }
 
+    /// <summary>
+    /// Whether <paramref name="conformance"/> is a standard-library scalar's conformance to a
+    /// protocol of the indexed module. Only the indexed module can declare such a conformance
+    /// (<c>extension Int: P</c>): the model keeps the extended standard-library type as the host
+    /// of the module's extension members, and its conformance to the module's protocol is the
+    /// module's own.
+    /// </summary>
+    private bool IsModuleDeclaredStdlibScalarConformance(TypeConformance conformance)
+        => _indexedModuleName is { } module
+            && StdlibScalarConformers.Contains(conformance.ConformingType.ToString())
+            && string.Equals(conformance.Protocol.Module, module, StringComparison.Ordinal);
+
+    /// <summary>
+    /// The standard-library scalars a specialization passes by value: each projects to a .NET
+    /// primitive of its own size, so the wrapper reads it from the argument's address.
+    /// </summary>
+    internal static readonly IReadOnlySet<string> StdlibScalarConformers = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "Swift.Int", "Swift.UInt", "Swift.Int8", "Swift.Int16", "Swift.Int32", "Swift.Int64",
+        "Swift.UInt8", "Swift.UInt16", "Swift.UInt32", "Swift.UInt64", "Swift.Double", "Swift.Float",
+    };
+
     private void IndexProtocolDecls(TypeDecl typeDecl)
     {
         // A type quarantined at ingestion is withheld from the binding and tombstoned by the
@@ -372,7 +403,10 @@ public class ConcreteSpecializationEngine
                     csName,
                     conformance.ConformingType,
                     AssociatedTypes: assocTypes,
-                    AvailabilityAnnotations: CollectAvailability(typeDecl)));
+                    AvailabilityAnnotations: CollectAvailability(typeDecl))
+                {
+                    IsModuleDeclaredStdlibScalar = IsModuleDeclaredStdlibScalarConformance(conformance),
+                });
             }
         }
 
@@ -890,7 +924,7 @@ public class ConcreteSpecializationEngine
                 var usableConformers = new List<ConcreteConformer>(conformers.Count);
                 foreach (var c in conformers)
                 {
-                    if (c.CSharpType == null || IsCSharpPrimitiveType(c.CSharpType)) continue;
+                    if (!IsUsableConformerProjection(c)) continue;
                     if (!ConformerSatisfiesAssociatedTypes(c, associatedConstraints)) continue;
                     if (!ConformerSatisfiesAllConstraints(c, allConstraints, protocolConstraint, out var missingConstraint))
                     {
@@ -1192,7 +1226,7 @@ public class ConcreteSpecializationEngine
             var usable = new List<ConcreteConformer>(conformers.Count);
             foreach (var c in conformers)
             {
-                if (c.CSharpType == null || IsCSharpPrimitiveType(c.CSharpType)) continue;
+                if (!IsUsableConformerProjection(c)) continue;
                 if (!ConformerSatisfiesAssociatedTypes(c, associatedConstraints)) continue;
                 if (!ConformerSatisfiesAllConstraints(c, allParentConstraints, protocol, out var missingConstraint))
                 {
@@ -1348,6 +1382,16 @@ public class ConcreteSpecializationEngine
         }
         return true;
     }
+
+    /// <summary>
+    /// Whether a specialization can name the conformer's C# projection. A conformer with no C#
+    /// type cannot be named; a .NET primitive or <c>string</c> is admitted only for a
+    /// standard-library scalar the module declares conforming to its own protocol
+    /// (<see cref="ConcreteConformer.IsModuleDeclaredStdlibScalar"/>), which the emitter passes
+    /// by value.
+    /// </summary>
+    internal static bool IsUsableConformerProjection(ConcreteConformer c)
+        => c.CSharpType != null && (!IsCSharpPrimitiveType(c.CSharpType) || c.IsModuleDeclaredStdlibScalar);
 
     private static bool IsCSharpPrimitiveType(string typeName)
     {

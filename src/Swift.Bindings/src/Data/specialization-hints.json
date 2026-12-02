@@ -183,6 +183,13 @@
       ]
     },
     {
+      "protocol": "SwiftBindingsTestLib.CsmAsyncSiblingKey",
+      "conformers": [
+        { "swiftType": "SwiftBindingsTestLib.CsmAsyncAlphaKey", "csharpType": "CsmAsyncAlphaKey" },
+        { "swiftType": "SwiftBindingsTestLib.CsmAsyncBetaKey", "csharpType": "CsmAsyncBetaKey" }
+      ]
+    },
+    {
       "protocol": "SwiftBindingsTestLib.ProtocolBag_Filterable",
       "conformers": [
         {

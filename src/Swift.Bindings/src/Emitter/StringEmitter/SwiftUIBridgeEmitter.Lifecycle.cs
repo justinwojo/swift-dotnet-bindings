@@ -398,13 +398,14 @@ public static partial class SwiftUIBridgeEmitter
         bool skip(string name) => viewModifierNames != null && viewModifierNames.Contains(name);
         // Each universal setter stands for the View it modifies; a View modifier of the same name
         // takes the name over, and is then recorded as the View's own declaration instead.
-        void record(string member, params string[] declaredParameters) =>
+        // Each records the bridge setter it calls (a Clear* member calls its Set* setter).
+        void record(string member, string operation, params string[] declaredParameters) =>
             RecordSessionMember(emissionContext, $"{info.Identifier}Session", member, declaredParameters,
-                DescribeSessionContract(info, SessionUniversalModifier));
+                DescribeSessionContract(info, SessionUniversalModifier), entrySymbol: SessionEntrySymbol(info, operation));
 
         if (!skip("SetFrame"))
         {
-            record("SetFrame", "double? width = null", "double? height = null");
+            record("SetFrame", "SetFrame", "double? width = null", "double? height = null");
             sb.AppendLine($"        public void SetFrame(double? width = null, double? height = null) =>");
             sb.AppendLine($"            {nm}.SetFrame(Handle, width.HasValue ? 1 : 0, width ?? 0, height.HasValue ? 1 : 0, height ?? 0);");
             sb.AppendLine();
@@ -412,7 +413,7 @@ public static partial class SwiftUIBridgeEmitter
 
         if (!skip("SetPadding"))
         {
-            record("SetPadding", "double? value");
+            record("SetPadding", "SetPadding", "double? value");
             sb.AppendLine($"        public void SetPadding(double? value) =>");
             sb.AppendLine($"            {nm}.SetPadding(Handle, value.HasValue ? 1 : 0, value ?? 0);");
             sb.AppendLine();
@@ -420,12 +421,12 @@ public static partial class SwiftUIBridgeEmitter
 
         if (!skip("SetBackground"))
         {
-            record("SetBackground", "double r", "double g", "double b", "double a = 1.0");
+            record("SetBackground", "SetBackground", "double r", "double g", "double b", "double a = 1.0");
             sb.AppendLine($"        public void SetBackground(double r, double g, double b, double a = 1.0) =>");
             sb.AppendLine($"            {nm}.SetBackground(Handle, 1, r, g, b, a);");
             sb.AppendLine();
 
-            record("ClearBackground");
+            record("ClearBackground", "SetBackground");
             sb.AppendLine($"        public void ClearBackground() =>");
             sb.AppendLine($"            {nm}.SetBackground(Handle, 0, 0, 0, 0, 0);");
             sb.AppendLine();
@@ -433,12 +434,12 @@ public static partial class SwiftUIBridgeEmitter
 
         if (!skip("SetForegroundColor"))
         {
-            record("SetForegroundColor", "double r", "double g", "double b", "double a = 1.0");
+            record("SetForegroundColor", "SetForegroundColor", "double r", "double g", "double b", "double a = 1.0");
             sb.AppendLine($"        public void SetForegroundColor(double r, double g, double b, double a = 1.0) =>");
             sb.AppendLine($"            {nm}.SetForegroundColor(Handle, 1, r, g, b, a);");
             sb.AppendLine();
 
-            record("ClearForegroundColor");
+            record("ClearForegroundColor", "SetForegroundColor");
             sb.AppendLine($"        public void ClearForegroundColor() =>");
             sb.AppendLine($"            {nm}.SetForegroundColor(Handle, 0, 0, 0, 0, 0);");
             sb.AppendLine();
@@ -446,7 +447,7 @@ public static partial class SwiftUIBridgeEmitter
 
         if (!skip("SetCornerRadius"))
         {
-            record("SetCornerRadius", "double? value");
+            record("SetCornerRadius", "SetCornerRadius", "double? value");
             sb.AppendLine($"        public void SetCornerRadius(double? value) =>");
             sb.AppendLine($"            {nm}.SetCornerRadius(Handle, value.HasValue ? 1 : 0, value ?? 0);");
             sb.AppendLine();
@@ -454,7 +455,7 @@ public static partial class SwiftUIBridgeEmitter
 
         if (!skip("SetOpacity"))
         {
-            record("SetOpacity", "double? value");
+            record("SetOpacity", "SetOpacity", "double? value");
             sb.AppendLine($"        public void SetOpacity(double? value) =>");
             sb.AppendLine($"            {nm}.SetOpacity(Handle, value.HasValue ? 1 : 0, value ?? 0);");
             sb.AppendLine();
@@ -462,7 +463,7 @@ public static partial class SwiftUIBridgeEmitter
 
         if (!skip("SetFont"))
         {
-            record("SetFontSize", "double? size");
+            record("SetFontSize", "SetFont", "double? size");
             sb.AppendLine($"        public void SetFontSize(double? size) =>");
             sb.AppendLine($"            {nm}.SetFont(Handle, size.HasValue ? 1 : 0, size ?? 0);");
             sb.AppendLine();
@@ -495,21 +496,21 @@ public static partial class SwiftUIBridgeEmitter
         StringBuilder sb, ViewBridgeInfo info, ModuleEmissionContext? emissionContext = null)
     {
         var nm = $"{info.Identifier}BridgeNativeMethods";
-        void record(string member, params string[] declaredParameters) =>
+        void record(string member, string operation, params string[] declaredParameters) =>
             RecordSessionMember(emissionContext, $"{info.Identifier}Session", member, declaredParameters,
-                DescribeSessionContract(info, SessionContract));
+                DescribeSessionContract(info, SessionContract), entrySymbol: SessionEntrySymbol(info, operation));
 
-        record("PresentAsSheet", "IntPtr fromViewController");
+        record("PresentAsSheet", "PresentAsSheet", "IntPtr fromViewController");
         sb.AppendLine($"        public void PresentAsSheet(IntPtr fromViewController) =>");
         sb.AppendLine($"            {nm}.PresentAsSheet(Handle, fromViewController);");
         sb.AppendLine();
 
-        record("PushOnNavigationStack", "IntPtr navigationController");
+        record("PushOnNavigationStack", "PushOnNav", "IntPtr navigationController");
         sb.AppendLine($"        public void PushOnNavigationStack(IntPtr navigationController) =>");
         sb.AppendLine($"            {nm}.PushOnNav(Handle, navigationController);");
         sb.AppendLine();
 
-        record("Dismiss");
+        record("Dismiss", "Dismiss");
         sb.AppendLine($"        public void Dismiss() =>");
         sb.AppendLine($"            {nm}.Dismiss(Handle);");
         sb.AppendLine();

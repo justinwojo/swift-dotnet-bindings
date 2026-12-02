@@ -304,9 +304,7 @@ internal static class ConformerKeyPathInitFactoryEmitter
         // derive it from the same emittable-property gate the singleton emitter uses, so
         // the two stay aligned without coupling to the singleton emitter's internal state.
         var projector = new TypeProjectionFactory();
-        var seenValueTypes = new HashSet<string>(StringComparer.Ordinal);
-        var values = new List<(string CSValueType, string CSMarshalValueType, string SwiftValueTypeForWrapper,
-            IReadOnlyList<AvailabilityAnnotation>? Availability)>();
+        var candidates = new List<(PropertyDecl Prop, ITypeProjection Projection, string OverloadKey)>();
         foreach (var prop in conformerDecl.Properties)
         {
             if (!KeyPathBagWalker.IsEmittableProperty(prop, allowAbstract: false, allowComputed: true)) continue;
@@ -321,8 +319,37 @@ internal static class ConformerKeyPathInitFactoryEmitter
                 CurrentModuleName = moduleName,
             });
             if (projection is null) continue;
+            candidates.Add((prop, projection, KeyPathBagValueSpecializationEmitter.NormalizeCsOverloadKey(projection)));
+        }
 
-            if (!seenValueTypes.Add(projection.PublicType)) continue;
+        // One factory per C# overload, and only for an overload a single Swift Value type owns.
+        // `KeyPath<C, string>` and `KeyPath<C, string?>` are one C# type (NRT annotations are
+        // erased), so the singletons of a `String` and a `String?` property both bind the one
+        // overload; a factory closed over either Value type would reinterpret the other's key
+        // path. Neither is emitted; each is reported.
+        var contested = ContestedValueOverloads(candidates.Select(c => (c.OverloadKey, c.Prop.SwiftTypeSpec.ToString())));
+        var values = new List<(string CSValueType, string CSMarshalValueType, string SwiftValueTypeForWrapper,
+            IReadOnlyList<AvailabilityAnnotation>? Availability)>();
+        var seenOverloads = new HashSet<string>(StringComparer.Ordinal);
+        var reportedValueTypes = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (prop, projection, overloadKey) in candidates)
+        {
+            if (contested.Contains(overloadKey))
+            {
+                if (!reportedValueTypes.Add($"{overloadKey}|{prop.SwiftTypeSpec}")) continue;
+                var csSignature = $"{conformerDecl.Name}{shape.DepClass.Name}Factory.CreateFrom{Capitalize(shape.KeyPathArgLabel)}({(shape.KeyPathIsWritable ? "WritableKeyPath" : "KeyPath")}<{conformerDecl.Name}, {overloadKey}>)";
+                logger.LogInformation(
+                    "Withholding the {Dep} factory over {Conformer}.{Property}: its C# signature {Signature} also binds the key paths of another Swift Value type.",
+                    shape.DepClassSwiftQualified, conformer.SwiftQualifiedName, prop.Name, csSignature);
+                ReportCollector.RecordMemberSkipped(
+                    DeclIdFactory.ForSpecialization(DeclIdFactory.ForProperty(prop), $"{shape.DepClassSwiftQualified}.{shape.KeyPathArgLabel}"),
+                    conformerDecl,
+                    SkipReason.DuplicateSignature,
+                    $"The {shape.DepClassSwiftQualified} factory over {prop.Name} ({prop.SwiftTypeSpec}) would declare {csSignature}, which the key paths of a property of another Swift Value type also bind.");
+                continue;
+            }
+            // A second property of the same Swift Value type shares the first one's factory.
+            if (!seenOverloads.Add(overloadKey)) continue;
             var swiftValueTypeForWrapper = emissionContext.QualifyForWrapperSource(prop.SwiftTypeSpec.ToString());
             // The KeyPath parameter is typed in idiomatic C# (`string`/`nint`) so it binds the
             // emitted singleton, but the dependency's `MiniEntityProperty<Value>` generic argument
@@ -355,8 +382,10 @@ internal static class ConformerKeyPathInitFactoryEmitter
             IReadOnlyList<AvailabilityAnnotation>? Availability, string Symbol)>();
         foreach (var (csValueType, csMarshalValueType, swiftValueTypeForWrapper, valueAvailability) in values)
         {
+            // Keyed on the Swift Value type the factory closes the dependency over, not on its
+            // C# spelling: the per-class claim above already settled the C# overload.
             var dedupKey =
-                $"{conformer.SwiftQualifiedName}|{shape.DepClassSwiftQualified}|{shape.KeyPathArgLabel}|{csValueType}";
+                $"{conformer.SwiftQualifiedName}|{shape.DepClassSwiftQualified}|{shape.KeyPathArgLabel}|{swiftValueTypeForWrapper}";
             if (!emissionContext.TryAddKeyPathInitFactory(dedupKey)) continue;
 
             var hashInput =
@@ -434,7 +463,7 @@ internal static class ConformerKeyPathInitFactoryEmitter
             csWriter.WriteLine($"public static {returnType} {methodName}({string.Join(", ", factoryParams)})");
             emissionContext.RecordSwiftDeclarationAt(containerCsName, methodName,
                 factoryParams.Select(ConcreteProtocolSpecializationEmitter.DeclaredParameterType), shape.Ctor, typeDatabase,
-                conformer.SwiftQualifiedName, SwiftDeclarationMapEmitter.KeyPathFactoryFor);
+                conformer.SwiftQualifiedName, SwiftDeclarationMapEmitter.KeyPathFactoryFor, entrySymbol: symbol);
             csWriter.WriteLine("{");
             csWriter.Indent++;
             TypeAnnotationHelper.EmitMainActorGuard(csWriter, mainActor);
@@ -571,4 +600,15 @@ internal static class ConformerKeyPathInitFactoryEmitter
 
     private static string EnsureGlobalPrefix(string cSharpFullName) =>
         cSharpFullName.StartsWith("global::", StringComparison.Ordinal) ? cSharpFullName : $"global::{cSharpFullName}";
+
+    /// <summary>
+    /// The C# overloads (the Value type as C# overloads see it) that properties of more than one
+    /// Swift Value type close to. No factory over such an overload can tell its key paths apart.
+    /// </summary>
+    internal static HashSet<string> ContestedValueOverloads(IEnumerable<(string OverloadKey, string SwiftValueType)> claims)
+        => claims
+            .GroupBy(c => c.OverloadKey, StringComparer.Ordinal)
+            .Where(g => g.Select(c => c.SwiftValueType).Distinct(StringComparer.Ordinal).Skip(1).Any())
+            .Select(g => g.Key)
+            .ToHashSet(StringComparer.Ordinal);
 }

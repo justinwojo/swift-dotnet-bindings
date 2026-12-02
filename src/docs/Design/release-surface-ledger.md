@@ -799,6 +799,22 @@ No member present at `sdk-v0.20.2` gained a marker. The reverse-callback disposi
 delivered as recorded under Dispositions: the packed SDK's `SwiftBindings.Tasks.dll` carries
 `ResidualGuardCheck.AcceptedReverseCallbacks`, and the release checkpoint below exercised it.
 
+### Specializations named apart, and manifest lanes now listed
+
+Concrete specializations whose Swift siblings project to one C# name are now named by the overload
+resolver instead of colliding, specializations key their claims on the Swift member instead of its
+C# spelling, and module conformances of `Int` and `Double` are specialized. The API manifest gains
+2116 entries and loses none: the manifest now lists what these lanes always emitted.
+
+| Change | Disposition | Members |
+|---|---|---|
+| Async siblings of a method-generic or generic-parent specialization (`load(_:)` beside `load(from:)`, `fetch(_:)` beside `fetchAsync(_:)`) were refused as duplicate signatures, or two of four were dropped silently. They are named apart by their Swift labels with no numeric suffix (`LoadFromAsync`, `FetchAsyncWithKAsync`, `DescribeFromWithStringAsync`, `DescribeAsyncAsync`); the first-declared sibling keeps the bare name, so no member that was emitted before changes its name. | intended (additive) | fixture `Generics/CsmAsyncSiblingNames.swift` |
+| Two types declaring the same async specialization shared one claim key, so the second type's member was refused. The key names the declaring type. | regression, fixed | `CsmAsyncSiblingMirror.LoadAsync` |
+| Route C key-path sort siblings (`sort(by:ascending:)`, `sort(using:ascending:)`, `sort(by:descending:)`) shared one claim, so the second was dropped silently and the third declared a second `Sort` with the first's signature (CS0111). They are named apart (`SortUsingAscending`, `SortByDescending`); a sibling the resolver refuses is now reported as a duplicate signature instead of dropped. The trampoline also passes a keyword-escaped label (`using`) through as Swift spells it. | regression, fixed | fixture `KeyPath/KeyPathRouteCSiblings.swift` |
+| The key-path init factory deduplicated value overloads by their C# type, so Swift `String` and `String?` collapsed onto one `string` overload and the second either replaced the first or failed with CS0111. The overload is claimed by its Swift value type: when two Swift types close to one C# overload, neither is emitted and each is reported (`DuplicateSignature`). An Apple typed enum projects to a value type, so it and its optional remain two overloads. | regression, fixed | cross-module key-path factories only |
+| A module's conformances of `Int` and `Double` to its own protocols were not specialized; they are, as `Measure(nint)` and `Measure(double)` beside the module's own conformers. A conformance of `String` is not specialized: the parser drops a foreign non-trivial standard-library struct's conformances before the specializer sees them. | intended (additive) | fixture `Generics/CsmStdlibConformers.swift` |
+| API-manifest lanes now listed: native-width forwarders, protocol interface members (keyed on the requirement's symbol), SwiftUI bridge session members, `Dispose()` included (read from the bridge's own C# file), key-path bag accessors and concrete specializations. Case-by-index accessors are not yet listed. | listed, no surface change | 2116 entries: SwiftUI sessions 858, interfaces 701, forwarders and other members 469, key paths 52, specializations 36 |
+
 ## Release checkpoint on the candidate
 
 The second checkpoint packed one package set from `5ab97b23` on the `net10-xcode26` profile

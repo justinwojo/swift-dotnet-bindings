@@ -176,9 +176,25 @@ internal static class KeyPathBagValueSpecializationEmitter
         // (method × V) shape gets skipped (unprojectable bag, non-Primitive params, …).
         var staged = new List<StagedOverload>();
         var methodsThatEmittedAnything = new HashSet<MethodDecl>();
+        var names = ResolveOverloadNames(methods, typeDatabase);
+        // C# signatures this extension class already declares, each with the Swift member that
+        // declared it. The Swift-identity claim below stops one specialization twice; this one
+        // stops two Swift members from closing to one C# overload (CS0111).
+        var csSignatures = new Dictionary<string, MethodDecl>(StringComparer.Ordinal);
 
         foreach (var (method, shape) in methods)
         {
+            var naming = names.TryGetValue(method, out var n) ? n : OverloadNameAssignment.Natural;
+            if (naming.IsRefused)
+            {
+                var holder = names.Keys.FirstOrDefault(m => !ReferenceEquals(m, method) && !names[m].IsRefused) ?? method;
+                RecordDuplicateOverload(method, parentTypeDecl, conformer,
+                    $"{NameProvider.ToPascalCase(method.Name)}({ProjectedParameterTypes(method, shape)})",
+                    $"a specialization of {SwiftOverloadCallPinning.Describe(holder)}, and no argument label or parameter type names the two apart",
+                    logger);
+                continue;
+            }
+            var publicMethodName = NameProvider.ToPascalCase(naming.NameInput ?? method.Name);
             var walk = KeyPathBagWalker.TryResolveProjectableBagProps(
                 conformer, conformerDecl, shape.AssocBagName, parentTypeDecl,
                 typeDatabase, typeDeclByName, logger);
@@ -222,18 +238,26 @@ internal static class KeyPathBagValueSpecializationEmitter
                 var variants = groups[key];
                 var prepared = TryPrepareOverload(
                     method, shape, parentTypeDecl, conformer, walk.Value.BagDecl!,
-                    variants, key, receiverCsType, parentSwiftClosed, moduleName,
+                    variants, key, publicMethodName, receiverCsType, parentSwiftClosed, moduleName,
                     typeDatabase, logger);
                 if (prepared is null) continue;
 
-                // Dedup key + cdecl hash both include the prepared param signature
-                // so two Route-C-eligible overloads sharing the same basename and same
-                // C# V key but different non-keypath param shapes (e.g. extra Int vs
-                // extra Bool flag) don't collide on either the C# overload-suppression
-                // dedup or the Swift cdecl symbol.
-                var paramSig = BuildParamSignature(prepared.OtherParams);
-                var dedupKey = $"{parentSwiftQualified}|{conformer.SwiftQualifiedName}|{method.Name}|{key}|{paramSig}";
-                if (!emissionContext.TryAddKeyPathBagValueSpecialization(dedupKey)) continue;
+                // The module-wide claim names the Swift specialization: the member's own symbol,
+                // the conformer and the Swift Value types the overload routes. Two Swift members
+                // never share it however their C# spellings agree, and one member never holds
+                // two of them because a parameter's name changed its spelling.
+                var swiftClaim = SwiftSpecializationClaimKey(parentSwiftQualified, conformer, method, prepared.SwiftValueVariants);
+                if (!emissionContext.TryAddKeyPathBagValueSpecialization(swiftClaim)) continue;
+
+                // The C# overload the class would declare: name and parameter types, no names.
+                var csSignature = $"{publicMethodName}(KeyPath<{prepared.BagCsFullName}, {key}>{string.Concat(prepared.OtherParams.Select(p => ", " + p.CsType))})";
+                if (csSignatures.TryGetValue(csSignature, out var claimant))
+                {
+                    RecordDuplicateOverload(method, parentTypeDecl, conformer, csSignature,
+                        $"a specialization of {SwiftOverloadCallPinning.Describe(claimant)}", logger);
+                    continue;
+                }
+                csSignatures.Add(csSignature, method);
 
                 staged.Add(prepared);
                 methodsThatEmittedAnything.Add(method);
@@ -286,6 +310,7 @@ internal static class KeyPathBagValueSpecializationEmitter
         TypeDecl bagDecl,
         IReadOnlyList<KeyPathBagWalker.ProjectedBagProperty> variants,
         string normalizedCsValueType,
+        string publicMethodName,
         string receiverCsType,
         string parentSwiftClosed,
         string moduleName,
@@ -363,7 +388,6 @@ internal static class KeyPathBagValueSpecializationEmitter
             .OrderBy(s => s, StringComparer.Ordinal)
             .ToList();
 
-        var publicMethodName = NameProvider.ToPascalCase(method.Name);
         var conformerSan = SanitizeSymbol(conformer.SwiftQualifiedName);
         // Symbol name uses the FIRST sorted Swift variant for readability + the
         // hash captures the full variant set AND the prepared param signature so
@@ -371,7 +395,7 @@ internal static class KeyPathBagValueSpecializationEmitter
         // sharing basename+V but differing in primitive params can't occur.
         var vSan = SanitizeSymbol(swiftValueVariants[0]);
         var paramSig = BuildParamSignature(otherParams);
-        var hashInput = $"{moduleName}|{parentTypeDecl.Name}|{conformer.SwiftQualifiedName}|{method.Name}|{string.Join(",", swiftValueVariants)}|{paramSig}";
+        var hashInput = $"{moduleName}|{parentTypeDecl.Name}|{conformer.SwiftQualifiedName}|{SwiftMemberIdentity(method)}|{string.Join(",", swiftValueVariants)}|{paramSig}";
         var hash = EmitterUtility.DeterministicHash8(hashInput);
         var cdeclSymbol = $"SBW_RouteC_{moduleName}_{SanitizeSymbol(parentTypeDecl.Name)}_{conformerSan}_{publicMethodName}_{vSan}_{hash}";
 
@@ -476,7 +500,8 @@ internal static class KeyPathBagValueSpecializationEmitter
         csWriter.WriteLine($"public static void {ov.PublicMethodName}({string.Join(", ", publicParams)})");
         emissionContext.RecordSwiftDeclarationAt(extClassName, ov.PublicMethodName,
             publicParams.Select(ConcreteProtocolSpecializationEmitter.DeclaredParameterType), ov.Method, typeDatabase,
-            $"{ov.Conformer.SwiftQualifiedName}, {ov.CsValueType}", SwiftDeclarationMapEmitter.ConcreteSpecialization);
+            $"{ov.Conformer.SwiftQualifiedName}, {ov.CsValueType}", SwiftDeclarationMapEmitter.ConcreteSpecialization,
+            entrySymbol: ov.CdeclSymbol);
         csWriter.WriteLine("{");
         csWriter.Indent++;
         TypeAnnotationHelper.EmitMainActorGuard(csWriter, mainActor);
@@ -612,7 +637,9 @@ internal static class KeyPathBagValueSpecializationEmitter
         {
             var arg = ov.Method.CSSignature[sigIdx];
             if (arg.SwiftTypeSpec.IsEmptyTuple) continue;
-            var label = !string.IsNullOrEmpty(arg.Name) ? arg.Name + ": " : string.Empty;
+            // The Swift label, recovered from the parser's escaped name: a label that is a C#
+            // keyword (`using:`) reaches the model as `_using`.
+            var label = CdeclParamMapper.BuildSwiftCallArgLabel(arg);
             if (IsQualifyingKeyPathArg(arg))
             {
                 callArgs.Add($"{label}typedKp");
@@ -765,6 +792,110 @@ internal static class KeyPathBagValueSpecializationEmitter
             : cSharpType;
     }
 
+    /// <summary>
+    /// Names the Route C members of one extension class apart. Every overload of
+    /// <c>sort(by:ascending:)</c> and <c>sort(using:ascending:)</c> closes to
+    /// <c>Sort(KeyPath&lt;Bag, V&gt;, bool)</c> for each Value type the two share, so their
+    /// family goes through <see cref="OverloadNameDisambiguator"/>: the first-declared member
+    /// keeps the Swift name and each later one takes the name its labels, then its parameter
+    /// types, give it, never a numeric suffix. A member no name separates is refused. Only a
+    /// member whose own signature can emit (<see cref="HasRoutableSignature"/>) takes part, so one
+    /// that is skipped anyway never takes a name from a sibling that emits.
+    /// </summary>
+    internal static Dictionary<MethodDecl, OverloadNameAssignment> ResolveOverloadNames(
+        IReadOnlyList<(MethodDecl Method, RouteCSortShapeEligibility.RouteCSortShape Shape)> methods,
+        ITypeDatabase typeDatabase)
+    {
+        var shapes = new Dictionary<MethodDecl, RouteCSortShapeEligibility.RouteCSortShape>(ReferenceEqualityComparer.Instance);
+        var scope = new List<(MethodDecl, string)>();
+        foreach (var (method, shape) in methods)
+        {
+            if (!HasRoutableSignature(method, shape, typeDatabase)) continue;
+            if (!shapes.TryAdd(method, shape)) continue;
+            scope.Add((method, ProjectedKey(method, method.Name)));
+        }
+        string ProjectedKey(MethodDecl member, string nameInput)
+            => $"{NameProvider.ToPascalCase(nameInput)}({ProjectedParameterTypes(member, shapes[member])})";
+        return OverloadNameDisambiguator.Resolve(
+            scope,
+            ProjectedKey,
+            m => NameProvider.ToPascalCase(m.Name),
+            bareNameOwner: contested => contested[0]);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="method"/>'s own signature passes <see cref="TryPrepareOverload"/>'s
+    /// checks that hold for every Value type: a void, nonthrowing member whose other parameters
+    /// are primitives with a C# type.
+    /// </summary>
+    private static bool HasRoutableSignature(
+        MethodDecl method, RouteCSortShapeEligibility.RouteCSortShape shape, ITypeDatabase typeDatabase)
+    {
+        if (method.Throws || !method.CSSignature[0].SwiftTypeSpec.IsEmptyTuple) return false;
+        for (int i = 1; i < method.CSSignature.Count; i++)
+        {
+            var arg = method.CSSignature[i];
+            if (i - 1 == shape.KeyPathParameterIndex || arg.SwiftTypeSpec.IsEmptyTuple) continue;
+            if (MethodClosureBridge.ClassifyParam(arg, typeDatabase) != MethodClosureBridge.ParamAbiCategory.Primitive
+                || ResolvePrimitiveCsType(arg.SwiftTypeSpec) is null)
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// The C# parameter list a Route C overload of <paramref name="method"/> declares, with the
+    /// key path standing for every Value type of its bag: siblings over one bag collide on each
+    /// Value type they share, so they collide here too.
+    /// </summary>
+    private static string ProjectedParameterTypes(MethodDecl method, RouteCSortShapeEligibility.RouteCSortShape shape)
+    {
+        var parts = new List<string> { $"KeyPath<{shape.AssocBagName}>" };
+        for (int i = 1; i < method.CSSignature.Count; i++)
+        {
+            if (i - 1 == shape.KeyPathParameterIndex) continue;
+            var spec = method.CSSignature[i].SwiftTypeSpec;
+            if (spec.IsEmptyTuple) continue;
+            parts.Add(ResolvePrimitiveCsType(spec) ?? spec.ToString());
+        }
+        return string.Join(",", parts);
+    }
+
+    /// <summary>The Swift identity of a member: its symbol, or its full name when it has none.</summary>
+    private static string SwiftMemberIdentity(MethodDecl method)
+        => string.IsNullOrEmpty(method.MangledName)
+            ? $"{method.Name}({string.Concat(method.CSSignature.Skip(1).Select(a => a.Name + ":" + a.SwiftTypeSpec + ","))})"
+            : method.MangledName;
+
+    /// <summary>
+    /// The module-wide claim of one Route C specialization, keyed on the Swift declaration it
+    /// specializes, never on a C# spelling.
+    /// </summary>
+    internal static string SwiftSpecializationClaimKey(
+        string parentSwiftQualified,
+        ConcreteSpecializationEngine.ConcreteConformer conformer,
+        MethodDecl method,
+        IReadOnlyList<string> swiftValueVariants)
+        => $"{parentSwiftQualified}|{conformer.SwiftQualifiedName}|{SwiftMemberIdentity(method)}|{string.Join(",", swiftValueVariants)}";
+
+    private static void RecordDuplicateOverload(
+        MethodDecl method,
+        TypeDecl parentTypeDecl,
+        ConcreteSpecializationEngine.ConcreteConformer conformer,
+        string csSignature,
+        string holder,
+        ILogger logger)
+    {
+        logger.LogInformation(
+            "Withholding the Route C specialization of {Method} for {Conformer}: its C# signature {Signature} is already claimed by {Holder}.",
+            method.Name, conformer.SwiftQualifiedName, csSignature, holder);
+        ReportCollector.RecordMemberSkipped(
+            DeclIdFactory.ForSpecialization(DeclIdFactory.ForMethod(method), conformer.SwiftQualifiedName),
+            parentTypeDecl,
+            SkipReason.DuplicateSignature,
+            $"The Route C specialization of {SwiftOverloadCallPinning.Describe(method)} for {conformer.SwiftQualifiedName} would declare {csSignature}, which {holder} already claims.");
+    }
+
     private sealed record PreparedParam(string Name, string SwiftType, string CsType);
 
     private sealed record StagedOverload(
@@ -803,7 +934,7 @@ internal static class KeyPathBagValueSpecializationEmitter
     /// bag.
     /// </para>
     /// </summary>
-    private static string NormalizeCsOverloadKey(ITypeProjection projection)
+    internal static string NormalizeCsOverloadKey(ITypeProjection projection)
     {
         if (projection is OptionalProjection opt && IsReferenceTypeProjection(opt.InnerProjection))
             return opt.InnerProjection.PublicType;
@@ -815,7 +946,8 @@ internal static class KeyPathBagValueSpecializationEmitter
     /// annotations on reference types so <c>T</c> and <c>T?</c> collide as the
     /// same overload signature. Value-type projections (primitives, frozen
     /// structs, enums, tuples, dates) preserve their <c>?</c> as a genuine
-    /// <see cref="Nullable{T}"/>, so they are kept distinct.
+    /// <see cref="Nullable{T}"/>, so they are kept distinct. An Apple typed enum is a C# enum
+    /// carried by an Objective-C bridgeable value, so it is a value type too.
     /// </summary>
     private static bool IsReferenceTypeProjection(ITypeProjection projection) =>
         projection is ClassProjection
@@ -823,7 +955,7 @@ internal static class KeyPathBagValueSpecializationEmitter
             or StringProjection
             or NonFrozenStructProjection
             or ObjCBridgedProjection
-            or ObjCBridgeableProjection
+            or ObjCBridgeableProjection { IsTypedEnum: false }
             or ObjCRootedClassProjection
             or ArrayProjection
             or DictionaryProjection

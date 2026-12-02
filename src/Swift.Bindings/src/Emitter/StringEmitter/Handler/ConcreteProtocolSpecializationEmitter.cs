@@ -2740,8 +2740,35 @@ public static partial class ConcreteProtocolSpecializationEmitter
     private static readonly Dictionary<string, InlineSwiftStructInfo> InlineSwiftStructAllowlist = new(StringComparer.Ordinal)
     {
         ["Foundation.Data"] = new("global::Swift.Foundation.Data", IsISwiftObject: true, IdiomaticPublicType: "byte[]", MarshalToPublicSuffix: ".ToByteArray()"),
-        ["Foundation.UUID"] = new("global::System.Guid", IsISwiftObject: false)
+        ["Foundation.UUID"] = new("global::System.Guid", IsISwiftObject: false),
+        // Standard-library scalars a module declares conforming to its own protocol
+        // (`extension Int: P`, ConcreteConformer.IsModuleDeclaredStdlibScalar): each projects
+        // to the .NET primitive of its own size, so `&arg` is the scalar's bytes and Swift reads
+        // it back through `pointee`. Not ISwiftObject, so a generic return of one is refused
+        // by the indirect-result gate rather than sized through GetSwiftTypeSize<T>().
+        ["Swift.Int"] = new("nint", IsISwiftObject: false),
+        ["Swift.UInt"] = new("nuint", IsISwiftObject: false),
+        ["Swift.Int8"] = new("sbyte", IsISwiftObject: false),
+        ["Swift.Int16"] = new("short", IsISwiftObject: false),
+        ["Swift.Int32"] = new("int", IsISwiftObject: false),
+        ["Swift.Int64"] = new("long", IsISwiftObject: false),
+        ["Swift.UInt8"] = new("byte", IsISwiftObject: false),
+        ["Swift.UInt16"] = new("ushort", IsISwiftObject: false),
+        ["Swift.UInt32"] = new("uint", IsISwiftObject: false),
+        ["Swift.UInt64"] = new("ulong", IsISwiftObject: false),
+        ["Swift.Double"] = new("double", IsISwiftObject: false),
+        ["Swift.Float"] = new("float", IsISwiftObject: false),
     };
+
+    /// <summary>
+    /// Test-only: the C# type a standard-library scalar conformer is passed as, or null when
+    /// <paramref name="swiftQualifiedName"/> is not one.
+    /// </summary>
+    internal static string? GetStdlibScalarConformerCSharpTypeForTesting(string swiftQualifiedName)
+        => ConcreteSpecializationEngine.StdlibScalarConformers.Contains(swiftQualifiedName)
+            && InlineSwiftStructAllowlist.TryGetValue(swiftQualifiedName, out var info)
+            ? info.CSharpType
+            : null;
 
     /// <summary>
     /// True when a frozen, trivially-copyable Swift struct projects to a C# value struct that
@@ -5137,7 +5164,8 @@ public static partial class ConcreteProtocolSpecializationEmitter
                             TryEmitParentOnlyAsyncOverload(
                                 csWriter, swiftWriter, method, typeDecl, parentTuple,
                                 moduleName, wrapperLibPath, typeDatabase, emissionContext,
-                                emittedSignatures, logger, surfaceOwner: specId, extensionClassName: extClassName));
+                                emittedSignatures, logger, surfaceOwner: specId, extensionClassName: extClassName,
+                                engine: engine));
                     }
                     // Async with method-own generics still rejects — not yet supported.
                     continue;

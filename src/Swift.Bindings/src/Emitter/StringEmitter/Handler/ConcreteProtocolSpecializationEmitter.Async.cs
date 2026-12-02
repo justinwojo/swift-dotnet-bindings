@@ -54,15 +54,27 @@ public static partial class ConcreteProtocolSpecializationEmitter
                 originalMethod, parentTypeDecl, pairing, conformerTypeSpecs,
                 typeDatabase, moduleName,
                 out var synthesized, out var signatureHandler,
-                out var cdeclSymbol, out var sigKey, logger))
+                out var cdeclSymbol, out var sigKey, out var naming, logger))
             return false;
+
+        // A member no label or parameter type names apart from a sibling closing to the same C#
+        // signature (ResolveCsmAsyncMethodNameInput) is withheld with a row naming the sibling.
+        if (naming.RefusedFor is { } contested)
+        {
+            RecordDuplicateSpecializationSignature(
+                originalMethod, parentTypeDecl, pairing, surfaceOwner,
+                $"{AsyncMemberName(originalMethod, null)} (async signature {sigKey})",
+                $"a specialization of {SwiftOverloadCallPinning.Describe(contested)}, and no argument label or "
+                    + "parameter type names the two apart", logger);
+            return false;
+        }
 
         // Dedup: shared with the Phase-4a predicate via ModuleEmissionContext. Commit
         // promotes the predicate's reservation to Emitted; a second pairing of the
         // same method that collapses to the same sigKey fails here, preventing CS0111
         // duplicate-member emissions without breaking predicate idempotence.
         // A pairing the claim turns away is withheld with a skip row, never silently.
-        var nameInput = AsyncNameInput(originalMethod, pairing, typeDatabase);
+        var nameInput = naming.NameInput;
         if (!emissionContext.TryCommitCsmAsyncSignature(sigKey, originalMethod))
         {
             RecordDuplicateSpecializationSignature(
@@ -85,10 +97,11 @@ public static partial class ConcreteProtocolSpecializationEmitter
 
         var env = new MethodEnvironment(synthesized, typeDatabase);
         env.EmissionContext = emissionContext;
+        var naturalName = env.CSharpMethodName;
         if (nameInput != null)
-        {
-            var naturalName = env.CSharpMethodName;
             env.DisambiguatedNameInput = nameInput;
+        if (naming.HiddenConformerSuffix)
+        {
             ReportCollector.RecordOverloadRenamed(
                 parentTypeDecl.Name,
                 DescribeCsmSpecialization(originalMethod, pairing),
@@ -170,12 +183,45 @@ public static partial class ConcreteProtocolSpecializationEmitter
         out SignatureHandler signatureHandler,
         out string cdeclSymbol,
         out string sigKey,
+        out AsyncSpecializationNaming naming,
+        ILogger? logger = null)
+    {
+        sigKey = null!;
+        naming = default;
+        if (!TryBuildEmissionPlanCore(
+                originalMethod, parentTypeDecl, pairing, conformerTypeSpecs, typeDatabase, moduleName,
+                out synthesized, out signatureHandler, out cdeclSymbol, out var substitutedSignature, logger))
+            return false;
+
+        // The name comes from the sibling family this pairing closes into (see
+        // ResolveCsmAsyncMethodNameInput), and the key holds the member the consumer sees.
+        naming = ResolveAsyncNaming(originalMethod, parentTypeDecl, pairing, typeDatabase, moduleName);
+        var csMethodName = AsyncMemberName(originalMethod, naming.NameInput);
+        sigKey = BuildAsyncSignatureKey(parentTypeDecl, csMethodName, originalMethod, pairing.ToArray(), substitutedSignature);
+        return true;
+    }
+
+    /// <summary>
+    /// The pairing-dependent part of an async specialization's plan that does not depend on its
+    /// C# name: the wrapper symbol, the substituted signature, the synthesized declaration and its
+    /// signature handler. False when substitution fails or the wrapper signature holds a placeholder.
+    /// </summary>
+    private static bool TryBuildEmissionPlanCore(
+        MethodDecl originalMethod,
+        TypeDecl parentTypeDecl,
+        IReadOnlyList<(ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)> pairing,
+        NamedTypeSpec[] conformerTypeSpecs,
+        ITypeDatabase typeDatabase,
+        string moduleName,
+        out MethodDecl synthesized,
+        out SignatureHandler signatureHandler,
+        out string cdeclSymbol,
+        out List<ArgumentDecl> substitutedSignature,
         ILogger? logger = null)
     {
         synthesized = null!;
         signatureHandler = null!;
         cdeclSymbol = null!;
-        sigKey = null!;
 
         var safeConformerName = string.Join("_",
             pairing.Select(p => SanitizeTypeName(p.Conformer.SwiftQualifiedName)));
@@ -187,7 +233,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
 
         // Substitute each pairing's generic-param name → conformer TypeSpec. Applied
         // sequentially so AssociatedTypeReferenceSpec resolution sees earlier subs.
-        var substitutedSignature = new List<ArgumentDecl>(originalMethod.CSSignature.Count);
+        substitutedSignature = new List<ArgumentDecl>(originalMethod.CSSignature.Count);
         foreach (var arg in originalMethod.CSSignature)
             substitutedSignature.Add(arg);
 
@@ -254,10 +300,6 @@ public static partial class ConcreteProtocolSpecializationEmitter
                 originalMethod.Name, pairing[0].Conformer.SwiftQualifiedName);
             return false;
         }
-
-        // A conformer no parameter shows names the member, as on the sync lane.
-        var csMethodName = AsyncMemberName(originalMethod, AsyncNameInput(originalMethod, pairing, typeDatabase));
-        sigKey = BuildAsyncSignatureKey(csMethodName, originalMethod, pairing.ToArray(), substitutedSignature);
 
         return true;
     }
@@ -643,29 +685,179 @@ public static partial class ConcreteProtocolSpecializationEmitter
     }
 
     /// <summary>
-    /// The name input of an async specialization whose conformer no parameter shows
-    /// (<see cref="HiddenConformerNameSuffix"/>), or null when its parameters tell it apart. One
-    /// function for the plan's signature key and the emitted name, so the two cannot disagree.
+    /// How one pairing's async specialization is named: <see cref="NameInput"/> is the Pascal-case
+    /// base name it emits under (null for its own Swift name), <see cref="HiddenConformerSuffix"/>
+    /// whether that name carries the conformer no parameter shows (<see cref="HiddenConformerNameSuffix"/>),
+    /// and <see cref="RefusedFor"/> the sibling whose identical C# signature no label or parameter
+    /// type separates it from (null when it is named).
     /// </summary>
-    private static string? AsyncNameInput(
+    internal readonly record struct AsyncSpecializationNaming(string? NameInput, bool HiddenConformerSuffix, MethodDecl? RefusedFor);
+
+    /// <summary>
+    /// Names one pairing's async specialization. The member takes the name its sibling family gives
+    /// it (<see cref="ResolveCsmAsyncMethodNameInput"/>); a conformer that no kept parameter shows is
+    /// then appended to it, as on the sync lane. One function for the plan's signature key and the
+    /// emitted name, so the two cannot disagree.
+    /// </summary>
+    private static AsyncSpecializationNaming ResolveAsyncNaming(
         MethodDecl originalMethod,
+        TypeDecl parentTypeDecl,
         IReadOnlyList<(ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)> pairing,
-        ITypeDatabase typeDatabase)
+        ITypeDatabase typeDatabase,
+        string moduleName)
     {
+        var family = ResolveCsmAsyncMethodNameInput(originalMethod, parentTypeDecl, pairing.ToArray(), typeDatabase, moduleName);
+        if (family.NameInput is null)
+            return new AsyncSpecializationNaming(null, false, family.Contested);
+        var renamed = !string.Equals(family.NameInput, originalMethod.Name, StringComparison.Ordinal);
         var suffix = HiddenConformerNameSuffix(originalMethod, pairing, typeDatabase, primaryKeepsDefaults: true);
-        return suffix.Length == 0 ? null : NameProvider.ToPascalCase(originalMethod.Name) + suffix;
+        if (suffix.Length > 0)
+            return new AsyncSpecializationNaming(NameProvider.ToPascalCase(family.NameInput) + suffix, true, null);
+        return new AsyncSpecializationNaming(renamed ? NameProvider.ToPascalCase(family.NameInput) : null, false, null);
     }
 
     /// <summary>
-    /// The C# name an async specialization declares, so the signature key holds the member the
-    /// consumer sees: the <c>Async</c> suffix is added once, and an async <c>fetch</c> and an async
-    /// <c>fetchAsync</c> both declare <c>FetchAsync</c>.
+    /// The Swift-level base name an async specialization emits under, through the overload-name
+    /// ladder (<see cref="OverloadNameDisambiguator.Resolve"/>), as the sync lane names its sibling
+    /// families (<see cref="ResolveCsmMethodNameInput"/>). An async member declares
+    /// <c>{Name}Async(…, CancellationToken)</c>, so two async members of one type close to one C#
+    /// signature under a pairing when their names agree once the suffix is added — <c>load(by:)</c>
+    /// and <c>load(from:)</c>, or <c>fetch(_:)</c> and <c>fetchAsync(_:)</c> — over the same
+    /// substituted parameter types. A non-generic async member of the type that already declares
+    /// that signature keeps it, since it emits under its own name whatever the specializations do;
+    /// otherwise the first-declared specialized member keeps the Swift name, and every later one
+    /// takes the name its labels, then its parameter types, give it, never a numeric suffix.
+    /// <para>
+    /// The family is every member the emission walk would really emit into that signature: the
+    /// same kind (instance or static), and for a generic sibling, specialized from the same
+    /// conformer list, admitted for the same conformers by discovery and the async pairing checks,
+    /// and planned. Null <c>NameInput</c> means no name separates the member; <c>Contested</c> then
+    /// names a sibling it collides with.
+    /// </para>
     /// </summary>
-    private static string AsyncMemberName(MethodDecl originalMethod, string? nameInput)
+    private static (string? NameInput, MethodDecl? Contested) ResolveCsmAsyncMethodNameInput(
+        MethodDecl method,
+        TypeDecl parentTypeDecl,
+        (ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)[] pairing,
+        ITypeDatabase typeDatabase,
+        string moduleName)
     {
-        var name = nameInput ?? NameProvider.ToPascalCase(originalMethod.Name);
-        return name.EndsWith("Async", StringComparison.Ordinal) ? name : name + "Async";
+        var ownTypes = AsyncSpecializedParameterTypes(method, parentTypeDecl, pairing, typeDatabase, moduleName);
+        if (ownTypes is null)
+            return (method.Name, null);
+
+        string ProjectedKey(MethodDecl member, string nameInput, string types)
+            => AsyncProjectedKey(member, nameInput, types);
+
+        var familyKey = ProjectedKey(method, method.Name, ownTypes) + "#"
+            + string.Join("|", pairing.Select(p => p.Param.GenericParam.TypeName + ":" + p.Param.ConstraintProtocol + "=" + p.Conformer.SwiftQualifiedName));
+        var memo = s_csmAsyncFamilyAssignments.GetValue(parentTypeDecl, _ => new Dictionary<string, Dictionary<MethodDecl, OverloadNameAssignment>>(StringComparer.Ordinal));
+        Dictionary<MethodDecl, OverloadNameAssignment>? assignments;
+        lock (memo)
+        {
+            if (!memo.TryGetValue(familyKey, out assignments))
+            {
+                // Every async member, static or instance, that holds a signature under this pairing, in
+                // declaration order, each with the parameter types its key is built from.
+                var discovery = ConcreteSpecializationEngine.PublishedDiscovery(parentTypeDecl);
+                var scopeTypes = new Dictionary<MethodDecl, string>(ReferenceEqualityComparer.Instance);
+                var nonGeneric = new HashSet<MethodDecl>(ReferenceEqualityComparer.Instance);
+                foreach (var other in parentTypeDecl.Methods)
+                {
+                    if (other.IsConstructor || other.IsAccessor || other.IsSubscriptAccessor) continue;
+                    // Static and instance members count alike: both are declared on the type, and
+                    // C# does not overload on either.
+                    if (!other.IsAsync) continue;
+                    if (other.IsModuleInternal || other.IsSpiProtected) continue;
+                    if (ReferenceEquals(other, method))
+                    {
+                        scopeTypes[other] = ownTypes;
+                        continue;
+                    }
+                    if (!other.IsGeneric)
+                    {
+                        scopeTypes[other] = string.Join("|", other.CSSignature.Skip(1)
+                            .Where(a => !a.SwiftTypeSpec.IsEmptyTuple)
+                            .Select(a => a.SwiftTypeSpec.ToString()));
+                        nonGeneric.Add(other);
+                        continue;
+                    }
+                    if (!IsSpecializedUnderSameConstraint(other, pairing)) continue;
+                    var otherPairing = RebindPairingToSibling(other, pairing, discovery);
+                    if (otherPairing is null || !ConformerPairingSatisfiesCoupling(otherPairing)) continue;
+                    if (AsyncSpecializedParameterTypes(other, parentTypeDecl, otherPairing, typeDatabase, moduleName) is { } otherTypes)
+                        scopeTypes[other] = otherTypes;
+                }
+
+                // Each member's natural key; a member whose key another already holds joins its
+                // family, every other key is reserved so no rename can land on it.
+                // A non-generic member's key is under the name the type body emits it with.
+                var scope = scopeTypes.Select(e => (e.Key, ProjectedKey(e.Key,
+                    nonGeneric.Contains(e.Key)
+                        ? OverloadNameDisambiguator.ForMethod(e.Key, typeDatabase).NameInput ?? e.Key.Name
+                        : e.Key.Name,
+                    e.Value))).ToList();
+                assignments = OverloadNameDisambiguator.Resolve(
+                    scope,
+                    (m, nameInput) => ProjectedKey(m, nameInput, scopeTypes[m]),
+                    m => AsyncMemberName(m, null),
+                    // A non-generic member emits under its own name, so it keeps the signature;
+                    // otherwise the first-declared member does, as on the sync lane.
+                    bareNameOwner: contested => contested.FirstOrDefault(nonGeneric.Contains) ?? contested[0]);
+                memo[familyKey] = assignments;
+            }
+        }
+        var assignment = assignments.TryGetValue(method, out var a) ? a : OverloadNameAssignment.Natural;
+        if (!assignment.IsRefused)
+            return (assignment.NameInput ?? method.Name, null);
+        var contested = assignments.Keys.FirstOrDefault(m => !ReferenceEquals(m, method) && !assignments[m].IsRefused);
+        return (null, contested ?? method);
     }
+
+    /// <summary>
+    /// The substituted parameter types an async specialization's key is built from
+    /// (<see cref="BuildAsyncSignatureKey"/>), or null when the member does not plan for the pairing.
+    /// </summary>
+    private static string? AsyncSpecializedParameterTypes(
+        MethodDecl method,
+        TypeDecl parentTypeDecl,
+        (ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)[] pairing,
+        ITypeDatabase typeDatabase,
+        string moduleName)
+    {
+        if (!PassesAsyncMethodLevelGuards(method, parentTypeDecl, typeDatabase)
+            || !IsEmittableAsyncPairing(method, parentTypeDecl, pairing, typeDatabase, moduleName, out var conformerTypeSpecs)
+            || !TryBuildEmissionPlanCore(method, parentTypeDecl, pairing, conformerTypeSpecs, typeDatabase, moduleName,
+                out _, out _, out _, out var substitutedSignature))
+            return null;
+        return BuildAsyncParameterTypesKey(method, pairing, substitutedSignature);
+    }
+
+    // Keyed by reference identity of the parent (TypeDecl is a record), so it lives exactly as
+    // long as the declaration model it describes.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<TypeDecl, Dictionary<string, Dictionary<MethodDecl, OverloadNameAssignment>>> s_csmAsyncFamilyAssignments = new();
+
+    /// <summary>
+    /// The naming key of an async member under <paramref name="nameInput"/>: the name it declares
+    /// and its parameter types. The name input is shaped exactly as emission shapes it, raw, so a
+    /// leading <c>async</c> is stripped (or kept) by the same rule.
+    /// </summary>
+    internal static string AsyncProjectedKey(MethodDecl member, string nameInput, string types)
+        => AsyncMemberName(member, nameInput) + "(" + types + ")";
+
+    /// <summary>
+    /// The C# name an async specialization declares, so the signature key holds the member the
+    /// consumer sees. It is shaped as the specialization's method environment shapes it (no
+    /// sibling property set): a leading <c>async</c> is dropped and the <c>Async</c> suffix added
+    /// once, so an async <c>fetch</c>, <c>fetchAsync</c> and <c>asyncFetch</c> all declare
+    /// <c>FetchAsync</c>.
+    /// </summary>
+    internal static string AsyncMemberName(MethodDecl originalMethod, string? nameInput)
+        => NameProvider.GetPublicMethodName(
+            PublicMethodNameContext.ForMethod(originalMethod, siblingPropertyNames: null) with
+            {
+                MethodName = nameInput ?? originalMethod.Name,
+            });
 
     /// <summary>
     /// The holder of a taken async signature key, as a duplicate-signature row names it: the
@@ -684,20 +876,38 @@ public static partial class ConcreteProtocolSpecializationEmitter
     // ─── Signature key ──────────────────────────────────────────────────
 
     /// <summary>
-    /// The dedup key of one pairing's specialization: its C# name and the substituted types of its
-    /// parameters. A defaulted parameter is left out only where no pairing changes it: one the
-    /// pairing specializes (<see cref="IsOmittedDefault"/>) or whose type mentions a specialized
-    /// parameter (<c>styles: [T] = []</c>) closes to a different type per conformer, so two pairings
-    /// that differ only there key apart rather than colliding.
+    /// The dedup key of one pairing's specialization: the type it is declared in (by its Swift
+    /// identity), then its C# name and the substituted types of its parameters. Whether it is
+    /// static is left out, because C# does not overload on it. The claims are module-wide, so a key without its declaring type would let one
+    /// type's specialization keep another type's same-named specialization out. A defaulted
+    /// parameter is left out only where no pairing changes it: one the pairing specializes
+    /// (<see cref="IsOmittedDefault"/>) or whose type mentions a specialized parameter
+    /// (<c>styles: [T] = []</c>) closes to a different type per conformer, so two pairings that
+    /// differ only there key apart rather than colliding.
     /// </summary>
-    private static string BuildAsyncSignatureKey(
+    internal static string BuildAsyncSignatureKey(
+        TypeDecl parentTypeDecl,
         string methodName,
         MethodDecl originalMethod,
         (ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)[] pairing,
         List<ArgumentDecl> substitutedSignature)
     {
+        var declaringType = parentTypeDecl.SwiftTypeName?.ModuleQualifiedName ?? parentTypeDecl.Name;
+        var parts = new List<string> { declaringType, methodName };
+        var types = BuildAsyncParameterTypesKey(originalMethod, pairing, substitutedSignature);
+        if (types.Length > 0)
+            parts.Add(types);
+        return string.Join("|", parts);
+    }
+
+    /// <summary>The substituted parameter types of <see cref="BuildAsyncSignatureKey"/>.</summary>
+    private static string BuildAsyncParameterTypesKey(
+        MethodDecl originalMethod,
+        (ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)[] pairing,
+        List<ArgumentDecl> substitutedSignature)
+    {
         // The substituted signature is the generic one with the pairing applied, index for index.
-        var parts = new List<string> { methodName };
+        var parts = new List<string>();
         for (int i = 1; i < substitutedSignature.Count; i++)
         {
             var arg = substitutedSignature[i];
@@ -951,7 +1161,11 @@ public static partial class ConcreteProtocolSpecializationEmitter
             if (!TryBuildEmissionPlan(
                     method, parentTypeDecl, pairing, conformerTypeSpecs,
                     typeDatabase, moduleName,
-                    out _, out _, out _, out var sigKey))
+                    out _, out _, out _, out var sigKey, out var naming))
+                continue;
+            // A specialization no name separates from a sibling reserves nothing; the emitter
+            // withholds it with a row.
+            if (naming.RefusedFor is not null)
                 continue;
             if (EmissionAttempt.TryGetFault(DeclIdFactory.ForSpecialization(methodId, SpecializationKey(pairing)), out _))
             {

@@ -22,8 +22,12 @@
 // Scope, honestly: the manifest records the members that carry a native entry symbol — methods,
 // constructors and free functions (at the overload-disambiguation chokepoints, which give them
 // their post-collision C# signature) plus properties and subscripts (at their own emission points,
-// keyed by accessor). Type declarations are NOT recorded, so a green gate means "no symbol-bearing
-// member disappeared", not "the public surface is unchanged".
+// keyed by accessor). Members that bind no entry point of their own are listed against the symbol
+// they reach: a native-width forwarder against its primary's, a protocol interface member against
+// its requirement's Swift symbol, a SwiftUI session member against the bridge entry point it calls.
+// Type declarations are NOT recorded, nor are members that reach no native symbol (a session's stored
+// Handle), so a green gate means "no symbol-bearing member disappeared", not "the public surface is
+// unchanged".
 //
 // Fail-closed by default (consistent with the rest of --compile-only); `--permissive` downgrades
 // to warnings for local exploration. Reseed with `nuke SeedApiManifestBaseline` after an

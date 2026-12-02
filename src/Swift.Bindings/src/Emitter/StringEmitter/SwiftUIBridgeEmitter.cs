@@ -167,6 +167,9 @@ public static partial class SwiftUIBridgeEmitter
 
         var csPath = Path.Combine(outputDirectory, $"{@namespace}.SwiftUIBridge.cs");
         File.WriteAllText(csPath, csContent);
+        // The sessions' members are in the API manifest; the surface check reads this file with
+        // the module's own.
+        emissionContext?.RecordSupplementaryCSharp(csContent);
 
         var functionalCount = bridgeResults.Count(r => r.IsFunctional);
         var templateCount = bridgeResults.Count - functionalCount;
@@ -1961,7 +1964,8 @@ public static partial class SwiftUIBridgeEmitter
             var factoryType = GetFactoryParamType(param);
 
             RecordSessionMember(emissionContext, $"{info.Identifier}Session", $"Read{pascalName}", [],
-                DescribeSessionMember(info, $"{SessionRead} {param.Name}", info.BridgedInit));
+                DescribeSessionMember(info, $"{SessionRead} {param.Name}", info.BridgedInit),
+                entrySymbol: SessionEntrySymbol(info, $"Read{pascalName}Json"));
             sb.AppendLine($"        public {factoryType} Read{pascalName}()");
             sb.AppendLine("        {");
             sb.AppendLine($"            var ptr = {info.Identifier}BridgeNativeMethods.Read{pascalName}Json(Handle, out var len);");
@@ -2000,7 +2004,8 @@ public static partial class SwiftUIBridgeEmitter
             var factoryType = GetFactoryParamType(param);
             // Each update stands for the initializer parameter it rebinds.
             RecordSessionMember(emissionContext, $"{info.Identifier}Session", $"Update{pascalName}", [$"{factoryType} newValue"],
-                DescribeSessionMember(info, $"{SessionUpdate} {param.Name}", info.BridgedInit));
+                DescribeSessionMember(info, $"{SessionUpdate} {param.Name}", info.BridgedInit),
+                entrySymbol: SessionEntrySymbol(info, $"Update{pascalName}"));
 
             if (param.Kind == BridgeParameterKind.String ||
                 (param.Kind == BridgeParameterKind.OptionalWrapped && param.InnerParameter?.Kind == BridgeParameterKind.String))
@@ -2363,7 +2368,8 @@ public static partial class SwiftUIBridgeEmitter
             // Each setter stands for the View modifier it applies.
             void record(string declaredParameter) =>
                 RecordSessionMember(emissionContext, $"{info.Identifier}Session", mod.PascalName, [declaredParameter],
-                    DescribeSessionMember(info, SessionModifier, mod.Declaration));
+                    DescribeSessionMember(info, SessionModifier, mod.Declaration),
+                    entrySymbol: SessionEntrySymbol(info, $"Set{mod.PascalName}"));
             if (mod.IsParameterless)
             {
                 record("bool enabled = true");
@@ -2591,9 +2597,15 @@ public static partial class SwiftUIBridgeEmitter
     /// session contract, and the View's identifier is path-qualified once another View shares its
     /// leaf name, so a newer SDK can hand a session name to another declaration: the record says
     /// which one each stands for.
+    /// <para>
+    /// <paramref name="entrySymbol"/> is the bridge entry point the member calls
+    /// (<see cref="SessionEntrySymbol"/>), which also lists it in the API manifest. A member that
+    /// calls none (the stored <c>Handle</c>, the managed view-model binding) passes null: the
+    /// manifest lists members by the native symbol they bind.
+    /// </para>
     /// </summary>
     internal static void RecordSessionMember(ModuleEmissionContext? emissionContext, string sessionClass, string member,
-        IEnumerable<string>? declaredParameters, string description, int genericArity = 0)
+        IEnumerable<string>? declaredParameters, string description, int genericArity = 0, string? entrySymbol = null)
     {
         if (emissionContext is not { TargetCompilesUIKitBridge: true })
             return;
@@ -2601,8 +2613,25 @@ public static partial class SwiftUIBridgeEmitter
             ? $"{sessionClass}.{member}"
             : $"{sessionClass}.{member}{ModuleEmissionContext.FormatParameterPortion(declaredParameters.Select(ConcreteProtocolSpecializationEmitter.DeclaredParameterType))}"
               + (genericArity > 0 ? $"`{genericArity}" : "");
-        emissionContext.RecordSwiftDeclarationDescription(key, description);
+        emissionContext.RecordSwiftDeclarationDescription(key, description, entrySymbol);
     }
+
+    /// <summary>
+    /// Lists a session's <c>Dispose()</c> in the API manifest against the bridge's <c>Free</c>
+    /// entry point it reaches. It stands for no Swift declaration, so it is not described.
+    /// </summary>
+    internal static void RecordSessionDispose(ModuleEmissionContext? emissionContext, ViewBridgeInfo info)
+    {
+        if (emissionContext is { TargetCompilesUIKitBridge: true })
+            emissionContext.RecordApiManifestEntry($"{info.Identifier}Session.Dispose()", SessionEntrySymbol(info, "Free"));
+    }
+
+    /// <summary>
+    /// The bridge entry point <c>SBW_{module}_{identifier}_{operation}</c> a session member calls, as
+    /// the bridge's Swift <c>@_cdecl</c> and the session's P/Invoke name it.
+    /// </summary>
+    internal static string SessionEntrySymbol(ViewBridgeInfo info, string operation) =>
+        $"SBW_{info.ModuleName}_{info.Identifier}_{operation}";
 
     /// <summary>
     /// The description of a session member standing for <paramref name="declaration"/> in the role
@@ -2634,8 +2663,10 @@ public static partial class SwiftUIBridgeEmitter
         var session = $"{info.Identifier}Session";
         var contract = DescribeSessionContract(info, SessionContract);
         RecordSessionMember(emissionContext, session, "Handle", null, contract);
-        RecordSessionMember(emissionContext, session, "GetViewController", [], contract);
-        RecordSessionMember(emissionContext, session, "ViewController", null, contract);
+        RecordSessionMember(emissionContext, session, "GetViewController", [], contract,
+            entrySymbol: SessionEntrySymbol(info, "GetViewController"));
+        RecordSessionMember(emissionContext, session, "ViewController", null, contract,
+            entrySymbol: SessionEntrySymbol(info, "GetViewController"));
     }
 
     private static void EmitFunctionalCSharpBridge(
@@ -2886,6 +2917,7 @@ public static partial class SwiftUIBridgeEmitter
         // SwiftUI consumer constructs a session and stores it on a struct View without
         // a using/explicit-Dispose handshake. Without the finalizer, both the +1-retained
         // native session pointer and every pinned GCHandle leak permanently.
+        RecordSessionDispose(emissionContext, info);
         sb.AppendLine("        public void Dispose()");
         sb.AppendLine("        {");
         sb.AppendLine("            Dispose(disposing: true);");
@@ -3040,7 +3072,8 @@ public static partial class SwiftUIBridgeEmitter
         var unsafeKeyword = needsUnsafe ? "unsafe " : "";
         var hasArrays = bridgeParams.Any(p => p.Kind == BridgeParameterKind.BridgeArray);
         RecordSessionMember(emissionContext, $"{info.Identifier}Session", "Create", requiredParams,
-            DescribeSessionMember(info, SessionFactory, info.BridgedInit));
+            DescribeSessionMember(info, SessionFactory, info.BridgedInit),
+            entrySymbol: SessionEntrySymbol(info, "Create"));
         sb.AppendLine($"        public static {unsafeKeyword}{info.Identifier}Session Create({string.Join(", ", requiredParams)})");
         sb.AppendLine("        {");
 

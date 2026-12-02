@@ -412,7 +412,7 @@ internal static class KeyPathSingletonEmitter
                 csWriter, mergedAvailability, parentAnnotations: null);
             csWriter.WriteLine($"public static {fieldType} {pascalName}");
             emissionContext.RecordSwiftDeclarationAt(containerCsName, pascalName, null, prop, typeDatabase,
-                conformer.SwiftQualifiedName, SwiftDeclarationMapEmitter.KeyPathRootedAt);
+                conformer.SwiftQualifiedName, SwiftDeclarationMapEmitter.KeyPathRootedAt, entrySymbol: symbol);
             csWriter.WriteLine("{");
             csWriter.Indent++;
             csWriter.WriteLine("get");

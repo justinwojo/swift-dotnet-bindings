@@ -1315,6 +1315,7 @@ public static partial class SwiftUIBridgeEmitter
         // SwiftUI consumer constructs a session and stores it on a struct View without
         // a using/explicit-Dispose handshake. Without the finalizer, both the +1-retained
         // native session pointer and the pinned state GCHandle leak permanently.
+        RecordSessionDispose(emissionContext, info);
         sb.AppendLine("        public void Dispose()");
         sb.AppendLine("        {");
         sb.AppendLine("            Dispose(disposing: true);");
@@ -1418,7 +1419,7 @@ public static partial class SwiftUIBridgeEmitter
 
         EmitCreateAsyncDoc(sb, info, pattern, resultPayload);
         RecordSessionMember(emissionContext, $"{info.Identifier}Session", "CreateAsync", requiredParams,
-            DescribeCalledViewInit(info, pattern));
+            DescribeCalledViewInit(info, pattern), entrySymbol: SessionEntrySymbol(info, "Create"));
         sb.AppendLine($"        public static async Task<{info.Identifier}Session> CreateAsync({string.Join(", ", requiredParams)})");
         sb.AppendLine("        {");
 

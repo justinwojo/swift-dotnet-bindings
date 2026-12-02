@@ -432,7 +432,8 @@ namespace BindingsGeneration
                     if (emissionCtx is not null && indexTypes is not null)
                         emissionCtx.RecordSwiftDeclaration(
                             ModuleEmissionContext.BuildSubscriptApiManifestKey(protocolDecl, indexTypes, env.TypeDatabase),
-                            subscriptDecl, env.TypeDatabase);
+                            subscriptDecl, env.TypeDatabase,
+                            entrySymbol: ModuleEmissionContext.RequirementEntrySymbol(subscriptDecl));
                 }
                 else
                 {
@@ -950,7 +951,8 @@ namespace BindingsGeneration
                     _interfaceParameterPortions.GetValueOrDefault(method));
             else
                 return;
-            emissionCtx.RecordSwiftDeclaration(key, member, typeDatabase);
+            emissionCtx.RecordSwiftDeclaration(key, member, typeDatabase,
+                entrySymbol: ModuleEmissionContext.RequirementEntrySymbol(member));
         }
 
         /// <summary>
@@ -2238,7 +2240,8 @@ namespace BindingsGeneration
                     ModuleEmissionContext.BuildApiManifestKey(protocolContext, methodName,
                         methodName + ModuleEmissionContext.FormatParameterPortion(recordParamTypes) + arity, typeDatabase),
                     methodDecl, typeDatabase,
-                    forwardsTo: open >= 0 && close > open ? target[open..(close + 1)] : target);
+                    forwardsTo: open >= 0 && close > open ? target[open..(close + 1)] : target,
+                    entrySymbol: ModuleEmissionContext.RequirementEntrySymbol(methodDecl));
             }
         }
 

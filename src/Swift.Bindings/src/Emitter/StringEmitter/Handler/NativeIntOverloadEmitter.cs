@@ -283,7 +283,9 @@ internal static class NativeIntOverloadEmitter
                 ModuleEmissionContext.BuildApiManifestKey(methodDecl.ParentDecl, constructorName ?? methodName,
                     overloadKey, methodEnv.TypeDatabase, emittedShape),
                 methodDecl, methodEnv.TypeDatabase,
-                forwardsTo: ModuleEmissionContext.FormatParameterPortion(targetTypes));
+                forwardsTo: ModuleEmissionContext.FormatParameterPortion(targetTypes),
+                // The forwarder binds no entry point of its own: it reaches the primary's.
+                entrySymbol: methodEnv.EmissionSymbol);
         }
 
         // The primary member's own static decision, so a module-level free function (MethodType.Instance,

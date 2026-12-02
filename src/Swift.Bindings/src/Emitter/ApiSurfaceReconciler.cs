@@ -105,7 +105,11 @@ internal static class ApiSurfaceReconciler
         if (entries.Count == 0)
             return;
 
-        var unreconciled = FindUnreconciledEntries(entries.Keys, emittedCSharp);
+        // Members a module writes outside its own files (the SwiftUI bridge) are listed too.
+        var text = emissionContext.SupplementaryCSharp.Count == 0
+            ? emittedCSharp
+            : string.Join("\n", emissionContext.SupplementaryCSharp.Prepend(emittedCSharp));
+        var unreconciled = FindUnreconciledEntries(entries.Keys, text);
         if (unreconciled.Count > 0)
             throw new ApiSurfaceReconciliationException(moduleName, unreconciled);
     }

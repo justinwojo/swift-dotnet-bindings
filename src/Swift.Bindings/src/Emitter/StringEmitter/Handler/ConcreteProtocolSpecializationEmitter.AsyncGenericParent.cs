@@ -147,6 +147,116 @@ public static partial class ConcreteProtocolSpecializationEmitter
         return false;
     }
 
+    // ─── Naming ─────
+
+    /// <summary>
+    /// The method-level shape the parent-only async lane emits: an async instance method with no
+    /// method-own generic parameter, not mutating, actor-isolated or typed-throwing, whose every
+    /// parameter is a Swift <c>String</c>. Mirrors the method-level half of
+    /// <see cref="IsCsmAsyncEligibleForGenericParent"/>.
+    /// </summary>
+    private static bool PassesParentOnlyAsyncMethodGuards(MethodDecl method, ITypeDatabase typeDatabase)
+    {
+        if (!method.IsAsync) return false;
+        if (method.IsAccessor || method.IsConstructor) return false;
+        if (method.MethodType == MethodType.Static) return false;
+        if (method.IsMutating) return false;
+        if (method.IsMainActorIsolated || method.IsActorIsolated) return false;
+        if (method.HasTypedThrows) return false;
+        // Selective per-param admission walk — mirror of the predicate. See
+        // IsCsmAsyncEligibleForGenericParent for the rationale. Only Utf8Slice
+        // (Swift.String) params are admitted; every other ABI category routes
+        // through the open-generic surface.
+        for (int i = 1; i < method.CSSignature.Count; i++)
+        {
+            var arg = method.CSSignature[i];
+            if (arg.SwiftTypeSpec.IsEmptyTuple) return false;
+            if (MethodClosureBridge.ClassifyParam(arg, typeDatabase)
+                != MethodClosureBridge.ParamAbiCategory.Utf8Slice)
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>The C# name a parent-only async specialization declares for a Swift base name.</summary>
+    private static string ParentOnlyAsyncMemberName(string nameInput) => NameProvider.ToPascalCase(nameInput) + "Async";
+
+    /// <summary>
+    /// The C# parameter types of a parent-only async specialization: every admitted parameter is a
+    /// Swift <c>String</c>, projected as <c>string</c>.
+    /// </summary>
+    private static string ParentOnlyAsyncParameterTypes(MethodDecl method)
+        => string.Join(",", method.CSSignature.Skip(1).Select(_ => "string"));
+
+    /// <summary>
+    /// The Swift-level base name a parent-only async specialization emits under, through the
+    /// overload-name ladder (<see cref="OverloadNameDisambiguator.Resolve"/>), as the method-generic
+    /// async lane names its families (<see cref="ResolveCsmAsyncMethodNameInput"/>). Every member of
+    /// one parent pairing lands in the same extension class as <c>{Name}Async(string…, CancellationToken)</c>,
+    /// so two async siblings whose names agree over the same arity close to one C# signature
+    /// (<c>describe(by:)</c> and <c>describe(from:)</c>). The first-declared member keeps the Swift
+    /// name, and every later one takes the name its labels, then its parameter types, give it,
+    /// never a numeric suffix. The family is every async sibling this pairing really emits: the
+    /// lane's method shape, the parent pairing's own checks and, given the
+    /// <paramref name="engine"/>, the member's where-clause. Null <c>NameInput</c> means no name
+    /// separates the member; <c>Contested</c> then names a sibling it collides with.
+    /// </summary>
+    private static (string? NameInput, MethodDecl? Contested) ResolveParentOnlyAsyncNameInput(
+        MethodDecl method,
+        TypeDecl parentTypeDecl,
+        (ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)[] pairing,
+        ITypeDatabase typeDatabase,
+        string moduleName,
+        ConcreteSpecializationEngine? engine)
+    {
+        static string ProjectedKey(MethodDecl member, string nameInput)
+            => ParentOnlyAsyncMemberName(nameInput) + "(" + ParentOnlyAsyncParameterTypes(member) + ")";
+
+        var familyKey = ProjectedKey(method, method.Name) + "#"
+            + string.Join("|", pairing.Select(p => p.Param.GenericParam.TypeName + "=" + p.Conformer.SwiftQualifiedName));
+        var memo = s_parentOnlyAsyncFamilyAssignments.GetValue(parentTypeDecl,
+            _ => new Dictionary<string, Dictionary<MethodDecl, OverloadNameAssignment>>(StringComparer.Ordinal));
+        Dictionary<MethodDecl, OverloadNameAssignment>? assignments;
+        lock (memo)
+        {
+            if (!memo.TryGetValue(familyKey, out assignments))
+            {
+                var parentParamNames = new HashSet<string>(parentTypeDecl.GenericParameters.Select(p => p.TypeName));
+                var scope = new List<(MethodDecl, string)>();
+                foreach (var other in parentTypeDecl.Methods)
+                {
+                    if (other.IsModuleInternal || other.IsSpiProtected) continue;
+                    if (!ReferenceEquals(other, method))
+                    {
+                        if (!PassesParentOnlyAsyncMethodGuards(other, typeDatabase)) continue;
+                        if (other.GenericParameters.Any(p => !parentParamNames.Contains(p.TypeName))) continue;
+                        if (engine is not null && !engine.ParentTupleSatisfiesMethodConstraints(other, parentTypeDecl, pairing)) continue;
+                        if (!IsEmittableParentOnlyAsyncPairing(other, parentTypeDecl, pairing, typeDatabase, moduleName,
+                                out _, out _, out _)) continue;
+                    }
+                    scope.Add((other, ProjectedKey(other, other.Name)));
+                }
+                assignments = OverloadNameDisambiguator.Resolve(
+                    scope,
+                    ProjectedKey,
+                    m => ParentOnlyAsyncMemberName(m.Name),
+                    // The first-declared member keeps the name it had before its siblings were
+                    // named apart, as on the sync and method-generic async lanes.
+                    bareNameOwner: contested => contested[0]);
+                memo[familyKey] = assignments;
+            }
+        }
+        var assignment = assignments.TryGetValue(method, out var a) ? a : OverloadNameAssignment.Natural;
+        if (!assignment.IsRefused)
+            return (assignment.NameInput ?? method.Name, null);
+        var contested = assignments.Keys.FirstOrDefault(m => !ReferenceEquals(m, method) && !assignments[m].IsRefused);
+        return (null, contested ?? method);
+    }
+
+    // Keyed by reference identity of the parent (TypeDecl is a record), so it lives exactly as
+    // long as the declaration model it describes.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<TypeDecl, Dictionary<string, Dictionary<MethodDecl, OverloadNameAssignment>>> s_parentOnlyAsyncFamilyAssignments = new();
+
     // ─── Per-pairing emitter (called from EmitConcreteSpecializationsForGenericParent) ─
 
     /// <summary>
@@ -174,27 +284,11 @@ public static partial class ConcreteProtocolSpecializationEmitter
         CsmSignatureClaims emittedSignatures,
         ILogger logger,
         DeclId? surfaceOwner = null,
-        string? extensionClassName = null)
+        string? extensionClassName = null,
+        ConcreteSpecializationEngine? engine = null)
     {
         // Method-level guards — must agree with the predicate above.
-        if (!method.IsAsync) return false;
-        if (method.IsAccessor || method.IsConstructor) return false;
-        if (method.MethodType == MethodType.Static) return false;
-        if (method.IsMutating) return false;
-        if (method.IsMainActorIsolated || method.IsActorIsolated) return false;
-        if (method.HasTypedThrows) return false;
-        // Selective per-param admission walk — mirror of the predicate. See
-        // IsCsmAsyncEligibleForGenericParent for the rationale. Only Utf8Slice
-        // (Swift.String) params are admitted; every other ABI category routes
-        // through the open-generic surface.
-        for (int i = 1; i < method.CSSignature.Count; i++)
-        {
-            var arg = method.CSSignature[i];
-            if (arg.SwiftTypeSpec.IsEmptyTuple) return false;
-            if (MethodClosureBridge.ClassifyParam(arg, typeDatabase)
-                != MethodClosureBridge.ParamAbiCategory.Utf8Slice)
-                return false;
-        }
+        if (!PassesParentOnlyAsyncMethodGuards(method, typeDatabase)) return false;
         // Value-type parents only (see predicate for rationale).
         if (parentTypeDecl is ClassDecl) return false;
         // Receiver-projection guard — mirror of the predicate.
@@ -232,8 +326,22 @@ public static partial class ConcreteProtocolSpecializationEmitter
         // overloads; the spelled types keep it forward-correct if the admitted-param
         // universe ever widens). A taken signature withholds the overload with a skip row, never
         // silently.
-        var csMethodName = NameProvider.ToPascalCase(method.Name) + "Async";
-        var paramSig = string.Join(",", method.CSSignature.Skip(1).Select(_ => "string"));
+        // The name comes from the overload-name ladder over the async siblings this pairing emits
+        // into the same extension class (ResolveParentOnlyAsyncNameInput): `describe(by:)` and
+        // `describe(from:)` both close to `DescribeAsync(string)`, so the later one takes the name
+        // its label gives it rather than being withheld.
+        var naming = ResolveParentOnlyAsyncNameInput(method, parentTypeDecl, pairing, typeDatabase, moduleName, engine);
+        var paramSig = ParentOnlyAsyncParameterTypes(method);
+        if (naming.NameInput is null)
+        {
+            RecordDuplicateSpecializationSignature(
+                method, parentTypeDecl, pairing, surfaceOwner,
+                $"{ParentOnlyAsyncMemberName(method.Name)}({paramSig.Replace(",", ", ")})",
+                $"a specialization of {SwiftOverloadCallPinning.Describe(naming.Contested!)}, and no argument label or parameter type names the two apart",
+                logger);
+            return false;
+        }
+        var csMethodName = ParentOnlyAsyncMemberName(naming.NameInput);
         var sigKey = $"async|{csMethodName}|{paramSig}";
         if (!emittedSignatures.TryClaim(sigKey, DescribeCsmSpecialization(method, pairing), out var signatureHolder))
         {

@@ -269,7 +269,10 @@ public class NativeDefaultOverloadDriverTests
         Assert.DoesNotContain("LibraryImport", h.Text(trim, OutputPlane.CSharp));
         Assert.Empty(h.Text(trim, OutputPlane.Swift));
         Assert.DoesNotContain(h.Context.ApiManifestEntries, e => e.Key.Contains("Enroll(string)"));
-        Assert.Single(h.Context.ApiManifestEntries, e => e.Key.Contains("Enroll("));
+        // The original stays listed, beside the native-width forwarder that calls it.
+        Assert.Equal(
+            new[] { "Registry.Enroll(string,int)", "Registry.Enroll(string,nint)" },
+            h.Context.ApiManifestEntries.Keys.Where(k => k.Contains("Enroll(")).OrderBy(k => k, StringComparer.Ordinal));
         Assert.Contains("bisection", h.CSharp);
     }
 
