@@ -146,6 +146,31 @@ namespace BindingsGeneration
             "Cancelling the token asks the Swift call to stop, but the returned task reports what the call actually did, which can still be a result; to stop waiting regardless, use <c>WaitAsync</c>.";
 
         /// <summary>
+        /// The <c>&lt;param&gt;</c> text for the token of the Task overload generated for a Swift
+        /// completion-handler method. Such a method returns nothing that could cancel it, so the token
+        /// can only stop the call before it starts.
+        /// </summary>
+        internal const string CompletionHandlerTokenParamText =
+            "Checked before the Swift method is called: a token that is already cancelled returns a canceled task without calling Swift.";
+
+        /// <summary>
+        /// The <c>&lt;remarks&gt;</c> text for the Task overload of a Swift completion-handler method:
+        /// the token cannot reach Swift once the method is called, and the task settles from the
+        /// completion handler. Its second clause is <see cref="CancellationTokenRemarksText"/>'s, so
+        /// a text pass over one reaches both.
+        /// </summary>
+        internal const string CompletionHandlerTokenRemarksText =
+            "The Swift method returns nothing that can cancel it, so cancelling the token after the call starts cannot reach Swift, but the returned task reports what the call actually did, which can still be a result; to stop waiting regardless, use <c>WaitAsync</c>.";
+
+        /// <summary>Emits <see cref="CompletionHandlerTokenRemarksText"/> as its own <c>&lt;remarks&gt;</c> element.</summary>
+        internal static void EmitCompletionHandlerTokenRemarks(CSharpWriter csWriter)
+        {
+            csWriter.WriteLine("/// <remarks>");
+            csWriter.WriteLine($"/// {CompletionHandlerTokenRemarksText}");
+            csWriter.WriteLine("/// </remarks>");
+        }
+
+        /// <summary>
         /// Emits the remark every token-taking async projection carries (see
         /// <see cref="CancellationTokenRemarksText"/>). A separate <c>&lt;remarks&gt;</c> element,
         /// like the main-actor remark, so it composes with whatever remarks Swift supplied.

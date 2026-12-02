@@ -2243,7 +2243,6 @@ namespace BindingsGeneration
                 nonClosureParams.Select(NameProvider.GetCSharpParameterName));
             var ctName = overloadScope.Reserve("cancellationToken");
             var tcsName = overloadScope.Reserve("tcs");
-            var registrationName = overloadScope.Reserve("registration");
             var callbackResultName = overloadScope.Reserve("result");
             var callbackErrorName = overloadScope.Reserve("error");
             var callbackErrName = overloadScope.Reserve("err");
@@ -2371,7 +2370,8 @@ namespace BindingsGeneration
                     primaryParamDocs.TryGetValue(csName, out var text) ? text : $"Passed to <c>{baseMethodName}</c>."));
             }
             csWriter.WriteLine(XmlDocCommentEmitter.ParamTag(ctName,
-                "Cancels the returned Task but does not cancel the underlying operation."));
+                XmlDocCommentEmitter.CompletionHandlerTokenParamText));
+            XmlDocCommentEmitter.EmitCompletionHandlerTokenRemarks(csWriter);
 
             // Inherit [SupportedOSPlatform] / [ObsoletedOSPlatform] from the primary method.
             // Without these, CA1416 flags the Task-returning forwarder as reachable on lower
@@ -2399,20 +2399,22 @@ namespace BindingsGeneration
             // Emit the overload
             if (safetyAttr != null)
                 csWriter.WriteLine(safetyAttr);
+            // The token can only stop the call before it starts. The primary returns nothing (the
+            // detector requires a Void return), so once it has been called there is no handle through
+            // which a cancellation request could reach Swift: the operation runs on and calls back
+            // when it finishes. The completion handler is therefore the TCS's only writer, as the
+            // Swift outcome is for an async projection (WrapperEmitter.Async): a value delivered after
+            // the token fired completes the Task instead of being dropped behind a Canceled one, and
+            // an error faults it. A token already cancelled at the call cancels the Task without
+            // calling Swift (the OperationCanceledException escapes the async method, so the Task is
+            // Canceled with the caller's token). Callers who want to stop waiting use WaitAsync.
             csWriter.WriteLines($$"""
                 {{accessModifier}} {{staticModifier}}async {{taskType}} {{asyncMethodName}}({{paramString}})
                 {
+                    {{ctName}}.ThrowIfCancellationRequested();
                     var {{tcsName}} = new {{tcsType}}(TaskCreationOptions.RunContinuationsAsynchronously);
-                    var {{registrationName}} = {{ctName}}.Register(() => {{tcsName}}.TrySetCanceled({{ctName}}));
-                    try
-                    {
-                        {{baseMethodName}}({{callArgsString}});
-                        {{awaitResult}}
-                    }
-                    finally
-                    {
-                        {{registrationName}}.Dispose();
-                    }
+                    {{baseMethodName}}({{callArgsString}});
+                    {{awaitResult}}
                 }
                 """);
         }

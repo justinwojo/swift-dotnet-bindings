@@ -241,7 +241,7 @@ public class CompletionHandlerDetectorTests
 
         Assert.Contains("TaskCreationOptions.RunContinuationsAsynchronously", csOutput);
 
-        Assert.Contains("Cancels the returned Task but does not cancel the underlying operation", csOutput);
+        Assert.Contains(XmlDocCommentEmitter.CompletionHandlerTokenParamText, csOutput);
 
         Assert.Contains("async Task ", csOutput);
         Assert.Contains("tcs.TrySetResult(true)", csOutput);
@@ -288,6 +288,66 @@ public class CompletionHandlerDetectorTests
         Assert.Contains("TrySetException", csOutput);
         Assert.Contains("SwiftException", csOutput);
         Assert.Contains("tcs.TrySetResult(result)", csOutput);
+    }
+
+    #endregion
+
+    #region Completion Handler Token Contract
+
+    /// <summary>
+    /// The closure spec of each recognized shape, for the token-contract theory below. Built per
+    /// case because a <see cref="ClosureTypeSpec"/> is mutated (marked escaping) by the generator helper.
+    /// </summary>
+    private static ClosureTypeSpec ClosureOfShape(string shape)
+    {
+        NamedTypeSpec Optional(string wrapped)
+        {
+            var optional = new NamedTypeSpec("Swift.Optional");
+            optional.GenericParameters.Add(new NamedTypeSpec(wrapped));
+            return optional;
+        }
+        return shape switch
+        {
+            "VoidResult" => new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty),
+            "SingleResult" => new ClosureTypeSpec(new NamedTypeSpec("Swift.Int"), TupleTypeSpec.Empty),
+            "ErrorOnly" => new ClosureTypeSpec(Optional("Swift.Error"), TupleTypeSpec.Empty),
+            "ResultWithError" => new ClosureTypeSpec(
+                new TupleTypeSpec(new TypeSpec[] { Optional("Swift.Int"), Optional("Swift.Error") }), TupleTypeSpec.Empty),
+            _ => throw new ArgumentOutOfRangeException(nameof(shape)),
+        };
+    }
+
+    [Theory]
+    [InlineData("VoidResult")]
+    [InlineData("SingleResult")]
+    [InlineData("ErrorOnly")]
+    [InlineData("ResultWithError")]
+    public void CompletionHandler_TokenNeverSettlesTheTask_CompletionHandlerDoes(string shape)
+    {
+        // The Swift method returns nothing that could cancel it, so once it has been called the
+        // token cannot reach Swift. A registration that set the Task Canceled would report
+        // "nothing happened" while Swift went on and delivered a value, which was then dropped.
+        // The completion handler must be the Task's only writer; the token is checked only before
+        // the call.
+        var csOutput = GenerateMethodWithCompletionHandler(ClosureOfShape(shape));
+
+        Assert.Contains("Async(", csOutput);
+        Assert.DoesNotContain("cancellationToken.Register(", csOutput);
+        Assert.DoesNotContain("SetCanceled", csOutput);
+
+        int preCheck = csOutput.IndexOf("cancellationToken.ThrowIfCancellationRequested();", StringComparison.Ordinal);
+        int call = csOutput.IndexOf("LoadData(", preCheck + 1, StringComparison.Ordinal);
+        int await_ = csOutput.IndexOf("await tcs.Task;", StringComparison.Ordinal);
+        Assert.True(preCheck >= 0, "a token already cancelled at the call must cancel the Task without calling Swift");
+        Assert.True(call > preCheck, "the pre-call token check must run before the Swift method is called");
+        Assert.True(await_ > call, "the Task awaits the completion handler's outcome after the call");
+
+        // The text has to sit in the token's <param> and in its own <remarks> element, not merely appear.
+        Assert.Contains(
+            $"/// <param name=\"cancellationToken\">{XmlDocCommentEmitter.CompletionHandlerTokenParamText}</param>", csOutput);
+        Assert.Matches(
+            @"/// <remarks>\s*/// " + System.Text.RegularExpressions.Regex.Escape(XmlDocCommentEmitter.CompletionHandlerTokenRemarksText) + @"\s*/// </remarks>",
+            csOutput);
     }
 
     #endregion
