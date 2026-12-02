@@ -30,7 +30,7 @@ public class SwiftInterfaceFactsTests
     {
         var properties = typeof(SwiftInterfaceFacts)
             .GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
-        Assert.Equal(34, properties.Length);
+        Assert.Equal(35, properties.Length);
 
         var empty = SwiftInterfaceFacts.Empty;
         foreach (var property in properties)

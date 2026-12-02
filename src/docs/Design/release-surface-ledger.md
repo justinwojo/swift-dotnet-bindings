@@ -306,6 +306,50 @@ fixture is `Closures/CompletionErrorShapes.swift`, covered by `CompletionErrorSh
 |---|---|---|---|
 | A Swift method of one of the three shapes above, for example `CompletionErrorShapes.LoadCount(int, Action<nint?, AnyError?>)` | Gains `LoadCountAsync(int, CancellationToken = default)` beside the callback form, which is unchanged. The `Task` settles as Swift's importer reads the same handler: a non-nil error faults it with a `SwiftException` whose message is the error's `String(describing:)`, even when a value arrives beside it (the overload does not dispose that value, which can be the caller's own object; a wrapper made for it is reclaimed by its finalizer); otherwise the value completes it; a nil value with a nil error completes `Task<T?>` with null, and `Task` (the error-only shape) with nothing. A `Result` completes `Task<T>` with its success value. The token follows the completion-handler row under Behaviour changes. A call that passes a lambda still binds the callback form: the new overload has its own `…Async` name and takes no delegate. | all | intended (additive) |
 
+### Members that are no longer virtual
+
+A bound class member is now `virtual` in C# only where Swift lets a subclass override it: an `open`,
+non-`final` member of an `open` class, not declared in an extension, or a `public` member that a
+subclass in the same Swift module overrides (that subclass's projection needs the slot, and Swift
+allows the override inside the module). Every other instance member is non-virtual. Before, every
+non-`final` member of a non-`final` class was `virtual`, so a consumer could override a member Swift
+closes to other modules, and the override compiled and never ran when Swift called the member.
+Actor members are non-virtual too, since an actor cannot be subclassed. Classes stay unsealed:
+a C# subclass of a bound class is still supported as a managed peer, and it can override the open
+members. A same-module subclass's override keeps the inherited slot as `override`; it is
+`sealed override` only where Swift marks the overriding member or its class `final`, as before.
+A slot is kept for the overridden member alone, by its Swift identity (name, argument labels,
+parameter types, `inout`, `async` and return type), so a sibling overload that differs only in its
+labels stays non-virtual. Where C# would bind the
+override to a nearer different member of the same C# name (`Root.foo` overridden past a
+`Middle.Foo`, or past a property that projects to that name), the overriding member is emitted
+`new` and hides it instead: before, it was `override` of the wrong member, which either failed to
+compile (CS0505/CS0506) or compiled and ran the subclass's member for calls to the middle class's.
+Calls through the root still reach the subclass's member, since Swift dispatches them.
+
+For source, a C# override of a member that lost `virtual` fails with CS0506 ("cannot override
+inherited member because it is not marked virtual, abstract, or override"); every call compiles and
+reaches Swift as before, which dispatches through its own class hierarchy. The change is also
+binary-breaking for a consumer assembly compiled against the previous binding and not rebuilt: a
+call through a base-typed reference to a member that lost `virtual` now runs the binding's member
+instead of the consumer's override. Rebuilding surfaces that override as CS0506. The SB1004
+analyzer still warns on an override of an `open` member, and on an override of a slot kept for a
+same-module subclass. The API manifest records no modifiers, so its baseline does not move.
+
+Measured by generating the main BindingTests library with the generator before and after the change
+(identical arguments) and comparing the modifier of every public class member, on the tree the
+change was first written against; the list was not re-measured after rebasing: 827 members of 281
+classes lost `virtual` (524 methods, 303 properties), 33 remain `virtual`, and no `override` or
+`sealed override` modifier changed. The selector and C#-name rules above move no member of that
+library; they change only the fixture added for them (`SubtypeNameRoot`, `SubtypeNameMiddle`,
+`SubtypeNameLeaf`). By class, with the number of members:
+
+`AccessConfiguration` (2), `Action` (9), `ActorEventStream` (3), `ActorVault` (2), `Alignment` (1), `AmountProcessorDriver` (3), `AnchoredMarkedEntity` (1), `Animal` (2), `AnimatedControlBase` (6), `AnimatorInfo` (1), `AnyHolder` (1), `ArrayInitHolder` (3), `AsyncClosurePropertySetterHolder` (2), `AsyncClosureRunner` (2), `AsyncDataSource` (2), `AsyncDataWorker` (3), `AsyncGenericContainer` (1), `AsyncImageAnalyzer` (1), `AsyncIntRouter` (3), `AsyncLocalNameCollider` (3), `AsyncOptionalContainerWorker` (3), `AsyncProcessor` (3), `AsyncPropertyMethodCollider` (3), `AsyncService` (1), `AsyncSkipPolicyClosure` (1), `AsyncSkipPolicyExistential` (1), `AsyncTask` (2), `AsyncTopLevelObjCContainerWorker` (3), `AutoWrappedDualMonitor` (3), `AutoWrappedMonitor` (7), `AutoclosureLoweringBase` (1), `BaseEntity` (1), `BclShadowProbe` (5), `BlobPacker` (1), `BoundRecognizerVendor` (4), `BoxKP` (2), `BridgeableValueClosureLab` (24), `BugReproExistentialArrayHolder` (1), `BugReproExistentialItemImpl` (1), `BugReproNonCopyableConsumerDefault` (1), `BugReproOptionalParamNames` (4), `BugReproTupleSubscript` (2), `Buildable` (2), `CCallbackRunner` (2), `CRTPropertyImpl` (1), `CRTRefinedShapeImpl` (1), `CacheConfig` (3), `CallbackArgProjectionLab` (7), `CallbackRouter` (5), `CaptureMemberHost` (15), `CaptureSessionHarness` (3), `CgcpPlainBox` (2), `ClassBoundConcrete` (1), `ClassHandleBase` (1), `ClassParamDriver` (3), `ClassWithProperties` (3), `ClientCarrier` (2), `ClosureHolder` (2), `ClosureWithExistentialArray` (2), `Codec` (2), `CollectedClosureDelegateHost` (4), `CollectedDelegateHost` (7), `CollectedSyncThrowingDelegateHost` (4), `CollectedThrowingDelegateHost` (4), `CollectionCallbackHost` (5), `CollectionHost` (1), `CollectionProcessor` (2), `CollisionOverrideDerivedSecondDefaulted` (1), `ColumnSpec` (4), `CompletionHandlerLocalNameCollider` (5), `CompletionService` (3), `ConfigLoader` (1), `ConfigStore` (7), `ConstrainedBox` (1), `ConversationManagerHarness` (2), `Counter` (6), `CrossHostSiblingClass` (1), `CrossModuleClosurePropertyDelegateSource` (3), `CrossModuleInheritedDelegateSource` (3), `CrossModuleSkippedMethodDelegateSource` (3), `CrossModuleTransitiveDelegateSource` (4), `CycleTreeNode` (5), `DataArgTransformFactory` (1), `DataBuffer` (3), `DataContainer` (3), `DataLoader` (2), `DataProcessor` (1), `DateRangeDriver` (2), `DeinitTracker` (1), `DelegateFixture` (2), `DelegateHolder` (3), `DelegateImpl` (2), `DerivedLocalNameCollider` (10), `DescriptionPrinter` (1), `DeviceRegistration` (4), `DictionaryBuilderHost` (1), `DirectionHolder` (1), `Dog` (2), `ERTestConcreteItem` (2), `ERTestFactory` (2), `ERTestHolder` (1), `EmptyTip` (7), `EnumPropertyHolder` (3), `EphemeralKeyConsumer` (5), `EventRouter` (5), `EvolvingService` (4), `ExplicitObjcSingleton` (2), `FetchResult` (1), `FixedLocalNameCollider` (8), `FoundationOverlayTypedRemapHelper` (1), `FullyObjCExposed` (4), `GateReducedTally` (3), `GatedSignatureHarness` (5), `GenericClass` (3), `GenericMethodHost` (3), `GestureHostBase` (1), `GlobalActorIsolatedClass` (1), `GlobalActorStorageBoundary` (4), `Greeter` (1), `HandlerFactoryRouter` (4), `HeaderMap` (3), `ImageProcessor` (1), `ImageRequest` (1), `ImageTransitionTest` (1), `ImportedCopyingThing` (1), `IndexedStore` (1), `InheritedDelegate3LevelSource` (3), `InheritedDelegateSource` (7), `InheritedDescriptionObject` (2), `InheritedHookObject` (1), `InheritedNonEmptyChildSource` (4), `InheritedOnlyTag` (1), `IntFactoryRouter` (3), `IntentConfigurationNested` (1), `InternalContractConformer` (3), `InternalHolder` (1), `ItemEnqueuer` (4), `KeyPathGenericContainer` (1), `KeyValueStore` (4), `KeywordMemberRouter` (3), `KeywordNamedBytesCounter` (2), `LabelableRenderableHolder` (2), `LabeledBuffer` (1), `LabeledItem` (2), `Ledger` (4), `LifecycleKernel` (5), `LinkedNode` (1), `LocalChildEntity` (2), `LocalGrandchildEntity` (1), `LocalizedBanner` (2), `MainActorService` (4), `MainActorViewModel` (5), `MarkerVendor` (1), `MinimalOptionalConformer` (2), `MixedEmittability` (7), `ModeProcessor` (3), `MultiInitClass` (4), `MultiPATCombiner` (1), `MultiProtocolEntity` (2), `MultiShapeRouter` (11), `MutableBox` (1), `MutableClass` (2), `NativeThunkReceiver` (2), `NestedConfigStore` (6), `NestedHostClass` (1), `NestedProtoOuter` (2), `NodeWithParent` (3), `NumericDataLoader` (5), `ObjCAnnotated` (4), `ObjCAsyncSelf` (2), `ObjCBoundVendor` (4), `ObjCClassParamDriver` (4), `ObjCReverseWeakSinkHarness` (3), `ObjCShapeBox` (4), `OnboardingFlow` (1), `OpenBaseClass` (2), `OperationOutcomeFactory` (4), `OptionalFoundationValueBox` (8), `OptionalHandlerFactory` (1), `OptionalReferenceClosureArbiter` (2), `OptionalStringHolder` (1), `Options` (1), `Outer` (1), `OverloadForwardHost` (2), `OwnedResource` (3), `ParentContextOpenBox` (1), `PathResolver` (2), `Pipeline` (2), `PointProcessor` (4), `ProcessingPipeline` (2), `Processor` (1), `PropertyBag` (2), `PropertyMethodCollider` (3), `PropertyMethodControl` (2), `ProxyLifetimeHarness` (3), `Puppy` (2), `Queue` (1), `RaceDelegateHost` (7), `RangeBox` (1), `RecordCount` (1), `RecordSize` (1), `RecordTag` (1), `RecordTagChild` (1), `RecordTagMiddle` (1), `RecordingFirstConformer` (2), `Region` (1), `RenderableHolder` (2), `RequestBuilder` (8), `ReservedRegistry` (2), `ResourceOwner` (3), `ResultParameterCollider` (2), `ResultPayload` (1), `ResultReturnTest` (5), `RetainingCollidableVendor` (2), `RetryingKeyConsumer` (5), `ReverseInvariantHarness` (4), `ReverseUnownedSlotHarness` (2), `ReverseWeakSinkHarness` (5), `RoomActivityHarness` (3), `Scope` (1), `SearchService` (2), `SelectorTarget` (5), `SelfChainingBuilder` (10), `SessionController` (2), `SetterOnlyCallbackHolder` (2), `ShadowStack` (2), `ShapeHolder` (2), `SharedState` (4), `SimdDefaultCtorHolder` (4), `SimdNoDefaultCtorHolder` (3), `SimpleDescribable` (1), `SimpleModel` (2), `SimpleNSObject` (2), `SimpleRowAdapter` (1), `SliceProcessor` (1), `SpecialItem` (1), `StaggeredAvailabilityHarness` (5), `StringArgTransformFactory` (1), `StringOwnershipCallbackReceiver` (2), `StringSupplierHolder` (2), `StrongNodeA` (3), `StrongNodeB` (3), `SubtypeShape` (2), `SubtypeToken` (1), `SyntheticDefaultCollider` (1), `SyntheticParamCollider` (8), `TagBatchDriver` (3), `TaskRunner` (4), `TeamRoster` (2), `TestNSObservable` (3), `ThrowingIntRouter` (2), `ThunkedStrongPropertyHost` (3), `TimestampedBlob` (2), `Token` (1), `TrackedContainer` (4), `TrackedObject` (4), `TransformFactory` (1), `TransformHolder` (3), `TreeNode` (2), `TupleOfClassParamHost` (2), `TypeContainer` (1), `TypeFactory` (1), `TypedBufferReader` (4), `TypedPointerRenderNode` (3), `URLContainerTestHelper` (11), `URLRequestTestHelper` (8), `URLTestHelper` (8), `UnderscoreLabelTarget` (1), `UnsupportedClosureArrayOfExistentialReturn` (2), `UnsupportedClosureInoutParam` (1), `UploadCoordinator` (5), `UrlPrefetcher` (4), `ValueAnimal` (4), `Vault` (2), `WelcomeTip` (7), `WitnessIndexConformer` (2), `WorkItem` (3), `WrapperCohesionBase` (5), `ZeroWitnessClosureHost` (3), `ZeroWitnessParameterSink` (7), `ZeroWitnessPropertyHolder` (7)
+
+Disposition for all of them: intended. They are not counted in the totals below, which count
+members removed, reshaped, skipped or guarded. `SwiftBindings.Apple` and the Apple framework
+bindings were not regenerated for this change; their classes follow the same rule.
+
 ## SwiftBindings.Runtime
 
 `nuke pack --version 0.21.0-dev` diffs the Runtime against `SwiftBindings.Runtime 0.20.2` from
@@ -334,6 +378,67 @@ Objective-C runtime, it skips the peer lookup and always builds the wrapper.
 `ObjCNativeFromPayload<T>` (an existential of a protocol declared in Objective-C resolves to the
 object's own bound class before the platform's protocol wrapper) ships on the four Apple target
 frameworks only. Nothing is removed.
+
+### C# override dispatch for open classes (issue #52)
+
+Swift's own calls of an `open` member now reach a C# subclass's override, for the members whose
+shape the generated bridge supports. It adds public runtime surface, changes no existing member's
+signature and removes nothing:
+
+| Added type | Added members | Called by |
+|---|---|---|
+| `SwiftOverrides` | `KeepAliveUntilDisposed` | consumers (opt-in: keeps an object whose overrides Swift calls alive until `Dispose`) |
+| `InteropServices.SwiftOverrideRegistry` | `Activate<TRoot>`, `TryAdmit`, `IsOverridden` | generated code |
+| `SwiftDispatchedOverridesAttribute` | constructor, `Members` | generated code (read by the SB1004 analyzer) |
+| `SwiftClassHandle<T>` (existing) | `IsOverrideBridged` | generated code |
+
+`SwiftProtocolRegistry.Register` and `RegisterObjC` gain a `DynamicallyAccessedMembers` annotation
+on their proxy-type parameter (the trimmer now keeps a registered proxy's type initializer); the
+signatures are otherwise unchanged.
+
+Behaviour that changes for existing bindings:
+
+- Constructing a C# subclass of an eligible bound class (same-module, top-level, pure-Swift,
+  non-generic `open` class) that overrides a dispatched member allocates a generated Swift
+  subclass instead of the bound class. Constructing the bound class itself is unchanged.
+- Dispatched members: synchronous, non-throwing `open` instance methods and `open` instance
+  properties (both accessors or neither) whose parameters and result are scalars or a bound
+  pure-Swift class of the same module. Everything else stays forward-only, and SB1004 keeps
+  warning about overrides of it; the bound class's `SwiftDispatchedOverridesAttribute` lists the
+  dispatched members, each qualified by the class declaring it (`Lib.Host.Transform(System.Int32)`),
+  and the constructors that allocate the generated subclass. SB1004 no longer warns about an
+  override of a listed declaration in a class built through a listed constructor. The qualification
+  keeps apart two members of one chain that share a C# name and parameters, where a bound subclass
+  declares its member `new`: an override of the hiding member is not covered by the hidden one's
+  entry.
+- A Swift override that C# emits `new` (C# lookup reaches a nearer, different member of the same
+  C# name first) is dispatched in the slot Swift's vtable gives it, the slot of the member it
+  overrides: Swift's calls of that member reach a C# override of the `new` member. A C# call typed
+  as the hidden ancestor member runs Swift's implementation, as C#'s hiding rule says, not the C#
+  override of the hiding member.
+- Swift calling an override after the C# object was collected without `Dispose` ends the process
+  with a message naming the member and the remedy (`Dispose`, or `KeepAliveUntilDisposed`). After
+  `Dispose`, Swift's calls run Swift's implementation. So do the calls Swift's deinitializers make
+  once the C# object was the instance's last owner, whether it was disposed or finalized.
+- `Dispose` while Swift is running one of the object's overrides, on another thread or from inside
+  the override itself, does not wait for it. Swift's later calls run Swift's implementation at
+  once, and Swift handing the instance back yields a new wrapper. Each running override holds a
+  reference on the object's handle, as a member call in progress does. The handle therefore stays
+  open, and the Swift reference is released once, when the last of them returns. Until then the
+  override's own calls on the object work, its `base` calls included. As with any `SafeHandle`
+  held by a call in progress, a call on the disposed object from another thread in that interval
+  also still runs. Once the reference is released, such calls throw `ObjectDisposedException`.
+- A subclass constructor that reaches a bridge-allocating constructor through its generated `int`
+  or `uint` convenience overload builds a dispatching instance, and SB1004 accepts it as such.
+- A property Swift declares as `Int` or `UInt` is dispatched through the `int` or `uint` the
+  binding projects it as. A value Swift assigns that `int` or `uint` cannot hold fails the checked
+  conversion the property's getter already uses, and in a call from Swift that ends the process.
+
+In the BindingTests corpus, 19 classes get a bridge: the new `ClassOverrideDispatch.swift` fixture
+(`OverrideHost`, `OverrideHostChild`, `OverrideCounter`, `OverrideGauge`, `OverrideFarewell`, and
+the `OverrideShadowRoot`/`Middle`/`Leaf` chain whose leaf's overrides are `new`), `SubtypeCircle`,
+and 10 existing open classes of the collision fixtures, whose C# overrides Swift did not reach
+before.
 
 ## SwiftBindings.Apple
 

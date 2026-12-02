@@ -158,7 +158,7 @@ partial class Build
             ?? throw new FileNotFoundException(
                 "NativeThunkProbe did not emit NativeThunkReceiver generated C#.");
         var generatedText = File.ReadAllText(generatedCs);
-        if (!generatedText.Contains("public virtual int Add", StringComparison.Ordinal))
+        if (!generatedText.Contains("public int Add(", StringComparison.Ordinal))
             throw new Exception(
                 "NativeThunkProbe requires the generated concrete NativeThunkReceiver.Add member.");
         File.Copy(generatedCs, evidence / "NativeThunkReceiver.generated.cs", overwrite: true);

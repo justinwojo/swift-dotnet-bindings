@@ -35,6 +35,14 @@ namespace Swift.Runtime
     public interface ISwiftStruct : ISwiftObject
     {
     }
+
+    [AttributeUsage(AttributeTargets.Class, Inherited = false)]
+    public sealed class SwiftDispatchedOverridesAttribute : Attribute
+    {
+        public SwiftDispatchedOverridesAttribute(params string[] members) { }
+    }
+
+    public struct SwiftInheritanceChain { }
 }
 
 public class ObjCBase
@@ -55,6 +63,83 @@ public partial class Entity : ObjCBase, Swift.Runtime.ISwiftObject
 public partial class ModelEntity : Entity, Swift.Runtime.ISwiftObject
 {
     public override void DidClone(Entity source) { }
+}
+
+// A bound class whose generated bridge dispatches two of its members to C# overrides, and whose
+// one constructor allocates the bridge.
+[Swift.Runtime.SwiftDispatchedOverrides(""Host.Transform(System.Int32)"", ""Host.Adjust(System.IntPtr,System.Boolean)"", ""Host.Level"", "".ctor()"")]
+public partial class Host : Swift.Runtime.ISwiftObject
+{
+    public virtual int Transform(int x) => x;
+    public virtual int Transform(long x) => (int)x;
+    public virtual long Adjust(nint by, bool flag) => by;
+    public virtual int Level { get; set; }
+    public virtual string Describe(string prefix) => prefix;
+    public void Dispose() { }
+}
+
+// A bound subclass the generator lists nothing on: Swift reaches none of its overrides.
+public partial class PlainHostChild : Host, Swift.Runtime.ISwiftObject
+{
+}
+
+// A bound class with a constructor that allocates the bridge and one that does not.
+[Swift.Runtime.SwiftDispatchedOverrides(""MixedHost.Transform(System.Int32)"", "".ctor(System.Int32)"")]
+public partial class MixedHost : Swift.Runtime.ISwiftObject
+{
+    public MixedHost(int seed = 0) { }
+    public MixedHost(string name) { }
+    protected MixedHost(Swift.Runtime.SwiftInheritanceChain chain) { }
+    public virtual int Transform(int x) => x;
+    public void Dispose() { }
+}
+
+// A bound class whose Swift initializer takes an Int: the bridge-allocating constructor takes an
+// nint, and the generated int convenience constructor chains to it, so both are listed.
+[Swift.Runtime.SwiftDispatchedOverrides(""NativeSeedHost.Transform(System.Int32)"", "".ctor(System.IntPtr)"", "".ctor(System.Int32)"")]
+public partial class NativeSeedHost : Swift.Runtime.ISwiftObject
+{
+    public NativeSeedHost(nint seed) { }
+    public NativeSeedHost(int seed) : this((nint)seed) { }
+    protected NativeSeedHost(Swift.Runtime.SwiftInheritanceChain chain) { }
+    public virtual int Transform(int x) => x;
+    public virtual string Describe(string prefix) => prefix;
+    public void Dispose() { }
+}
+
+// A listed constructor whose argument has a default, beside an unlisted parameterless one.
+[Swift.Runtime.SwiftDispatchedOverrides(""ShadowedHost.Transform(System.Int32)"", "".ctor(System.Int32)"")]
+public partial class ShadowedHost : Swift.Runtime.ISwiftObject
+{
+    public ShadowedHost(int seed = 0) { }
+    public ShadowedHost() { }
+    public virtual int Transform(int x) => x;
+    public void Dispose() { }
+}
+
+// A bound chain whose middle class declares a different Swift member under each C# signature of
+// the root's, so the leaf's Swift override of the root's member is a C# `new` member. The middle's
+// bridge carries the root's slots, not the middle's own members; the leaf's carries the leaf's.
+[Swift.Runtime.SwiftDispatchedOverrides(""ShadowRoot.Tally(System.Int32)"", ""ShadowRoot.Level"", "".ctor()"")]
+public partial class ShadowRoot : Swift.Runtime.ISwiftObject
+{
+    public virtual int Tally(int x) => x;
+    public virtual int Level => 1;
+    public void Dispose() { }
+}
+
+[Swift.Runtime.SwiftDispatchedOverrides(""ShadowRoot.Tally(System.Int32)"", ""ShadowRoot.Level"", "".ctor()"")]
+public partial class ShadowMiddle : ShadowRoot, Swift.Runtime.ISwiftObject
+{
+    public new virtual string Tally(int x) => """";
+    public new virtual string Level => """";
+}
+
+[Swift.Runtime.SwiftDispatchedOverrides(""ShadowLeaf.Tally(System.Int32)"", ""ShadowLeaf.Level"", "".ctor()"")]
+public partial class ShadowLeaf : ShadowMiddle, Swift.Runtime.ISwiftObject
+{
+    public new virtual int Tally(int x) => x;
+    public new virtual int Level => 3;
 }
 
 public abstract partial class Outcome : Swift.Runtime.ISwiftObject
@@ -145,6 +230,154 @@ public partial class ValueResult : Swift.Runtime.ISwiftObject, Swift.Runtime.ISw
             public override void DidClone(Entity source) { }
         }
         """);
+
+    [Fact]
+    public Task OverrideSwiftReaches_IsQuiet_AndTheRestOfTheClassStillWarns() => RunAsync("""
+        public class MyHost : Host
+        {
+            public override int Transform(int x) => 1;
+            public override long Adjust(nint by, bool flag) => 2;
+            public override int Level { get; set; }
+
+            // Same name, a parameter type Swift's slot does not have.
+            public override int {|#0:Transform|}(long x) => 3;
+            // A member the bridge does not dispatch.
+            public override string {|#1:Describe|}(string prefix) => prefix;
+        }
+
+        // The nearest bound base class decides: further consumer classes are covered too.
+        public class MyLeaf : MyHost
+        {
+            public override int Transform(int x) => 4;
+        }
+        """,
+        Expect(0, "MyHost.Transform(long)", "Host.Transform(long)"),
+        Expect(1, "MyHost.Describe(string)", "Host.Describe(string)"));
+
+    [Fact]
+    public Task OverrideThroughABoundSubclassThatListsNothing_Warns() => RunAsync("""
+        public class MyChild : PlainHostChild
+        {
+            public override int {|#0:Transform|}(int x) => 1;
+        }
+        """,
+        Expect(0, "MyChild.Transform(int)", "Host.Transform(int)"));
+
+    [Fact]
+    public Task ImplicitBaseCall_ResolvesToTheParameterlessConstructor() => RunAsync("""
+        // C# picks ShadowedHost(), not ShadowedHost(int seed = 0), for the implicit base() call.
+        public class Implicit : ShadowedHost
+        {
+            public override int {|#0:Transform|}(int x) => 1;
+        }
+
+        public class Explicit : ShadowedHost
+        {
+            public Explicit() : base(1) { }
+            public override int Transform(int x) => 2;
+        }
+        """,
+        Expect(0, "Implicit.Transform(int)", "ShadowedHost.Transform(int)"));
+
+    [Fact]
+    public Task OverrideOnAnInstanceAConstructorBuildsWithoutTheBridge_Warns() => RunAsync("""
+        public class BySeed : MixedHost
+        {
+            public BySeed() : base(1) { }
+            public BySeed(bool flag) : this() { }
+            public override int Transform(int x) => 1;
+        }
+
+        // The implicit constructor calls MixedHost(int seed = 0).
+        public class ByDefault : MixedHost
+        {
+            public override int Transform(int x) => 2;
+        }
+
+        public class ByPrimary(int seed) : MixedHost(seed)
+        {
+            public override int Transform(int x) => 3;
+        }
+
+        public class ByName : MixedHost
+        {
+            public ByName() : base("name") { }
+            public override int {|#0:Transform|}(int x) => 4;
+        }
+
+        public class ByEither : MixedHost
+        {
+            public ByEither() : base(2) { }
+            public ByEither(string name) : base(name) { }
+            public override int {|#1:Transform|}(int x) => 5;
+        }
+
+        public class ByPrimaryName(string name) : MixedHost(name)
+        {
+            public override int {|#2:Transform|}(int x) => 6;
+        }
+
+        // Through another C# class: every constructor of the bound class would have to allocate it.
+        public class Deeper : BySeed
+        {
+            public override int {|#3:Transform|}(int x) => 7;
+        }
+        """,
+        Expect(0, "ByName.Transform(int)", "MixedHost.Transform(int)"),
+        Expect(1, "ByEither.Transform(int)", "MixedHost.Transform(int)"),
+        Expect(2, "ByPrimaryName.Transform(int)", "MixedHost.Transform(int)"),
+        Expect(3, "Deeper.Transform(int)", "MixedHost.Transform(int)"));
+
+    [Fact]
+    public Task ConstructorChainingThroughTheIntConvenienceConstructor_IsQuiet_AndAnUndispatchedOverrideStillWarns() => RunAsync("""
+        // base(1) picks the generated int constructor, which chains to the bridge-allocating nint one.
+        public class ByInt : NativeSeedHost
+        {
+            public ByInt() : base(1) { }
+            public override int Transform(int x) => 1;
+            public override string {|#0:Describe|}(string prefix) => prefix;
+        }
+
+        public class ByNative : NativeSeedHost
+        {
+            public ByNative() : base((nint)2) { }
+            public override int Transform(int x) => 2;
+        }
+
+        // Through another C# class every accessible constructor counts, the int one included.
+        public class Deeper : ByInt
+        {
+            public override int Transform(int x) => 3;
+        }
+        """,
+        Expect(0, "ByInt.Describe(string)", "NativeSeedHost.Describe(string)"));
+
+    [Fact]
+    public Task OverrideOfAMemberHidingADispatchedOne_Warns() => RunAsync("""
+        // The middle's own members share the root's C# names and parameters, but Swift reaches
+        // only the root's slots through the middle's bridge.
+        public class MyMiddle : ShadowMiddle
+        {
+            public override string {|#0:Tally|}(int x) => "";
+            public override string {|#1:Level|} => "";
+        }
+
+        // The leaf's `new` members are the ones its bridge dispatches.
+        public class MyShadowLeaf : ShadowLeaf
+        {
+            public override int Tally(int x) => 1;
+            public override int Level => 2;
+        }
+
+        // The root's own members, through the root's bridge.
+        public class MyShadowRoot : ShadowRoot
+        {
+            public override int Tally(int x) => 1;
+            public override int Level => 2;
+        }
+        """,
+        Expect(0, "MyMiddle.Tally(int)", "ShadowMiddle.Tally(int)"),
+        Expect(1, "MyMiddle.Level", "ShadowMiddle.Level"));
 
     private static DiagnosticResult Expect(int location, string member, string swiftMember) =>
         new DiagnosticResult(SwiftOverrideNotDispatchedAnalyzer.DiagnosticId, DiagnosticSeverity.Warning)

@@ -639,92 +639,204 @@ public class ClassInheritanceEmissionTests
 
     #region Virtual/Override Dispatch Tests
 
+    // A projected member is virtual only where Swift lets an outside subclass override it: an open,
+    // non-final member of an open class (SwiftOverridability.IsSwiftOverridable), or where a subclass
+    // in the same module overrides it and the C# override needs the base slot.
+
     [Fact]
-    public void NonFinalClass_InstanceMethod_EmitsVirtual()
+    public void OpenClass_OpenInstanceMethod_EmitsVirtual()
     {
-        var (csOutput, _) = EmitMethodOnClass("describe", classIsFinal: false);
+        var (csOutput, _) = EmitMethodOnClass("describe", classIsOpen: true, methodIsOpen: true);
+        Assert.Contains("public virtual void Describe()", csOutput);
+    }
+
+    [Fact]
+    public void PublicClass_InstanceMethod_EmitsNoVirtual()
+    {
+        // `public class` (not open): no code outside the module can subclass it, so no member can be
+        // overridden there and a C# virtual would promise a dispatch Swift never makes.
+        var (csOutput, _) = EmitMethodOnClass("describe", classIsOpen: false, methodIsOpen: false);
+        Assert.Contains("public void Describe()", csOutput);
+        Assert.DoesNotContain("virtual", csOutput);
+    }
+
+    [Fact]
+    public void OpenClass_PublicMethod_EmitsNoVirtual()
+    {
+        var (csOutput, _) = EmitMethodOnClass("describe", classIsOpen: true, methodIsOpen: false);
+        Assert.Contains("public void Describe()", csOutput);
+        Assert.DoesNotContain("virtual", csOutput);
+    }
+
+    [Fact]
+    public void PublicMethod_OverriddenByASubclassInTheModule_EmitsVirtual()
+    {
+        var (csOutput, _) = EmitMethodOnClass("describe", classIsOpen: false, methodIsOpen: false,
+            methodIsOverriddenInModule: true);
         Assert.Contains("public virtual void Describe()", csOutput);
     }
 
     [Fact]
     public void FinalClass_InstanceMethod_NoVirtual()
     {
-        var (csOutput, _) = EmitMethodOnClass("describe", classIsFinal: true);
+        var (csOutput, _) = EmitMethodOnClass("describe", classIsFinal: true, methodIsOverriddenInModule: true);
         Assert.Contains("public void Describe()", csOutput);
         Assert.DoesNotContain("virtual", csOutput);
     }
 
     [Fact]
-    public void NonFinalClass_FinalMethod_NoVirtual()
+    public void OpenClass_FinalMethod_NoVirtual()
     {
-        var (csOutput, _) = EmitMethodOnClass("describe", classIsFinal: false, methodIsFinal: true);
+        var (csOutput, _) = EmitMethodOnClass("describe", classIsOpen: true, methodIsOpen: false, methodIsFinal: true);
         Assert.Contains("public void Describe()", csOutput);
         Assert.DoesNotContain("virtual", csOutput);
     }
 
     [Fact]
-    public void OverrideMethod_WithResolvedBase_EmitsOverride()
+    public void OpenClass_ExtensionMethod_NoVirtual()
     {
-        var (csOutput, _) = EmitMethodOnClass("describe", classIsFinal: false,
+        // An `@objc open` extension member reads isOpen but has no vtable slot.
+        var (csOutput, _) = EmitMethodOnClass("describe", classIsOpen: true, methodIsOpen: true, methodIsFromExtension: true);
+        Assert.DoesNotContain("virtual", csOutput);
+    }
+
+    [Fact]
+    public void OpenOverrideMethod_WithResolvedBase_EmitsOverride()
+    {
+        var (csOutput, _) = EmitMethodOnClass("describe", classIsOpen: true, methodIsOpen: true,
             methodIsOverride: true, hasResolvedBase: true);
         Assert.Contains("public override void Describe()", csOutput);
+        Assert.DoesNotContain("sealed", csOutput);
     }
 
     [Fact]
-    public void SealedOverrideMethod_WithResolvedBase_EmitsSealedOverride()
+    public void PublicOverrideMethod_WithResolvedBase_KeepsTheInheritedSlot()
     {
-        var (csOutput, _) = EmitMethodOnClass("describe", classIsFinal: false,
+        // A same-module subclass may override a public member. Its override keeps the slot it
+        // inherits: sealing it would break an override emitted against it in another pass.
+        var (csOutput, _) = EmitMethodOnClass("describe", classIsOpen: false, methodIsOpen: false,
+            methodIsOverride: true, hasResolvedBase: true);
+        Assert.Contains("public override void Describe()", csOutput);
+        Assert.DoesNotContain("sealed", csOutput);
+    }
+
+    [Fact]
+    public void OverrideMethod_InFinalClass_EmitsSealedOverride()
+    {
+        // No Swift subclass of a final class exists in any pass, so its override closes the slot.
+        var (csOutput, _) = EmitMethodOnClass("describe", classIsFinal: true, methodIsOverride: true, hasResolvedBase: true);
+        Assert.Contains("public sealed override void Describe()", csOutput);
+    }
+
+    [Fact]
+    public void PublicOverrideMethod_OverriddenFurtherInModule_EmitsOpenOverride()
+    {
+        var (csOutput, _) = EmitMethodOnClass("describe", classIsOpen: false, methodIsOpen: false,
+            methodIsOverride: true, hasResolvedBase: true, methodIsOverriddenInModule: true);
+        Assert.Contains("public override void Describe()", csOutput);
+        Assert.DoesNotContain("sealed", csOutput);
+    }
+
+    [Fact]
+    public void FinalOverrideMethod_WithResolvedBase_EmitsSealedOverride()
+    {
+        var (csOutput, _) = EmitMethodOnClass("describe", classIsOpen: true, methodIsOpen: false,
             methodIsOverride: true, methodIsFinal: true, hasResolvedBase: true);
         Assert.Contains("public sealed override void Describe()", csOutput);
     }
 
     [Fact]
-    public void OverrideMethod_WithExternalBase_EmitsVirtualNotOverride()
+    public void OpenOverrideMethod_WithExternalBase_EmitsVirtualNotOverride()
     {
         // When a class has an external superclass (e.g., NSObject) with no C# base,
-        // override keyword would cause CS0115. Emit virtual instead.
-        var (csOutput, _) = EmitMethodOnClass("describe", classIsFinal: false,
+        // override keyword would cause CS0115. Emit virtual instead, where Swift allows an override.
+        var (csOutput, _) = EmitMethodOnClass("describe", classIsOpen: true, methodIsOpen: true,
             methodIsOverride: true, hasResolvedBase: false);
         Assert.Contains("public virtual void Describe()", csOutput);
         Assert.DoesNotContain("override", csOutput);
     }
 
     [Fact]
+    public void PublicOverrideMethod_WithExternalBase_EmitsNeitherVirtualNorOverride()
+    {
+        var (csOutput, _) = EmitMethodOnClass("describe", classIsOpen: false, methodIsOpen: false,
+            methodIsOverride: true, hasResolvedBase: false);
+        Assert.Contains("public void Describe()", csOutput);
+        Assert.DoesNotContain("virtual", csOutput);
+        Assert.DoesNotContain("override", csOutput);
+    }
+
+    [Fact]
     public void StaticMethod_NoVirtualOrOverride()
     {
-        var (csOutput, _) = EmitMethodOnClass("create", classIsFinal: false, isStatic: true);
+        var (csOutput, _) = EmitMethodOnClass("create", classIsOpen: true, methodIsOpen: true, isStatic: true);
         Assert.Contains("public static void Create()", csOutput);
         Assert.DoesNotContain("virtual", csOutput);
         Assert.DoesNotContain("override", csOutput);
     }
 
     [Fact]
-    public void Constructor_NoVirtualOrOverride()
+    public void Constructor_IsNeverSwiftOverridable()
     {
-        // Constructors go through ConstructorHandler, not MethodHandler.
-        // But we can verify at the model level: IsOverride should be parsed but not used.
+        // Constructors go through ConstructorHandler, not MethodHandler; the overridability predicate
+        // refuses them whatever their access, so an open required init never reads as a virtual slot.
+        var classDecl = CreateClassDecl("Animal");
+        classDecl.IsOpen = true;
         var method = CreateVoidMethodDecl("init", isOverride: true);
         method.IsConstructor = true;
-        Assert.True(method.IsOverride);
-        Assert.True(method.IsConstructor);
-        // (Constructor emission is covered by ConstructorHandlerOutputTests;
-        //  virtual/override logic in WrapperEmitter.Signature.cs explicitly excludes constructors.)
+        method.IsOpen = true;
+        method.ParentDecl = classDecl;
+        Assert.False(method.IsSwiftOverridable);
+        Assert.False(SwiftOverridability.ProjectsVirtualSlot(method));
     }
 
     [Fact]
     public void AccessorMethod_NoVirtualOrOverride()
     {
         // Accessor methods are private helpers; the property declaration carries the modifier.
-        var (csOutput, _) = EmitMethodOnClass("name_Get", classIsFinal: false, isAccessor: true);
+        var (csOutput, _) = EmitMethodOnClass("name_Get", classIsOpen: true, methodIsOpen: true, isAccessor: true);
         Assert.DoesNotContain("virtual", csOutput);
         Assert.DoesNotContain("override", csOutput);
     }
 
     [Fact]
-    public void NonFinalClass_Property_EmitsVirtualOnProperty()
+    public void OpenClass_OpenProperty_EmitsVirtualOnProperty()
+    {
+        var classDecl = CreateClassDecl("Animal");
+        classDecl.IsOpen = true;
+        var prop = CreateSimplePropertyDecl("name");
+        prop.IsOpen = true;
+        prop.ParentDecl = classDecl;
+        classDecl.Properties.Add(prop);
+
+        var csOutput = EmitPropertyOnClass(prop, classDecl);
+        Assert.Contains("public virtual string Name", csOutput);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void PublicProperty_OrPublicClass_NoVirtual(bool classIsOpen, bool propertyIsOpen)
+    {
+        var classDecl = CreateClassDecl("Animal");
+        classDecl.IsOpen = classIsOpen;
+        var prop = CreateSimplePropertyDecl("name");
+        prop.IsOpen = propertyIsOpen;
+        prop.ParentDecl = classDecl;
+        classDecl.Properties.Add(prop);
+
+        var csOutput = EmitPropertyOnClass(prop, classDecl);
+        Assert.Contains("public string Name", csOutput);
+        Assert.DoesNotContain("virtual", csOutput);
+    }
+
+    [Fact]
+    public void PublicProperty_OverriddenByASubclassInTheModule_EmitsVirtual()
     {
         var classDecl = CreateClassDecl("Animal");
         var prop = CreateSimplePropertyDecl("name");
+        prop.IsOverriddenInModule = true;
         prop.ParentDecl = classDecl;
         classDecl.Properties.Add(prop);
 
@@ -733,9 +845,10 @@ public class ClassInheritanceEmissionTests
     }
 
     [Fact]
-    public void FinalProperty_OnNonFinalClass_NoVirtual()
+    public void FinalProperty_OnOpenClass_NoVirtual()
     {
         var classDecl = CreateClassDecl("Animation");
+        classDecl.IsOpen = true;
         var prop = CreateSimplePropertyDecl("startFrame", isFinal: true);
         prop.ParentDecl = classDecl;
         classDecl.Properties.Add(prop);
@@ -746,26 +859,33 @@ public class ClassInheritanceEmissionTests
     }
 
     [Fact]
-    public void OverrideProperty_WithResolvedBase_EmitsOverride()
+    public void OpenOverrideProperty_WithResolvedBase_EmitsOverride()
     {
         var baseClass = CreateClassDecl("Animal");
+        baseClass.IsOpen = true;
         // Base class must have the matching property for override resolution
         var baseProp = CreateSimplePropertyDecl("name");
+        baseProp.IsOpen = true;
         baseProp.ParentDecl = baseClass;
         baseProp.WasEmitted = true;
         baseClass.Properties.Add(baseProp);
         var classDecl = CreateClassDecl("Dog");
+        classDecl.IsOpen = true;
         classDecl.ResolvedSuperclass = baseClass;
         var prop = CreateSimplePropertyDecl("name", isOverride: true);
+        prop.IsOpen = true;
         prop.ParentDecl = classDecl;
         classDecl.Properties.Add(prop);
 
         var csOutput = EmitPropertyOnClass(prop, classDecl);
         Assert.Contains("public override string Name", csOutput);
+        Assert.DoesNotContain("sealed", csOutput);
     }
 
-    [Fact]
-    public void SealedOverrideProperty_WithResolvedBase_EmitsSealedOverride()
+    [Theory]
+    [InlineData(false, "public override string Name")]
+    [InlineData(true, "public sealed override string Name")]
+    public void PublicOrFinalOverrideProperty_WithResolvedBase_SealsOnlyAFinalOverride(bool isFinal, string expected)
     {
         var baseClass = CreateClassDecl("Animal");
         var baseProp = CreateSimplePropertyDecl("name");
@@ -774,22 +894,25 @@ public class ClassInheritanceEmissionTests
         baseClass.Properties.Add(baseProp);
         var classDecl = CreateClassDecl("Dog");
         classDecl.ResolvedSuperclass = baseClass;
-        var prop = CreateSimplePropertyDecl("name", isOverride: true, isFinal: true);
+        var prop = CreateSimplePropertyDecl("name", isOverride: true, isFinal: isFinal);
         prop.ParentDecl = classDecl;
         classDecl.Properties.Add(prop);
+        SwiftOverridability.MarkSameModuleOverrides(new[] { baseClass, classDecl });
 
         var csOutput = EmitPropertyOnClass(prop, classDecl);
-        Assert.Contains("public sealed override string Name", csOutput);
+        Assert.Contains(expected, csOutput);
     }
 
     [Fact]
-    public void OverrideProperty_WithExternalBase_EmitsVirtualNotOverride()
+    public void OpenOverrideProperty_WithExternalBase_EmitsVirtualNotOverride()
     {
         // When class has external superclass (no resolved C# base), emit virtual instead of override.
         var classDecl = CreateClassDecl("AnimatedControl");
+        classDecl.IsOpen = true;
         classDecl.SuperclassNames.Add("UIKit.UIControl");
         // ResolvedSuperclass is null — external base
         var prop = CreateSimplePropertyDecl("isEnabled", isOverride: true);
+        prop.IsOpen = true;
         prop.ParentDecl = classDecl;
         classDecl.Properties.Add(prop);
 
@@ -802,13 +925,678 @@ public class ClassInheritanceEmissionTests
     public void StaticProperty_NoVirtualOrOverride()
     {
         var classDecl = CreateClassDecl("Animal");
+        classDecl.IsOpen = true;
         var prop = CreateSimplePropertyDecl("species", isStatic: true);
+        prop.IsOpen = true;
         prop.ParentDecl = classDecl;
         classDecl.Properties.Add(prop);
 
         var csOutput = EmitPropertyOnClass(prop, classDecl);
         Assert.Contains("public static string Species", csOutput);
         Assert.DoesNotContain("virtual", csOutput);
+    }
+
+    [Fact]
+    public void SameModuleHierarchy_PublicBaseMemberOverriddenByBoundSubclass_KeepsTheSlot()
+    {
+        // `public class Animal { public func describe() }` and, in the same module,
+        // `public class Dog: Animal { public override func describe() }`. Swift allows the override
+        // inside the module, so the C# Dog must still compile its `override`: Animal.Describe keeps
+        // its virtual slot and Dog closes it.
+        var animal = CreateClassDecl("Animal");
+        var animalDescribe = CreateVoidMethodDecl("describe");
+        animal.Methods.Add(animalDescribe);
+        var animalSpeak = CreateVoidMethodDecl("speak");
+        animal.Methods.Add(animalSpeak);
+        var animalName = CreateSimplePropertyDecl("name");
+        animal.Properties.Add(animalName);
+
+        var dog = CreateClassDecl("Dog");
+        dog.ResolvedSuperclass = animal;
+        dog.Methods.Add(CreateVoidMethodDecl("describe", isOverride: true));
+        dog.Properties.Add(CreateSimplePropertyDecl("name", isOverride: true));
+
+        SwiftOverridability.MarkSameModuleOverrides(new[] { animal, dog });
+        Assert.True(animalDescribe.IsOverriddenInModule);
+        Assert.True(animalName.IsOverriddenInModule);
+        Assert.False(animalSpeak.IsOverriddenInModule);
+
+        var typeDatabase = new TypeDatabase();
+        var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
+        swiftModule.RegisterType(
+            SwiftTypeName.FromModuleQualifiedName("Swift.String"),
+            new TypeRecord
+            {
+                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("System", "String"),
+                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("Swift.String"),
+                MetadataAccessor = "$sSSMa",
+                Kind = TypeRecordKind.Struct,
+                Flags = TypeRecordFlags.Frozen
+            });
+        typeDatabase.AddModuleDatabase(swiftModule);
+        var output = EmitClassHierarchyMulti(new[] { animal, dog }, typeDatabase);
+        var animalBody = GetClassBody(output, "Animal");
+        var dogBody = GetClassBody(output, "Dog");
+        Assert.Contains("public virtual void Describe()", animalBody);
+        Assert.Contains("public void Speak()", animalBody);
+        Assert.DoesNotContain("virtual void Speak", animalBody);
+        Assert.Contains("public virtual string Name", animalBody);
+        Assert.Contains("public override void Describe()", dogBody);
+        Assert.Contains("public override string Name", dogBody);
+    }
+
+    [Fact]
+    public void MarkSameModuleOverrides_MarksEveryMatchingAncestor_AndRecomputes()
+    {
+        // A grandchild override marks the parent's and the grandparent's member: the emitter binds the
+        // C# override to the nearest emitted one, which is the grandparent's when the parent's was
+        // withheld. Overload matching uses the parameter types, as the emitter does.
+        var root = CreateClassDecl("Root");
+        var rootInt = CreateMethodDeclWithParam("tag", "Swift.Int", "value");
+        var rootString = CreateMethodDeclWithParam("tag", "Swift.String", "value");
+        root.Methods.Add(rootInt);
+        root.Methods.Add(rootString);
+        var middle = CreateClassDecl("Middle");
+        middle.ResolvedSuperclass = root;
+        var middleInt = CreateMethodDeclWithParam("tag", "Swift.Int", "value");
+        middleInt.IsOverride = true;
+        middle.Methods.Add(middleInt);
+        var leaf = CreateClassDecl("Leaf");
+        leaf.ResolvedSuperclass = middle;
+        var leafInt = CreateMethodDeclWithParam("tag", "Swift.Int", "value");
+        leafInt.IsOverride = true;
+        leaf.Methods.Add(leafInt);
+
+        SwiftOverridability.MarkSameModuleOverrides(new[] { root, middle, leaf });
+        Assert.True(rootInt.IsOverriddenInModule);
+        Assert.False(rootString.IsOverriddenInModule);
+        Assert.True(middleInt.IsOverriddenInModule);
+        Assert.False(leafInt.IsOverriddenInModule);
+
+        leaf.Methods.Clear();
+        middle.Methods.Clear();
+        SwiftOverridability.MarkSameModuleOverrides(new[] { root, middle, leaf });
+        Assert.False(rootInt.IsOverriddenInModule);
+    }
+
+    [Fact]
+    public void SameModuleOverride_StaticAndClassMembersAreNotMarked()
+    {
+        var root = CreateClassDecl("Root");
+        var rootStatic = CreateVoidMethodDecl("make", isStatic: true);
+        root.Methods.Add(rootStatic);
+        var child = CreateClassDecl("Child");
+        child.ResolvedSuperclass = root;
+        child.Methods.Add(CreateVoidMethodDecl("make", isOverride: true, isStatic: true));
+
+        SwiftOverridability.MarkSameModuleOverrides(new[] { root, child });
+        Assert.False(rootStatic.IsOverriddenInModule);
+    }
+
+    // C# binds an `override` to the nearest ancestor member its name lookup finds, by C# name and
+    // parameter list; Swift binds it to the member with the same name, labels and types. Where a
+    // nearer class gave a different Swift member the same C# projection, the subclass's member must
+    // hide that one, never override it: overriding a slotless member is CS0506 (CS0505 for a
+    // property), and overriding a slotted one would send the middle member's calls to the leaf.
+
+    private static (ClassDecl root, ClassDecl middle, ClassDecl leaf) CreateOpenChain()
+    {
+        var root = CreateClassDecl("Root");
+        root.IsOpen = true;
+        var middle = CreateClassDecl("Middle");
+        middle.IsOpen = true;
+        middle.ResolvedSuperclass = root;
+        var leaf = CreateClassDecl("Leaf");
+        leaf.IsFinal = true;
+        leaf.ResolvedSuperclass = middle;
+        return (root, middle, leaf);
+    }
+
+    private static TypeDatabase CreateTypeDatabaseWithString()
+    {
+        var typeDatabase = new TypeDatabase();
+        var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
+        swiftModule.RegisterType(
+            SwiftTypeName.FromModuleQualifiedName("Swift.String"),
+            new TypeRecord
+            {
+                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("System", "String"),
+                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("Swift.String"),
+                MetadataAccessor = "$sSSMa",
+                Kind = TypeRecordKind.Struct,
+                Flags = TypeRecordFlags.Frozen
+            });
+        typeDatabase.AddModuleDatabase(swiftModule);
+        return typeDatabase;
+    }
+
+    [Fact]
+    public void OverrideOfRootMethod_PastMiddleMethodOfTheSameCSharpName_HidesInsteadOfOverriding()
+    {
+        // open class Root { open func foo() }
+        // open class Middle: Root { public func Foo() }
+        // final class Leaf: Middle { override func foo() }
+        var (root, middle, leaf) = CreateOpenChain();
+        var rootFoo = CreateVoidMethodDecl("foo");
+        rootFoo.IsOpen = true;
+        root.Methods.Add(rootFoo);
+        middle.Methods.Add(CreateVoidMethodDecl("Foo"));
+        leaf.Methods.Add(CreateVoidMethodDecl("foo", isOverride: true));
+
+        SwiftOverridability.MarkSameModuleOverrides(new[] { root, middle, leaf });
+        var output = EmitClassHierarchyMulti(new[] { root, middle, leaf });
+
+        Assert.Contains("public virtual void Foo()", GetClassBody(output, "Root"));
+        Assert.Contains("public new void Foo()", GetClassBody(output, "Middle"));
+        var leafBody = GetClassBody(output, "Leaf");
+        Assert.Contains("public new void Foo()", leafBody);
+        Assert.DoesNotContain("override", leafBody);
+    }
+
+    [Fact]
+    public void OverrideOfRootMethod_PastMiddlePropertyOfItsCSharpName_HidesInsteadOfOverriding()
+    {
+        // open class Root { open func kind() }
+        // open class Middle: Root { public var Kind: String }
+        // final class Leaf: Middle { override func kind() }
+        var (root, middle, leaf) = CreateOpenChain();
+        var rootKind = CreateVoidMethodDecl("kind");
+        rootKind.IsOpen = true;
+        root.Methods.Add(rootKind);
+        middle.Properties.Add(CreateSimplePropertyDecl("Kind"));
+        leaf.Methods.Add(CreateVoidMethodDecl("kind", isOverride: true));
+
+        SwiftOverridability.MarkSameModuleOverrides(new[] { root, middle, leaf });
+        var output = EmitClassHierarchyMulti(new[] { root, middle, leaf }, CreateTypeDatabaseWithString());
+
+        Assert.Contains("public new string Kind", GetClassBody(output, "Middle"));
+        var leafBody = GetClassBody(output, "Leaf");
+        Assert.Contains("public new void Kind()", leafBody);
+        Assert.DoesNotContain("override", leafBody);
+    }
+
+    [Fact]
+    public void OverrideOfRootProperty_PastMiddlePropertyOfTheSameCSharpName_HidesInsteadOfOverriding()
+    {
+        // open class Root { open var color: String }
+        // open class Middle: Root { public var Color: String }
+        // final class Leaf: Middle { override var color: String }
+        var (root, middle, leaf) = CreateOpenChain();
+        var rootColor = CreateSimplePropertyDecl("color");
+        rootColor.IsOpen = true;
+        root.Properties.Add(rootColor);
+        middle.Properties.Add(CreateSimplePropertyDecl("Color"));
+        leaf.Properties.Add(CreateSimplePropertyDecl("color", isOverride: true));
+
+        SwiftOverridability.MarkSameModuleOverrides(new[] { root, middle, leaf });
+        var output = EmitClassHierarchyMulti(new[] { root, middle, leaf }, CreateTypeDatabaseWithString());
+
+        Assert.Contains("public virtual string Color", GetClassBody(output, "Root"));
+        Assert.Contains("public new string Color", GetClassBody(output, "Middle"));
+        var leafBody = GetClassBody(output, "Leaf");
+        Assert.Contains("public new string Color", leafBody);
+        Assert.DoesNotContain("override", leafBody);
+    }
+
+    [Fact]
+    public void OverrideOfRootProperty_PastMiddleMethodOfItsCSharpName_HidesInsteadOfOverriding()
+    {
+        // open class Root { open var title: String }
+        // open class Middle: Root { public func Title() }
+        // final class Leaf: Middle { override var title: String }
+        var (root, middle, leaf) = CreateOpenChain();
+        var rootTitle = CreateSimplePropertyDecl("title");
+        rootTitle.IsOpen = true;
+        root.Properties.Add(rootTitle);
+        middle.Methods.Add(CreateVoidMethodDecl("Title"));
+        leaf.Properties.Add(CreateSimplePropertyDecl("title", isOverride: true));
+
+        SwiftOverridability.MarkSameModuleOverrides(new[] { root, middle, leaf });
+        var output = EmitClassHierarchyMulti(new[] { root, middle, leaf }, CreateTypeDatabaseWithString());
+
+        Assert.Contains("public new void Title()", GetClassBody(output, "Middle"));
+        var leafBody = GetClassBody(output, "Leaf");
+        Assert.Contains("public new string Title", leafBody);
+        Assert.DoesNotContain("override", leafBody);
+    }
+
+    [Fact]
+    public void OverrideOfRootMethod_PastMiddleOverloadUnderAnotherLabel_HidesItAndLeavesItWithoutASlot()
+    {
+        // open class Root { open func mark(for: String) }
+        // open class Middle: Root { public func mark(at: String) }
+        // final class Leaf: Middle { override func mark(for: String) }
+        var (root, middle, leaf) = CreateOpenChain();
+        var rootMark = CreateMethodDeclWithParam("mark", "Swift.String", "for");
+        rootMark.IsOpen = true;
+        root.Methods.Add(rootMark);
+        var middleMark = CreateMethodDeclWithParam("mark", "Swift.String", "at");
+        middle.Methods.Add(middleMark);
+        var leafMark = CreateMethodDeclWithParam("mark", "Swift.String", "for");
+        leafMark.IsOverride = true;
+        leaf.Methods.Add(leafMark);
+
+        SwiftOverridability.MarkSameModuleOverrides(new[] { root, middle, leaf });
+        Assert.True(rootMark.IsOverriddenInModule);
+        Assert.False(middleMark.IsOverriddenInModule);
+
+        var output = EmitClassHierarchyMulti(new[] { root, middle, leaf }, CreateTypeDatabaseWithString());
+        var middleBody = GetClassBody(output, "Middle");
+        Assert.Contains("public new void Mark(", middleBody);
+        Assert.DoesNotContain("virtual", middleBody);
+        var leafBody = GetClassBody(output, "Leaf");
+        Assert.Contains("public new void Mark(", leafBody);
+        Assert.DoesNotContain("override", leafBody);
+    }
+
+    [Fact]
+    public void MarkSameModuleOverrides_MatchesTheFullSelector_NotTheBaseNameAlone()
+    {
+        // `process(first:)` and `process(second:)` share a base name and parameter types. A subclass
+        // overriding only `process(second:)` keeps a slot for that one alone.
+        var root = CreateClassDecl("Root");
+        var first = CreateMethodDeclWithParam("process", "Swift.Int32", "first");
+        var second = CreateMethodDeclWithParam("process", "Swift.Int32", "second");
+        root.Methods.Add(first);
+        root.Methods.Add(second);
+        var child = CreateClassDecl("Child");
+        child.ResolvedSuperclass = root;
+        var childSecond = CreateMethodDeclWithParam("process", "Swift.Int32", "second");
+        childSecond.IsOverride = true;
+        child.Methods.Add(childSecond);
+
+        SwiftOverridability.MarkSameModuleOverrides(new[] { root, child });
+        Assert.False(first.IsOverriddenInModule);
+        Assert.True(second.IsOverriddenInModule);
+    }
+
+    [Fact]
+    public void SameModuleOverride_OfAnAncestorEmittedWithoutASlot_HidesInsteadOfOverriding()
+    {
+        // The ancestor's declaration has no slot (as when the marker found no override of it). An
+        // `override` against it is CS0506, so the subclass declares its own member, which Swift
+        // still dispatches to on a call through the ancestor's.
+        var root = CreateClassDecl("Root");
+        root.Methods.Add(CreateVoidMethodDecl("describe"));
+        var leaf = CreateClassDecl("Leaf");
+        leaf.IsFinal = true;
+        leaf.ResolvedSuperclass = root;
+        leaf.Methods.Add(CreateVoidMethodDecl("describe", isOverride: true));
+
+        var output = EmitClassHierarchyMulti(new[] { root, leaf });
+        Assert.Contains("public void Describe()", GetClassBody(output, "Root"));
+        var leafBody = GetClassBody(output, "Leaf");
+        Assert.Contains("public new void Describe()", leafBody);
+        Assert.DoesNotContain("override", leafBody);
+    }
+
+    [Fact]
+    public void ResolveAncestorMethodSlot_NearerDifferentMemberOfTheSameCSharpSignature_IsShadowed()
+    {
+        var (root, middle, leaf) = CreateOpenChain();
+        var rootFoo = CreateVoidMethodDecl("foo");
+        rootFoo.ParentDecl = root;
+        rootFoo.WasEmitted = true;
+        rootFoo.EmittedCSharpName = "Foo";
+        rootFoo.EmittedCSharpSignature = "`0()";
+        rootFoo.EmittedWithVirtualSlot = true;
+        root.Methods.Add(rootFoo);
+        var middleFoo = CreateVoidMethodDecl("Foo");
+        middleFoo.ParentDecl = middle;
+        middleFoo.WasEmitted = true;
+        middleFoo.EmittedCSharpName = "Foo";
+        middleFoo.EmittedCSharpSignature = "`0()";
+        middleFoo.EmittedWithVirtualSlot = false;
+        middle.Methods.Add(middleFoo);
+        var leafFoo = CreateVoidMethodDecl("foo", isOverride: true);
+        leafFoo.ParentDecl = leaf;
+
+        Assert.Equal(WrapperEmitter.AncestorMethodSlot.Shadowed,
+            WrapperEmitter.ResolveAncestorMethodSlot(leaf, leafFoo, "Foo", derivedCSharpSignature: "`0()"));
+        // An overload of another parameter list does not stop C#'s lookup.
+        middleFoo.EmittedCSharpSignature = "`0(int)";
+        Assert.Equal(WrapperEmitter.AncestorMethodSlot.Overridable,
+            WrapperEmitter.ResolveAncestorMethodSlot(leaf, leafFoo, "Foo", derivedCSharpSignature: "`0()"));
+    }
+
+    [Fact]
+    public void OverrideOfRootMethod_PastMiddleMethodWithANullableReferenceParameter_HidesInsteadOfOverriding()
+    {
+        // open class Root { open func route(_: Root) }
+        // open class Middle: Root { public func Route(_: Root?) }
+        // final class Leaf: Middle { override func route(_: Root) }
+        // `Route(Root)` and `Route(Root?)` are one signature to C#.
+        var (root, middle, leaf) = CreateOpenChain();
+        var rootRoute = CreateMethodDeclWithParam("route", "TestModule.Root", "_");
+        rootRoute.IsOpen = true;
+        root.Methods.Add(rootRoute);
+        var middleRoute = CreateMethodDeclWithParam("Route", "TestModule.Root", "_");
+        middleRoute.CSSignature[1].SwiftTypeSpec = new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("TestModule.Root"));
+        middle.Methods.Add(middleRoute);
+        var leafRoute = CreateMethodDeclWithParam("route", "TestModule.Root", "_");
+        leafRoute.IsOverride = true;
+        leaf.Methods.Add(leafRoute);
+
+        SwiftOverridability.MarkSameModuleOverrides(new[] { root, middle, leaf });
+        var output = EmitClassHierarchyMulti(new[] { root, middle, leaf });
+
+        Assert.Contains("public new void Route(", GetClassBody(output, "Middle"));
+        var leafBody = GetClassBody(output, "Leaf");
+        Assert.Contains("public new void Route(", leafBody);
+        Assert.DoesNotContain("override", leafBody);
+    }
+
+    [Fact]
+    public void OverrideOfRootMethod_PastMiddleMethodWithANestedNullableReference_HidesInsteadOfOverriding()
+    {
+        // open class Root { open func route(_: [Root]) }
+        // open class Middle: Root { public func Route(_: [Root?]) }
+        // final class Leaf: Middle { override func route(_: [Root]) }
+        // The element's nullable annotation leaves one C# signature.
+        var (root, middle, leaf) = CreateOpenChain();
+        var arrayOfRoot = new NamedTypeSpec("Swift.Array", new NamedTypeSpec("TestModule.Root"));
+        var rootRoute = CreateMethodDeclWithParam("route", "TestModule.Root", "_");
+        rootRoute.CSSignature[1].SwiftTypeSpec = arrayOfRoot;
+        rootRoute.IsOpen = true;
+        root.Methods.Add(rootRoute);
+        var middleRoute = CreateMethodDeclWithParam("Route", "TestModule.Root", "_");
+        middleRoute.CSSignature[1].SwiftTypeSpec = new NamedTypeSpec("Swift.Array",
+            new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("TestModule.Root")));
+        middle.Methods.Add(middleRoute);
+        var leafRoute = CreateMethodDeclWithParam("route", "TestModule.Root", "_");
+        leafRoute.CSSignature[1].SwiftTypeSpec = arrayOfRoot;
+        leafRoute.IsOverride = true;
+        leaf.Methods.Add(leafRoute);
+
+        SwiftOverridability.MarkSameModuleOverrides(new[] { root, middle, leaf });
+        var output = EmitClassHierarchyMulti(new[] { root, middle, leaf });
+
+        Assert.Contains("public new void Route(", GetClassBody(output, "Middle"));
+        var leafBody = GetClassBody(output, "Leaf");
+        Assert.Contains("public new void Route(", leafBody);
+        Assert.DoesNotContain("override", leafBody);
+    }
+
+    [Fact]
+    public void ResolveAncestorMethodSlot_NearerAsyncMethodOfTheSameSwiftNameAndTypes_IsNotTheTarget()
+    {
+        // open class Root { open func workAsync(_: Int32) }            → WorkAsync(int)
+        // open class Middle: Root { public func workAsync(_: Int32) async } → WorkAsync(int, CancellationToken)
+        // final class Leaf: Middle { override func workAsync(_: Int32) }
+        // Only an async member overrides an async one, and C# finds the root's slot past the
+        // middle's overload of another parameter list.
+        var (root, middle, leaf) = CreateOpenChain();
+        var rootWork = CreateMethodDeclWithParam("workAsync", "Swift.Int32", "_");
+        rootWork.IsOpen = true;
+        rootWork.ParentDecl = root;
+        root.Methods.Add(rootWork);
+        var middleWork = CreateMethodDeclWithParam("workAsync", "Swift.Int32", "_");
+        middleWork.IsAsync = true;
+        middleWork.ParentDecl = middle;
+        middle.Methods.Add(middleWork);
+        var leafWork = CreateMethodDeclWithParam("workAsync", "Swift.Int32", "_");
+        leafWork.IsOverride = true;
+        leafWork.ParentDecl = leaf;
+        leaf.Methods.Add(leafWork);
+
+        SwiftOverridability.MarkSameModuleOverrides(new[] { root, middle, leaf });
+        Assert.True(rootWork.IsOverriddenInModule);
+        Assert.False(middleWork.IsOverriddenInModule);
+
+        rootWork.WasEmitted = true;
+        rootWork.EmittedCSharpName = "WorkAsync";
+        rootWork.EmittedCSharpSignature = "`0(int)";
+        rootWork.EmittedWithVirtualSlot = true;
+        middleWork.WasEmitted = true;
+        middleWork.EmittedCSharpName = "WorkAsync";
+        middleWork.EmittedCSharpSignature = "`0(int,global::System.Threading.CancellationToken)";
+        middleWork.EmittedWithVirtualSlot = false;
+        Assert.Equal(WrapperEmitter.AncestorMethodSlot.Overridable,
+            WrapperEmitter.ResolveAncestorMethodSlot(leaf, leafWork, "WorkAsync", derivedCSharpSignature: "`0(int)"));
+    }
+
+    [Fact]
+    public void ResolveAncestorMethodSlot_NearerInOutOverloadOfTheSameSwiftNameAndTypes_IsNotTheTarget()
+    {
+        // open class Root { open func update(_: Int32) }               → Update(int)
+        // open class Middle: Root { public func update(_: inout Int32) } → Update(ref int)
+        // final class Leaf: Middle { override func update(_: Int32) }
+        var (root, middle, leaf) = CreateOpenChain();
+        var rootUpdate = CreateMethodDeclWithParam("update", "Swift.Int32", "_");
+        rootUpdate.IsOpen = true;
+        rootUpdate.ParentDecl = root;
+        root.Methods.Add(rootUpdate);
+        var middleUpdate = CreateMethodDeclWithParam("update", "Swift.Int32", "_");
+        middleUpdate.CSSignature[1].IsInOut = true;
+        middleUpdate.ParentDecl = middle;
+        middle.Methods.Add(middleUpdate);
+        var leafUpdate = CreateMethodDeclWithParam("update", "Swift.Int32", "_");
+        leafUpdate.IsOverride = true;
+        leafUpdate.ParentDecl = leaf;
+        leaf.Methods.Add(leafUpdate);
+
+        SwiftOverridability.MarkSameModuleOverrides(new[] { root, middle, leaf });
+        Assert.True(rootUpdate.IsOverriddenInModule);
+        Assert.False(middleUpdate.IsOverriddenInModule);
+
+        StampEmitted(rootUpdate, "Update", "`0(int)", virtualSlot: true);
+        StampEmitted(middleUpdate, "Update", "`0(ref int)", virtualSlot: false);
+        Assert.Equal(WrapperEmitter.AncestorMethodSlot.Overridable,
+            WrapperEmitter.ResolveAncestorMethodSlot(leaf, leafUpdate, "Update", derivedCSharpSignature: "`0(int)"));
+    }
+
+    [Fact]
+    public void OverrideOfRootMethod_PastMiddleOverloadOfAnotherReturnType_HidesItAndLeavesItWithoutASlot()
+    {
+        // open class Root { open func measure(_: Int32) -> Int32 }
+        // open class Middle: Root { public func measure(_: Int32) -> String }  (a Swift overload)
+        // final class Leaf: Middle { override func measure(_: Int32) -> Int32 }
+        // C# finds the middle's `Measure(int)` first, a different Swift member: the leaf hides it.
+        var (root, middle, leaf) = CreateOpenChain();
+        var rootMeasure = CreateMethodDeclWithParam("measure", "Swift.Int32", "_");
+        rootMeasure.CSSignature[0].SwiftTypeSpec = new NamedTypeSpec("Swift.Int32");
+        rootMeasure.IsOpen = true;
+        rootMeasure.ParentDecl = root;
+        root.Methods.Add(rootMeasure);
+        var middleMeasure = CreateMethodDeclWithParam("measure", "Swift.Int32", "_");
+        middleMeasure.CSSignature[0].SwiftTypeSpec = new NamedTypeSpec("Swift.String");
+        middleMeasure.ParentDecl = middle;
+        middle.Methods.Add(middleMeasure);
+        var leafMeasure = CreateMethodDeclWithParam("measure", "Swift.Int32", "_");
+        leafMeasure.CSSignature[0].SwiftTypeSpec = new NamedTypeSpec("Swift.Int32");
+        leafMeasure.IsOverride = true;
+        leafMeasure.ParentDecl = leaf;
+        leaf.Methods.Add(leafMeasure);
+
+        SwiftOverridability.MarkSameModuleOverrides(new[] { root, middle, leaf });
+        Assert.True(rootMeasure.IsOverriddenInModule);
+        Assert.False(middleMeasure.IsOverriddenInModule);
+
+        StampEmitted(rootMeasure, "Measure", "`0(int)", virtualSlot: true);
+        StampEmitted(middleMeasure, "Measure", "`0(int)", virtualSlot: false);
+        Assert.Equal(WrapperEmitter.AncestorMethodSlot.Shadowed,
+            WrapperEmitter.ResolveAncestorMethodSlot(leaf, leafMeasure, "Measure", derivedCSharpSignature: "`0(int)"));
+    }
+
+    [Fact]
+    public void MarkSameModuleOverrides_CovariantReturn_MarksTheOverriddenMember()
+    {
+        // open class Root { public func make() -> Root }
+        // class Child: Root { override func make() -> Child }
+        var root = CreateClassDecl("Root");
+        var rootMake = CreateVoidMethodDecl("make");
+        rootMake.CSSignature[0].SwiftTypeSpec = new NamedTypeSpec("TestModule.Root");
+        root.Methods.Add(rootMake);
+        var child = CreateClassDecl("Child");
+        child.ResolvedSuperclass = root;
+        var childMake = CreateVoidMethodDecl("make", isOverride: true);
+        childMake.CSSignature[0].SwiftTypeSpec = new NamedTypeSpec("TestModule.Child");
+        child.Methods.Add(childMake);
+
+        SwiftOverridability.MarkSameModuleOverrides(new[] { root, child });
+        Assert.True(rootMake.IsOverriddenInModule);
+    }
+
+    [Fact]
+    public void MarkSameModuleOverrides_IsolationHopIsNotAsync_MarksTheOverriddenMember()
+    {
+        // open class Root { @SomeGlobalActor public func run() }  (projected async by isolation)
+        // class Child: Root { nonisolated override func run() }
+        var root = CreateClassDecl("Root");
+        var rootRun = CreateVoidMethodDecl("run");
+        rootRun.IsAsync = true;
+        rootRun.IsAsyncByIsolation = true;
+        root.Methods.Add(rootRun);
+        var child = CreateClassDecl("Child");
+        child.ResolvedSuperclass = root;
+        child.Methods.Add(CreateVoidMethodDecl("run", isOverride: true));
+
+        SwiftOverridability.MarkSameModuleOverrides(new[] { root, child });
+        Assert.True(rootRun.IsOverriddenInModule);
+    }
+
+    [Fact]
+    public void SubclassMethod_OfAnOptionalArrayBesideAnAncestorArrayMethod_DoesNotHide()
+    {
+        // open class Root { public func update(_: [String]) }    → Update(IEnumerable<string>)
+        // class Leaf: Root { public func Update(_: [String]?) }  → Update(IReadOnlyList<string>?)
+        // The overload key projects both alike; the declarations differ, so `new` would hide nothing.
+        var root = CreateClassDecl("Root");
+        root.IsOpen = true;
+        var rootUpdate = CreateMethodDeclWithParam("update", "Swift.Int32", "_");
+        rootUpdate.CSSignature[1].SwiftTypeSpec = new NamedTypeSpec("Swift.Array", new NamedTypeSpec("Swift.String"));
+        root.Methods.Add(rootUpdate);
+        var leaf = CreateClassDecl("Leaf");
+        leaf.IsFinal = true;
+        leaf.ResolvedSuperclass = root;
+        var leafUpdate = CreateMethodDeclWithParam("Update", "Swift.Int32", "_");
+        leafUpdate.CSSignature[1].SwiftTypeSpec = new NamedTypeSpec("Swift.Optional",
+            new NamedTypeSpec("Swift.Array", new NamedTypeSpec("Swift.String")));
+        leaf.Methods.Add(leafUpdate);
+
+        var output = EmitClassHierarchyMulti(new[] { root, leaf }, CreateTypeDatabaseWithString());
+
+        var leafBody = GetClassBody(output, "Leaf");
+        Assert.Contains("public void Update(", leafBody);
+        Assert.DoesNotContain("public new void Update(", leafBody);
+    }
+
+    [Fact]
+    public void Override_WithTwoAncestorReturnTypesAndNeitherItsOwn_ClaimsNoSlot()
+    {
+        // open class Root { public func choose(_: Int32) -> Value }
+        // open class Middle: Root { public func choose(_: Int32) -> String }  (a Swift overload)
+        // final class Leaf: Middle { override func choose(_: Int32) -> SpecificValue }
+        // Without subtype facts the override's target is ambiguous: no slot is claimed, and the
+        // leaf's declaration hides the middle's, never overrides it.
+        var (root, middle, leaf) = CreateOpenChain();
+        var rootChoose = CreateMethodDeclWithParam("choose", "Swift.Int32", "_");
+        rootChoose.CSSignature[0].SwiftTypeSpec = new NamedTypeSpec("TestModule.Value");
+        rootChoose.ParentDecl = root;
+        root.Methods.Add(rootChoose);
+        var middleChoose = CreateMethodDeclWithParam("choose", "Swift.Int32", "_");
+        middleChoose.CSSignature[0].SwiftTypeSpec = new NamedTypeSpec("Swift.String");
+        middleChoose.ParentDecl = middle;
+        middle.Methods.Add(middleChoose);
+        var leafChoose = CreateMethodDeclWithParam("choose", "Swift.Int32", "_");
+        leafChoose.CSSignature[0].SwiftTypeSpec = new NamedTypeSpec("TestModule.SpecificValue");
+        leafChoose.IsOverride = true;
+        leafChoose.ParentDecl = leaf;
+        leaf.Methods.Add(leafChoose);
+
+        SwiftOverridability.MarkSameModuleOverrides(new[] { root, middle, leaf });
+        Assert.False(rootChoose.IsOverriddenInModule);
+        Assert.False(middleChoose.IsOverriddenInModule);
+
+        StampEmitted(rootChoose, "Choose", "`0(int)", virtualSlot: false);
+        StampEmitted(middleChoose, "Choose", "`0(int)", virtualSlot: false);
+        Assert.Equal(WrapperEmitter.AncestorMethodSlot.Shadowed,
+            WrapperEmitter.ResolveAncestorMethodSlot(leaf, leafChoose, "Choose", derivedCSharpSignature: "`0(int)"));
+    }
+
+    [Fact]
+    public void Override_ThroughAnIntermediateCovariantOverride_KeepsTheRootSlot()
+    {
+        // open class Root { public func choose(_: Int32) -> Value }
+        // open class Middle: Root { override func choose(_: Int32) -> SpecificValue }  (projected GetChoose)
+        // final class Leaf: Middle { override func choose(_: Int32) -> SpecificValue }
+        // All three share Swift's slot; C# finds the root's `Choose(int)` past the renamed middle member.
+        var (root, middle, leaf) = CreateOpenChain();
+        var rootChoose = CreateMethodDeclWithParam("choose", "Swift.Int32", "_");
+        rootChoose.CSSignature[0].SwiftTypeSpec = new NamedTypeSpec("TestModule.Value");
+        rootChoose.ParentDecl = root;
+        root.Methods.Add(rootChoose);
+        var middleChoose = CreateMethodDeclWithParam("choose", "Swift.Int32", "_");
+        middleChoose.CSSignature[0].SwiftTypeSpec = new NamedTypeSpec("TestModule.SpecificValue");
+        middleChoose.IsOverride = true;
+        middleChoose.ParentDecl = middle;
+        middle.Methods.Add(middleChoose);
+        var leafChoose = CreateMethodDeclWithParam("choose", "Swift.Int32", "_");
+        leafChoose.CSSignature[0].SwiftTypeSpec = new NamedTypeSpec("TestModule.SpecificValue");
+        leafChoose.IsOverride = true;
+        leafChoose.ParentDecl = leaf;
+        leaf.Methods.Add(leafChoose);
+
+        SwiftOverridability.MarkSameModuleOverrides(new[] { root, middle, leaf });
+        Assert.True(rootChoose.IsOverriddenInModule);
+        Assert.True(middleChoose.IsOverriddenInModule);
+
+        StampEmitted(rootChoose, "Choose", "`0(int)", virtualSlot: true);
+        StampEmitted(middleChoose, "GetChoose", "`0(int)", virtualSlot: true);
+        Assert.Equal(WrapperEmitter.AncestorMethodSlot.Overridable,
+            WrapperEmitter.ResolveAncestorMethodSlot(leaf, leafChoose, "Choose", derivedCSharpSignature: "`0(int)"));
+    }
+
+    private static void StampEmitted(MethodDecl method, string csharpName, string csharpSignature, bool virtualSlot)
+    {
+        method.WasEmitted = true;
+        method.EmittedCSharpName = csharpName;
+        method.EmittedCSharpSignature = csharpSignature;
+        method.EmittedWithVirtualSlot = virtualSlot;
+    }
+
+    [Fact]
+    public void CrossModuleOverride_ParentRecordWithADifferentSwiftMethodOfTheCSharpName_IsShadowed()
+    {
+        // The parent's pass emitted `Foo()` for its own `Foo()`; the child overrides the
+        // grandparent's `foo()`, which also projects as `Foo()`. C# binds the child's member to the
+        // parent's, so it must not override it.
+        var typeDatabase = new TypeDatabase();
+        var grandparentName = SwiftTypeName.FromModuleQualifiedName("ParentModule.Root");
+        var parentName = SwiftTypeName.FromModuleQualifiedName("ParentModule.Middle");
+        var grandparentRecord = new TypeRecord
+        {
+            CSharpTypeName = CSharpTypeName.FromNamespaceAndName("ParentModule", "Root"),
+            SwiftTypeName = grandparentName,
+            MetadataAccessor = string.Empty,
+            Flags = TypeRecordFlags.RequiresMemoryManagement,
+            Kind = TypeRecordKind.Class,
+            EmittedClassMethods = new List<EmittedClassMethod> { new("foo", "Foo", Array.Empty<string>()) },
+        };
+        var parentRecord = new TypeRecord
+        {
+            CSharpTypeName = CSharpTypeName.FromNamespaceAndName("ParentModule", "Middle"),
+            SwiftTypeName = parentName,
+            MetadataAccessor = string.Empty,
+            Flags = TypeRecordFlags.RequiresMemoryManagement,
+            Kind = TypeRecordKind.Class,
+            SuperclassTypeName = grandparentName,
+            EmittedClassMethods = new List<EmittedClassMethod> { new("Foo", "Foo", Array.Empty<string>()) },
+        };
+        var parentModule = new ModuleTypeDatabase("ParentModule", "/fake/ParentModule.dylib");
+        parentModule.RegisterType(grandparentName, grandparentRecord);
+        parentModule.RegisterType(parentName, parentRecord);
+        typeDatabase.AddModuleDatabase(parentModule);
+
+        var derivedClass = CreateClassDecl("Leaf", moduleName: "ChildModule");
+        derivedClass.SuperclassNames = new List<string> { "ParentModule.Middle" };
+        derivedClass.CrossModuleSuperclassRecord = parentRecord;
+        derivedClass.CrossModuleSuperclassCSharpName = "ParentModule.Middle";
+        var derivedFoo = CreateVoidMethodDecl("foo", isOverride: true);
+        derivedFoo.ParentDecl = derivedClass;
+
+        Assert.Equal(WrapperEmitter.AncestorMethodSlot.Shadowed,
+            WrapperEmitter.ResolveAncestorMethodSlot(derivedClass, derivedFoo, "Foo", typeDatabase));
     }
 
     [Fact]
@@ -848,10 +1636,11 @@ public class ClassInheritanceEmissionTests
         // Complementary test: when the matching overload IS emitted, the guard returns true.
         var baseClass = CreateClassDecl("Base");
 
-        // foo(Swift.String) — emitted
+        // foo(Swift.String) — emitted, with the slot the marker gives an overridden member
         var baseFooString = CreateMethodDeclWithParam("foo", "Swift.String", "value");
         baseFooString.ParentDecl = baseClass;
         baseFooString.WasEmitted = true;
+        baseFooString.IsOverriddenInModule = true;
         baseClass.Methods.Add(baseFooString);
 
         // foo(Swift.Int) — also emitted (different overload)
@@ -929,6 +1718,119 @@ public class ClassInheritanceEmissionTests
         derivedDescribe.ParentDecl = derivedClass;
 
         Assert.False(WrapperEmitter.HasMethodInResolvedAncestors(derivedClass, derivedDescribe));
+    }
+
+    [Fact]
+    public void CrossModuleOverride_ParentMethodWithoutVirtualSlot_ReturnsFalse()
+    {
+        // The parent's pass emitted describe() without a virtual slot (a public, non-open member it
+        // saw no override of). A C# `override` against it would be CS0506, so the verifier refuses it.
+        var derivedClass = CreateClassDecl("LocalChildEntity", moduleName: "ChildModule");
+        derivedClass.SuperclassNames = new List<string> { "ParentModule.DependencyBaseEntity" };
+        derivedClass.CrossModuleSuperclassRecord = new TypeRecord
+        {
+            CSharpTypeName = CSharpTypeName.FromNamespaceAndName("ParentModule", "DependencyBaseEntity"),
+            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("ParentModule.DependencyBaseEntity"),
+            MetadataAccessor = string.Empty,
+            Flags = TypeRecordFlags.RequiresMemoryManagement,
+            Kind = TypeRecordKind.Class,
+            EmittedClassMethods = new List<EmittedClassMethod>
+            {
+                new("describe", "Describe", Array.Empty<string>(), HasVirtualSlot: false),
+                new("tag", "Tag", Array.Empty<string>()),
+            },
+        };
+        derivedClass.CrossModuleSuperclassCSharpName = "ParentModule.DependencyBaseEntity";
+
+        var derivedDescribe = CreateVoidMethodDecl("describe", isOverride: true);
+        derivedDescribe.ParentDecl = derivedClass;
+        var derivedTag = CreateVoidMethodDecl("tag", isOverride: true);
+        derivedTag.ParentDecl = derivedClass;
+
+        Assert.False(WrapperEmitter.HasMethodInResolvedAncestors(derivedClass, derivedDescribe));
+        Assert.True(WrapperEmitter.HasMethodInResolvedAncestors(derivedClass, derivedTag));
+    }
+
+    [Fact]
+    public void CrossModuleOverride_SlotlessParentShadowsSlottedGrandparent_ReturnsFalse()
+    {
+        // C# binds the derived `override` to the nearest matching member, the parent's. That one has
+        // no slot, so a slot on the grandparent cannot authorize the override (CS0506/CS0239).
+        var typeDatabase = new TypeDatabase();
+        var grandparentName = SwiftTypeName.FromModuleQualifiedName("ParentModule.DependencyBaseEntity");
+        var parentName = SwiftTypeName.FromModuleQualifiedName("ParentModule.DependencyMidEntity");
+        var grandparentRecord = new TypeRecord
+        {
+            CSharpTypeName = CSharpTypeName.FromNamespaceAndName("ParentModule", "DependencyBaseEntity"),
+            SwiftTypeName = grandparentName,
+            MetadataAccessor = string.Empty,
+            Flags = TypeRecordFlags.RequiresMemoryManagement,
+            Kind = TypeRecordKind.Class,
+            EmittedClassMethods = new List<EmittedClassMethod> { new("describe", "Describe", Array.Empty<string>()) },
+        };
+        var parentRecord = new TypeRecord
+        {
+            CSharpTypeName = CSharpTypeName.FromNamespaceAndName("ParentModule", "DependencyMidEntity"),
+            SwiftTypeName = parentName,
+            MetadataAccessor = string.Empty,
+            Flags = TypeRecordFlags.RequiresMemoryManagement,
+            Kind = TypeRecordKind.Class,
+            SuperclassTypeName = grandparentName,
+            EmittedClassMethods = new List<EmittedClassMethod>
+            {
+                new("describe", "Describe", Array.Empty<string>(), HasVirtualSlot: false),
+            },
+        };
+        var parentModule = new ModuleTypeDatabase("ParentModule", "/fake/ParentModule.dylib");
+        parentModule.RegisterType(grandparentName, grandparentRecord);
+        parentModule.RegisterType(parentName, parentRecord);
+        typeDatabase.AddModuleDatabase(parentModule);
+
+        var derivedClass = CreateClassDecl("LocalChildEntity", moduleName: "ChildModule");
+        derivedClass.SuperclassNames = new List<string> { "ParentModule.DependencyMidEntity" };
+        derivedClass.CrossModuleSuperclassRecord = parentRecord;
+        derivedClass.CrossModuleSuperclassCSharpName = "ParentModule.DependencyMidEntity";
+        var derivedDescribe = CreateVoidMethodDecl("describe", isOverride: true);
+        derivedDescribe.ParentDecl = derivedClass;
+
+        Assert.False(WrapperEmitter.HasMethodInResolvedAncestors(
+            derivedClass, derivedDescribe, derivedCSharpName: null, typeDatabase: typeDatabase));
+    }
+
+    [Fact]
+    public void Populator_RecordsWhetherTheEmittedMethodHasAVirtualSlot()
+    {
+        var animal = CreateClassDecl("Animal");
+        animal.IsOpen = true;
+        var open = CreateVoidMethodDecl("open");
+        open.IsOpen = true;
+        animal.Methods.Add(open);
+        animal.Methods.Add(CreateVoidMethodDecl("closed"));
+
+        EmitClassHierarchyMulti(new[] { animal });
+
+        Assert.True(open.EmittedWithVirtualSlot);
+        Assert.False(animal.Methods.Single(m => m.Name == "closed").EmittedWithVirtualSlot);
+
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        module.Types.Add(animal);
+        var typeDatabase = new TypeDatabase();
+        var moduleDatabase = new ModuleTypeDatabase("TestModule", "/fake/TestModule.dylib");
+        moduleDatabase.RegisterType(animal.SwiftTypeName, new TypeRecord
+        {
+            CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "Animal"),
+            SwiftTypeName = animal.SwiftTypeName,
+            MetadataAccessor = string.Empty,
+            Flags = TypeRecordFlags.RequiresMemoryManagement,
+            Kind = TypeRecordKind.Class,
+        });
+        typeDatabase.AddModuleDatabase(moduleDatabase);
+
+        ClassHandler.PopulateEmittedClassMethods(module, typeDatabase);
+
+        Assert.True(typeDatabase.TryGetTypeRecord(animal.SwiftTypeName, out var record));
+        Assert.True(record!.EmittedClassMethods!.Single(m => m.SwiftName == "open").HasVirtualSlot);
+        Assert.False(record.EmittedClassMethods!.Single(m => m.SwiftName == "closed").HasVirtualSlot);
     }
 
     [Fact]
@@ -1642,11 +2544,16 @@ public class ClassInheritanceEmissionTests
         bool methodIsFinal = false,
         bool isStatic = false,
         bool isAccessor = false,
-        bool hasResolvedBase = false)
+        bool hasResolvedBase = false,
+        bool classIsOpen = false,
+        bool methodIsOpen = false,
+        bool methodIsOverriddenInModule = false,
+        bool methodIsFromExtension = false)
     {
         var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var classDecl = CreateClassDecl("TestClass");
         classDecl.IsFinal = classIsFinal;
+        classDecl.IsOpen = classIsOpen;
         classDecl.ParentDecl = moduleDecl;
         classDecl.ModuleDecl = moduleDecl;
 
@@ -1657,6 +2564,7 @@ public class ClassInheritanceEmissionTests
             baseClass.ModuleDecl = moduleDecl;
             // Add the matching emitted method to the base class so override resolution finds it
             var baseMethod = CreateVoidMethodDecl(name);
+            baseMethod.IsOverriddenInModule = true;
             baseMethod.ParentDecl = baseClass;
             baseMethod.ModuleDecl = moduleDecl;
             baseMethod.WasEmitted = true;
@@ -1667,6 +2575,9 @@ public class ClassInheritanceEmissionTests
         var method = CreateVoidMethodDecl(name,
             isOverride: methodIsOverride, isFinal: methodIsFinal,
             isStatic: isStatic, isAccessor: isAccessor);
+        method.IsOpen = methodIsOpen;
+        method.IsOverriddenInModule = methodIsOverriddenInModule;
+        method.IsExtensionMethod = methodIsFromExtension;
         method.ParentDecl = classDecl;
         method.ModuleDecl = moduleDecl;
         classDecl.Methods.Add(method);

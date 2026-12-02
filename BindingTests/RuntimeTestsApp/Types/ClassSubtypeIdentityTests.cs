@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Justin Wojciechowski.
 // Licensed under the MIT License.
 
+using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
 using RuntimeTestsApp.Infrastructure;
 using SwiftBindingsTestLib;
 
@@ -235,6 +237,180 @@ public class ClassSubtypeIdentityTests : TestBase
         AssertEqual(typeof(SubtypeShape), echoed.GetType(), "the new wrapper must be of the instance's class");
         echoed.Dispose();
         AssertEqual("own", shape.Name, "disposing the returned wrapper must leave the caller's wrapper usable");
+    }
+
+    // --- open versus public members ---
+    //
+    // Swift lets code outside the module override only an `open` member of an `open` class. The
+    // projection is `virtual` exactly there, plus where a subclass in the same module overrides a
+    // `public` member (the bound subclass's C# `override` needs the slot, and keeps it unless Swift
+    // makes the override or its class `final`). Every other member is non-virtual.
+
+    private const BindingFlags InstancePublic = BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly;
+
+    public void TestOpenMemberIsVirtualAndPublicMemberIsNot()
+    {
+        AssertSlot(typeof(SubtypeShape), "GetKind", isVirtual: true, isSealed: false, "an open method of an open class");
+        AssertSlot(typeof(SubtypeShape), "GetPlainTag", isVirtual: false, isSealed: false, "a public method nobody overrides");
+        AssertSlot(typeof(SubtypeShape), "GetSummary", isVirtual: true, isSealed: false, "a public method a same-module subclass overrides");
+        AssertSlot(typeof(SubtypeCircle), "GetSummary", isVirtual: true, isSealed: false, "the same-module public override in an open class");
+        AssertPropertySlot(typeof(SubtypeShape), "Corners", isVirtual: true, isSealed: false, "an open property");
+        AssertPropertySlot(typeof(SubtypeShape), "Detail", isVirtual: true, isSealed: false, "a public property a same-module subclass overrides");
+        AssertPropertySlot(typeof(SubtypeShape), "PlainDetail", isVirtual: false, isSealed: false, "a public property nobody overrides");
+        AssertPropertySlot(typeof(SubtypeSquare), "Detail", isVirtual: true, isSealed: true, "the same-module public property override in a final class");
+        AssertSlot(typeof(SubtypeToken), "GetConstant", isVirtual: false, isSealed: false, "a method of a public (non-open) class nobody overrides");
+        AssertSlot(typeof(SubtypeToken), "GetValue", isVirtual: true, isSealed: false, "a method of a public class its same-module subclass overrides");
+        AssertSlot(typeof(SubtypeSpecialToken), "GetValue", isVirtual: true, isSealed: true, "the same-module override in a final class");
+    }
+
+    public void TestSameModuleOverrideOfPublicMemberDispatches()
+    {
+        using var circle = SubtypeShapeFactory.MakeCircle(6);
+        AssertEqual("circle:6", circle.GetSummary(), "a public member overridden in the module must reach the subclass's Swift override through a base-typed reference");
+        AssertEqual("plain-tag", circle.GetPlainTag(), "a non-virtual public member must still call Swift");
+
+        using var plain = SubtypeShapeFactory.MakePlain();
+        AssertEqual("shape:plain", plain.GetSummary(), "the base implementation must answer for a base instance");
+
+        using var square = SubtypeShapeFactory.MakeSquare(5);
+        AssertEqual(4, square.Corners, "an open property override must answer through the base-typed reference");
+        AssertEqual("square-detail:5", square.Detail, "a public property overridden in the module must answer through the base-typed reference");
+        AssertEqual("plain-detail", square.PlainDetail, "a non-virtual public property must still read Swift");
+
+        using var hidden = SubtypeShapeFactory.MakeHidden();
+        AssertEqual("circle:7", hidden.GetSummary(), "an unbound subclass must inherit the bound override's Swift dispatch");
+    }
+
+    public void TestPublicClassSameModuleSubclassDispatches()
+    {
+        using var special = SubtypeTokenFactory.MakeSpecial();
+        AssertEqual(typeof(SubtypeSpecialToken), special.GetType(), "a same-module subclass of a public class must arrive as its own wrapper");
+        AssertEqual(2, special.GetValue(), "the subclass's override must answer through the base-typed reference");
+        AssertEqual(7, special.GetConstant(), "the inherited non-virtual member must still call Swift");
+
+        using var plain = SubtypeTokenFactory.MakePlain();
+        AssertEqual(1, plain.GetValue(), "the base implementation must answer for a base instance");
+    }
+
+    // --- C# name collisions along an override chain ---
+    //
+    // SubtypeNameMiddle declares, for each member SubtypeNameLeaf overrides on SubtypeNameRoot, a
+    // different Swift member under the same C# name (`label(_:)` and `Label(_:)`, `color` and
+    // `Color`, the method `kind()` and the property `getKind`, `weight(_:)` and `Weight(_:)`,
+    // `mark(for:)` and `mark(at:)`). C# binds an `override` to the middle class's member, so the
+    // leaf's member hides it instead, and each call reaches the Swift member the receiver's static
+    // type names.
+
+    public void TestNameCollidingLeafDispatchesThroughTheRoot()
+    {
+        using var root = SubtypeNameFactory.MakeLeafAsRoot();
+        AssertEqual(typeof(SubtypeNameLeaf), root.GetType(), "the leaf must arrive as its own wrapper");
+        AssertEqual("leaf-label:1", root.Label(1), "the root's open method must reach the leaf's Swift override");
+        AssertEqual("leaf-color", root.Color, "the root's open property must reach the leaf's Swift override");
+        AssertEqual("leaf-kind", root.GetKind(), "the root's method must reach the leaf's Swift override past the middle's property of its C# name");
+        AssertEqual(3, root.Weight(2), "the root's public method must reach the leaf's Swift override");
+        AssertEqual("leaf-mark-for:3", root.Mark(3), "the root's labeled method must reach the leaf's Swift override");
+        AssertEqual("leaf-label:1|leaf-color|leaf-kind|3|leaf-mark-for:3", SubtypeNameFactory.DescribeAsRoot(root),
+            "Swift's own dispatch on the root type must agree");
+    }
+
+    public void TestNameCollidingLeafKeepsTheMiddleMembers()
+    {
+        using var middle = SubtypeNameFactory.MakeLeafAsMiddle();
+        AssertEqual(typeof(SubtypeNameLeaf), middle.GetType(), "the leaf must arrive as its own wrapper");
+        AssertEqual("middle-Label:1", middle.Label(1), "the middle's own method, which the leaf does not override, must answer");
+        AssertEqual("middle-Color", middle.Color, "the middle's own property must answer");
+        AssertEqual("middle-getKind", middle.GetKind, "the middle's property must answer, not the root's method of its C# name");
+        AssertEqual(20, middle.Weight(2), "the middle's own public method must answer");
+        AssertEqual("middle-mark-at:3", middle.Mark(3), "the middle's differently labeled method must answer");
+        AssertEqual("middle-Label:1|middle-Color|middle-getKind|20|middle-mark-at:3", SubtypeNameFactory.DescribeAsMiddle(middle),
+            "Swift's own dispatch on the middle type must agree");
+    }
+
+    public void TestNameCollidingLeafMembersAnswerForTheLeaf()
+    {
+        using var leaf = new SubtypeNameLeaf();
+        AssertEqual("leaf-label:1", leaf.Label(1), "the leaf's override must answer on the leaf type");
+        AssertEqual("leaf-color", leaf.Color, "the leaf's property override must answer on the leaf type");
+        AssertEqual("leaf-kind", leaf.GetKind(), "the leaf's method must answer on the leaf type");
+        AssertEqual(3, leaf.Weight(2), "the leaf's public override must answer on the leaf type");
+        AssertEqual("leaf-mark-for:3", leaf.Mark(3), "the leaf's labeled override must answer on the leaf type");
+        using var plainRoot = new SubtypeNameRoot();
+        AssertEqual("root-label:4", plainRoot.Label(4), "a root instance must answer with the root's member");
+    }
+
+    public void TestNullableAnnotationCollisionKeepsBothRoutes()
+    {
+        // `Root.route(SubtypeNameRoot)` and `Middle.Route(SubtypeNameRoot?)` are one C# signature.
+        using var leaf = new SubtypeNameLeaf();
+        AssertEqual("leaf-route", leaf.Route(leaf), "the leaf's override must answer on the leaf type");
+        AssertEqual("leaf-route", ((SubtypeNameRoot)leaf).Route(leaf), "a root-typed call must reach the leaf's override");
+        AssertEqual("middle-Route", ((SubtypeNameMiddle)leaf).Route(leaf), "a middle-typed call must reach the middle's own Route");
+        AssertEqual("leaf-route|middle-Route", SubtypeNameFactory.RouteThroughRootAndMiddle(leaf),
+            "Swift must see the same split");
+        var method = typeof(SubtypeNameLeaf).GetMethod("Route", InstancePublic, new[] { typeof(SubtypeNameRoot) });
+        AssertNotNull(method, "SubtypeNameLeaf.Route is bound");
+        if (method != null)
+            AssertEqual(typeof(SubtypeNameLeaf), method.GetBaseDefinition().DeclaringType, "SubtypeNameLeaf.Route declares its own member");
+    }
+
+    public void TestNameCollidingMembersOverrideOnlyTheSlotTheyShare()
+    {
+        // The leaf's members are new declarations, never overrides of the middle's.
+        foreach (var (name, parameters) in new[] { ("Label", new[] { typeof(int) }), ("GetKind", System.Type.EmptyTypes),
+                     ("Weight", new[] { typeof(int) }), ("Mark", new[] { typeof(int) }) })
+        {
+            var method = typeof(SubtypeNameLeaf).GetMethod(name, InstancePublic, parameters);
+            AssertNotNull(method, $"SubtypeNameLeaf.{name} is bound");
+            if (method != null)
+                AssertEqual(typeof(SubtypeNameLeaf), method.GetBaseDefinition().DeclaringType, $"SubtypeNameLeaf.{name} declares its own member");
+        }
+        var color = typeof(SubtypeNameLeaf).GetProperty("Color", InstancePublic)?.GetMethod;
+        AssertNotNull(color, "SubtypeNameLeaf.Color is bound");
+        if (color != null)
+            AssertEqual(typeof(SubtypeNameLeaf), color.GetBaseDefinition().DeclaringType, "SubtypeNameLeaf.Color declares its own member");
+        var rootMark = typeof(SubtypeNameRoot).GetMethod("Mark", InstancePublic, new[] { typeof(int) });
+        AssertNotNull(rootMark, "SubtypeNameRoot.Mark is bound");
+        if (rootMark != null)
+            AssertEqual(true, rootMark.IsVirtual && !rootMark.IsFinal, "SubtypeNameRoot.Mark (open mark(for:)) overridable");
+        var middleWeight = typeof(SubtypeNameMiddle).GetMethod("Weight", InstancePublic, new[] { typeof(int) });
+        AssertNotNull(middleWeight, "SubtypeNameMiddle.Weight is bound");
+        if (middleWeight != null)
+            AssertEqual(false, middleWeight.IsVirtual, "SubtypeNameMiddle.Weight (public weight(_:), never overridden) virtual");
+    }
+
+    public void TestLabelOnlyOverloadKeepsNoSlotForItsSibling()
+    {
+        // `mark(at:)` shares the root `mark(for:)`'s base name and parameter types; the leaf overrides
+        // only `mark(for:)`, so the middle's public `mark(at:)` gets no slot.
+        var mark = typeof(SubtypeNameMiddle).GetMethod("Mark", InstancePublic, new[] { typeof(int) });
+        AssertNotNull(mark, "SubtypeNameMiddle.Mark is bound");
+        if (mark != null)
+            AssertEqual(false, mark.IsVirtual, "SubtypeNameMiddle.Mark (public mark(at:)) virtual");
+    }
+
+    private void AssertSlot(
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)] System.Type type,
+        string name, bool isVirtual, bool isSealed, string what)
+    {
+        var method = type.GetMethod(name, InstancePublic, System.Type.EmptyTypes);
+        AssertNotNull(method, $"{type.Name}.{name} is bound ({what})");
+        if (method == null)
+            return;
+        AssertEqual(isVirtual, method.IsVirtual, $"{type.Name}.{name} virtual ({what})");
+        AssertEqual(isSealed, method.IsFinal, $"{type.Name}.{name} sealed ({what})");
+    }
+
+    private void AssertPropertySlot(
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] System.Type type,
+        string name, bool isVirtual, bool isSealed, string what)
+    {
+        var getter = type.GetProperty(name, InstancePublic)?.GetMethod;
+        AssertNotNull(getter, $"{type.Name}.{name} is bound ({what})");
+        if (getter == null)
+            return;
+        AssertEqual(isVirtual, getter.IsVirtual, $"{type.Name}.{name} virtual ({what})");
+        AssertEqual(isSealed, getter.IsFinal, $"{type.Name}.{name} sealed ({what})");
     }
 
     // --- NSObject-rooted hierarchy ---

@@ -448,6 +448,10 @@ namespace BindingsGeneration
                 ForeignTypeExtensionEmitter.EmitSwiftWrappers(swiftWriter, emissionCtx);
                 ForeignTypeExtensionEmitter.EmitCSharpExtensionClasses(csWriter, env.TypeDatabase, moduleDecl.Name, emissionCtx, moduleDecl);
 
+                // Emit the Swift bridge subclasses and C# dispatch members for the open classes
+                // whose overrides Swift reaches (hooks recorded while the classes were emitted).
+                ClassOverrideBridgeEmitter.EmitForModule(csWriter, swiftWriter, moduleDecl, env.TypeDatabase, emissionCtx);
+
                 // Emit typed KeyPath singletons rooted on this module's
                 // closed AppIntents.AppEntity conformers (KeyPath roots for the
                 // EntityProperty / IntentParameter convenience-init family). Driven by

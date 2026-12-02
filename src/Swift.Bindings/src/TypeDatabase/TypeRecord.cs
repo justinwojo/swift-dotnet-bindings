@@ -588,8 +588,12 @@ public record TypeRecord
 /// loaded from a legacy database that predates this attribute; the verifier treats
 /// empty as "skip the C# name check" to preserve compatibility with already-published
 /// parent NuGets.
+/// <see cref="HasVirtualSlot"/> is false when the parent emitted the method without an overridable
+/// slot (no <c>virtual</c>, or a <c>sealed override</c>): Swift closes a <c>public</c> member to
+/// other modules, and a C# <c>override</c> of it would not compile. True for a legacy database, which
+/// emitted every non-final member virtual.
 /// </summary>
-public sealed record EmittedClassMethod(string SwiftName, string CSharpName, IReadOnlyList<string> ParameterSwiftTypes);
+public sealed record EmittedClassMethod(string SwiftName, string CSharpName, IReadOnlyList<string> ParameterSwiftTypes, bool HasVirtualSlot = true);
 
 /// <summary>
 /// Finding 47: the emission-discovered facts about a type, carried as a delta from emission

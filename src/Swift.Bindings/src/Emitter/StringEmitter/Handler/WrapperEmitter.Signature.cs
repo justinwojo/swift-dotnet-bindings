@@ -22,6 +22,25 @@ namespace BindingsGeneration
         }
 
         /// <summary>
+        /// The C# parameter list of the method declaration this emitter is about to write, as C#
+        /// overload identity reads it. Two parts must both agree: the parameter types of the projected
+        /// overload key the class's own collision handling uses (nullable annotations of reference
+        /// types dropped at every depth, an async method's trailing token, the generic arity marker,
+        /// <c>ref</c> on each <c>inout</c> parameter), and the declared parameter types with every
+        /// nullable annotation dropped, which catch the parameters the key projects alike and the
+        /// declaration does not (an optional array). Led by the method's own generic arity. See
+        /// <see cref="MethodDecl.EmittedCSharpSignature"/>.
+        /// </summary>
+        private string BuildEmittedCSharpSignature(int methodGenericArity)
+        {
+            var key = ModuleEmissionContext.WithRefParameters(
+                BaseHandler.GetProjectedCSharpMethodKey(_env.MethodDecl, _env.TypeDatabase), _env.MethodDecl);
+            var open = key.IndexOf('(');
+            var declared = BuildEmittedParameterPortion(_requiresSwiftAsync).Replace("?", string.Empty, StringComparison.Ordinal);
+            return $"`{methodGenericArity}{(open < 0 ? key : key[open..])}|{declared}";
+        }
+
+        /// <summary>
         /// Emits the constructor signature.
         /// </summary>
         /// <param name="csWriter">The IndentedTextWriter instance.</param>
@@ -100,35 +119,65 @@ namespace BindingsGeneration
                 && !_env.MethodDecl.IsConstructor
                 && !isAsyncConstructor
                 && !_env.MethodDecl.IsAccessor;
+            // The declared C# parameter list, as C# overload identity reads it. Recorded on every
+            // class method so a subclass's member can tell whether it hides this one.
+            string? csharpSignature = _env.ParentDecl is ClassDecl
+                && !_env.MethodDecl.IsConstructor && !isAsyncConstructor && !_env.MethodDecl.IsAccessor
+                ? BuildEmittedCSharpSignature(methodOwnParams.Count)
+                : null;
             if (isClassInstanceMethod)
             {
                 var classParent = (ClassDecl)_env.ParentDecl;
-                // Can only emit "override" if a resolved ancestor actually has this method in C#.
-                // Otherwise CS0115 ("no suitable method found to override") occurs when:
-                // - The ancestor is external (NSObject, UIView, etc.) — no C# base class
-                // - The ancestor method was skipped by validation gates — no C# method to override
-                bool overridesEmittedAncestor = _env.MethodDecl.IsOverride
-                    && HasMethodInResolvedAncestors(classParent, _env.MethodDecl, _env.CSharpMethodName, _env.TypeDatabase);
+                // Can only emit "override" if the member C# binds it to is the ancestor member this one
+                // overrides in Swift, and that member has a slot. Otherwise:
+                // - The ancestor is external (NSObject, UIView, etc.): no C# base class (CS0115)
+                // - The ancestor method was skipped by validation gates: no C# method to override (CS0115)
+                // - A nearer projected ancestor declares a different Swift member under the same C#
+                //   name and parameter list (`Root.foo()` and `Middle.Foo()`), or a property of that
+                //   name: C# binds the override to it, which is CS0506 or CS0505 without a slot and
+                //   the wrong Swift member with one.
+                var ancestorSlot = _env.MethodDecl.IsOverride
+                    ? ResolveAncestorMethodSlot(classParent, _env.MethodDecl, _env.CSharpMethodName, _env.TypeDatabase, csharpSignature)
+                    : AncestorMethodSlot.None;
+                bool overridesEmittedAncestor = ancestorSlot == AncestorMethodSlot.Overridable;
                 // NSObject's own members (AwakeFromNib, DidChangeValue, ...): overriding the inherited
                 // member is what lets a call through an NSObject-typed reference reach the Swift
-                // override; a different shape can only hide it.
-                var inherited = !overridesEmittedAncestor && classParent.IsObjCRooted && !isAsyncConstructor && !_requiresSwiftAsync
+                // override; a different shape can only hide it. Not when a projected ancestor's member
+                // matched without a slot: C# binds the override to that member, which it cannot override.
+                var inherited = ancestorSlot == AncestorMethodSlot.None && classParent.IsObjCRooted && !isAsyncConstructor && !_requiresSwiftAsync
                     ? ObjCInheritedMemberSurface.ClassifyMethod(
                         _env.CSharpMethodName, _wrapperSignature.ApiSurfaceParameterTypes().ToList(),
                         _wrapperSignature.ReturnType, _env.MethodDecl.IsOverride)
                     : ObjCInheritedMemberSurface.Disposition.None;
+                // Only a member Swift lets a subclass override introduces an overridable C# slot: one
+                // an outside subclass may override (`open`), or one a subclass of this module
+                // overrides. Anything else is `public` in Swift, so a C# override of it would compile
+                // and never run when Swift calls the member. An override keeps the slot it inherits
+                // (sealed only where Swift says `final`, of the member or its class): sealing it would
+                // break an override emitted against it in another pass, which C# binds to the nearest
+                // member.
+                bool projectsVirtualSlot = SwiftOverridability.ProjectsVirtualSlot(_env.MethodDecl);
                 if (overridesEmittedAncestor || inherited == ObjCInheritedMemberSurface.Disposition.Override)
                 {
-                    dispatchModifier = _env.MethodDecl.IsFinal ? "sealed override " : "override ";
+                    dispatchModifier = _env.MethodDecl.IsFinal || classParent.IsFinal ? "sealed override " : "override ";
                 }
                 else
                 {
-                    if (!classParent.IsFinal && !_env.MethodDecl.IsFinal)
+                    if (projectsVirtualSlot)
                         dispatchModifier = "virtual ";
+                    // A member this one declares its own slot over, rather than overriding, is hidden
+                    // by it in C#: the Swift member it overrides where that has no slot, a different
+                    // Swift member a nearer ancestor gave the same C# name and parameter list, or a
+                    // property of that name. `new` says so (CS0108/CS0114 otherwise). A call through
+                    // the ancestor's member still reaches Swift, which dispatches the override itself.
+                    if (ancestorSlot is AncestorMethodSlot.Closed or AncestorMethodSlot.Shadowed
+                        || HidesAncestorMember(classParent, _env.CSharpMethodName, csharpSignature))
+                        dispatchModifier = "new " + dispatchModifier;
                     suppressHidingWarnings = inherited == ObjCInheritedMemberSurface.Disposition.Hide
                         || (_env.MethodDecl.IsOverride && (classParent.IsObjCRooted || classParent.HasCrossModuleSwiftSuperclass))
                         || ObjCInheritedMemberSurface.InheritsUnknownObjCSurface(classParent);
                 }
+                _env.MethodDecl.EmittedWithVirtualSlot = dispatchModifier is "virtual " or "new virtual " or "override ";
             }
             else if (_env.ParentDecl is ClassDecl staticParent
                 && _env.MethodDecl.MethodType == MethodType.Static
@@ -136,7 +185,8 @@ namespace BindingsGeneration
                 && !_env.MethodDecl.IsConstructor
                 && !isAsyncConstructor
                 && !_env.MethodDecl.IsAccessor
-                && HasMethodInResolvedAncestors(staticParent, _env.MethodDecl, _env.CSharpMethodName, _env.TypeDatabase))
+                && ResolveAncestorMethodSlot(staticParent, _env.MethodDecl, _env.CSharpMethodName, _env.TypeDatabase)
+                    is AncestorMethodSlot.Overridable or AncestorMethodSlot.Closed)
             {
                 // An override of a `class` member projects to a static in each class. C# statics
                 // cannot override, so the derived one hides the ancestor's; `new` says that is
@@ -144,6 +194,8 @@ namespace BindingsGeneration
                 // metatype, which reaches the Swift override.
                 dispatchModifier = "new ";
             }
+
+            _env.MethodDecl.EmittedCSharpSignature = csharpSignature;
 
             var returnType = _wrapperSignature.ReturnType;
             if (_requiresSwiftAsync)
@@ -655,6 +707,44 @@ namespace BindingsGeneration
         /// unsupported constraints, or no ancestor has an emitted method matching by full signature.
         /// </summary>
         internal static bool HasMethodInResolvedAncestors(ClassDecl classDecl, MethodDecl method, string? derivedCSharpName = null, ITypeDatabase? typeDatabase = null)
+            => ResolveAncestorMethodSlot(classDecl, method, derivedCSharpName, typeDatabase) == AncestorMethodSlot.Overridable;
+
+        /// <summary>
+        /// What a C# override of a member binds to among the projected ancestors. C# binds an
+        /// <c>override</c> to the nearest member its name lookup finds, by C# name and parameter list,
+        /// while Swift binds it to the member with the same Swift name, labels and types; the two
+        /// agree only where the nearest C# member is that Swift member.
+        /// </summary>
+        internal enum AncestorMethodSlot
+        {
+            /// <summary>No projected ancestor declares the member.</summary>
+            None,
+            /// <summary>The nearest projected declaration is the Swift member and has an overridable slot.</summary>
+            Overridable,
+            /// <summary>The nearest projected declaration is the Swift member and has no slot (non-virtual or sealed).</summary>
+            Closed,
+            /// <summary>
+            /// A nearer projected ancestor declares a different Swift member that C# binds the name to:
+            /// a method of the same C# name and parameter list, or a non-method member of that name
+            /// (a property, which also hides every method of its name). The member must hide it.
+            /// </summary>
+            Shadowed,
+        }
+
+        /// <summary>
+        /// The walk behind <see cref="HasMethodInResolvedAncestors"/>, telling a declaration without a
+        /// slot (<see cref="AncestorMethodSlot.Closed"/>) and one C# binds in its place
+        /// (<see cref="AncestorMethodSlot.Shadowed"/>) apart from no declaration at all. With the
+        /// derived declaration's C# name and <paramref name="derivedCSharpSignature"/>
+        /// (<see cref="MethodDecl.EmittedCSharpSignature"/>), the walk finds what C# finds, the
+        /// nearest method of that name and parameter list or other member of that name, and then
+        /// asks whether it is the Swift member the derived one overrides
+        /// (<see cref="SwiftOverridability.IsOverriddenBy"/>, as
+        /// <see cref="SwiftOverridability.MarkSameModuleOverrides"/> matches it). Without them it
+        /// finds the nearest such Swift member of the same C# name, if any, and looks for nothing else.
+        /// </summary>
+        internal static AncestorMethodSlot ResolveAncestorMethodSlot(ClassDecl classDecl, MethodDecl method, string? derivedCSharpName = null,
+            ITypeDatabase? typeDatabase = null, string? derivedCSharpSignature = null)
         {
             var ancestor = classDecl.ResolvedSuperclass;
             // CSSignature[0] is the return type; parameters start at [1]
@@ -663,22 +753,46 @@ namespace BindingsGeneration
             while (ancestor != null)
             {
                 if (TypeSkipConditions.ClassAncestorWillBeSkipped(ancestor))
-                    return false; // ancestor won't be emitted, so it can't serve as a C# base
-                if (ancestor.Methods.Any(m =>
-                    m.WasEmitted
-                    && m.Name == method.Name
-                    && !m.IsAccessor
-                    && !m.IsConstructor
-                    && (m.CSSignature.Count - 1) == paramCount
-                    && ParameterTypesMatch(m, paramTypes)
-                    && (derivedCSharpName == null || AncestorCSharpNameMatches(m, ancestor, derivedCSharpName, typeDatabase))))
-                    return true;
+                    return AncestorMethodSlot.None; // ancestor won't be emitted, so it can't serve as a C# base
+                if (derivedCSharpName != null && derivedCSharpSignature != null)
+                {
+                    // C# name lookup stops at the nearest class declaring a method of the derived
+                    // member's C# name and parameter list. An unstamped declaration counts where it is
+                    // the same Swift selector, as before the signature was recorded.
+                    var found = ancestor.Methods.Where(m =>
+                        m.WasEmitted
+                        && !m.IsAccessor
+                        && !m.IsConstructor
+                        && AncestorCSharpNameMatches(m, ancestor, derivedCSharpName, typeDatabase)
+                        && (m.EmittedCSharpSignature != null
+                            ? m.EmittedCSharpSignature == derivedCSharpSignature
+                            : SwiftOverridability.IsSameSwiftSelector(m, method))).ToList();
+                    if (found.Count > 0)
+                    {
+                        var overridden = found.FirstOrDefault(m => SwiftOverridability.IsOverriddenBy(m, method, classDecl));
+                        if (overridden == null)
+                            return AncestorMethodSlot.Shadowed;
+                        return HasEmittedSlot(overridden) ? AncestorMethodSlot.Overridable : AncestorMethodSlot.Closed;
+                    }
+                    if (DeclaresMemberHiddenBy(ancestor, derivedCSharpName, derivedCSharpSignature))
+                        return AncestorMethodSlot.Shadowed;
+                }
+                else
+                {
+                    var target = ancestor.Methods.FirstOrDefault(m =>
+                        m.WasEmitted
+                        && !m.IsAccessor
+                        && !m.IsConstructor
+                        && SwiftOverridability.IsOverriddenBy(m, method, classDecl)
+                        && (derivedCSharpName == null || AncestorCSharpNameMatches(m, ancestor, derivedCSharpName, typeDatabase)));
+                    if (target != null)
+                        return HasEmittedSlot(target) ? AncestorMethodSlot.Overridable : AncestorMethodSlot.Closed;
+                }
                 // Same-module walk reached a class whose parent lives cross-module — fall through
                 // to the cross-module record check (verifying against the parent's persisted
                 // EmittedClassMethods) so we don't lose the override at a 3-level chain.
-                if (!ancestor.HasResolvedSuperclass && ancestor.HasCrossModuleSwiftSuperclass && method.IsOverride
-                    && CrossModuleAncestorHasMethod(ancestor.CrossModuleSuperclassRecord, method, paramCount, paramTypes, derivedCSharpName, typeDatabase))
-                    return true;
+                if (!ancestor.HasResolvedSuperclass && ancestor.HasCrossModuleSwiftSuperclass && method.IsOverride)
+                    return CrossModuleAncestorMethodSlot(ancestor.CrossModuleSuperclassRecord, method, paramCount, paramTypes, derivedCSharpName, typeDatabase);
                 ancestor = ancestor.ResolvedSuperclass;
             }
             // Cross-module fallthrough at the immediate parent: consult the parent module's
@@ -688,10 +802,9 @@ namespace BindingsGeneration
             // skipped the parent method. When the persisted list is null (legacy XML database
             // generated before this field existed) we fall back to trusting Swift's IsOverride
             // bit — that preserves the v0.8.x behavior for already-published parent NuGets.
-            if (classDecl.HasCrossModuleSwiftSuperclass && method.IsOverride
-                && CrossModuleAncestorHasMethod(classDecl.CrossModuleSuperclassRecord, method, paramCount, paramTypes, derivedCSharpName, typeDatabase))
-                return true;
-            return false;
+            if (classDecl.HasCrossModuleSwiftSuperclass && method.IsOverride)
+                return CrossModuleAncestorMethodSlot(classDecl.CrossModuleSuperclassRecord, method, paramCount, paramTypes, derivedCSharpName, typeDatabase);
+            return AncestorMethodSlot.None;
         }
 
         /// <summary>
@@ -701,11 +814,14 @@ namespace BindingsGeneration
         /// <see cref="TypeRecord.SuperclassTypeName"/>, so an override targeting a method declared
         /// on a cross-module grandparent (rather than the immediate parent) still resolves — that
         /// matches Swift's vtable rules where <c>override</c> binds to whichever ancestor first
-        /// declared the slot. Returns true at any point in the chain where the persisted list is
-        /// null (legacy database before <see cref="TypeRecord.EmittedClassMethods"/> existed) so
-        /// already-published parent NuGets compile against newly generated children.
+        /// declared the slot. The nearest matching record decides: <see cref="AncestorMethodSlot.Overridable"/>
+        /// or <see cref="AncestorMethodSlot.Closed"/> by its persisted slot, <see cref="AncestorMethodSlot.None"/>
+        /// when no record matches. Answers <see cref="AncestorMethodSlot.Overridable"/> at any point in the
+        /// chain where the persisted list is null (legacy database before
+        /// <see cref="TypeRecord.EmittedClassMethods"/> existed) so already-published parent NuGets compile
+        /// against newly generated children.
         /// </summary>
-        private static bool CrossModuleAncestorHasMethod(
+        private static AncestorMethodSlot CrossModuleAncestorMethodSlot(
             TypeRecord? parentRecord,
             MethodDecl method,
             int paramCount,
@@ -718,7 +834,7 @@ namespace BindingsGeneration
             {
                 // Legacy XML database at any point in the chain: preserve prior trust-the-Swift-bit
                 // behavior so already-published parent NuGets keep compiling.
-                if (current.EmittedClassMethods == null) return true;
+                if (current.EmittedClassMethods == null) return AncestorMethodSlot.Overridable;
 
                 foreach (var emitted in current.EmittedClassMethods)
                 {
@@ -742,7 +858,26 @@ namespace BindingsGeneration
                         && !string.IsNullOrEmpty(emitted.CSharpName)
                         && emitted.CSharpName != derivedCSharpName)
                         continue;
-                    return true;
+                    // This is the member the derived override binds to in C#. When it has no slot
+                    // (Swift closed it to other modules, `public`, which only a module split across
+                    // generation passes can still override), the derived member declares its own
+                    // rather than overriding a farther ancestor through it, and a call through either
+                    // still reaches the Swift override, which Swift dispatches itself.
+                    return emitted.HasVirtualSlot ? AncestorMethodSlot.Overridable : AncestorMethodSlot.Closed;
+                }
+                // A different Swift method this record's class emitted under the derived member's C#
+                // name, with the same parameter types and so the same C# parameter list: C# binds the
+                // derived member to it. The record holds no argument labels or properties, so a
+                // label-only difference and a property of the name are not seen here.
+                if (derivedCSharpName != null)
+                {
+                    foreach (var emitted in current.EmittedClassMethods)
+                    {
+                        if (emitted.SwiftName != method.Name
+                            && emitted.CSharpName == derivedCSharpName
+                            && emitted.ParameterSwiftTypes.SequenceEqual(paramTypes, StringComparer.Ordinal))
+                            return AncestorMethodSlot.Shadowed;
+                    }
                 }
 
                 // Walk up the chain via the record's SuperclassTypeName. Without a TypeDatabase
@@ -750,11 +885,65 @@ namespace BindingsGeneration
                 // will fall back to `virtual`. (Tests that don't pass a TypeDatabase exercise the
                 // immediate-parent case only.)
                 if (typeDatabase == null || current.SuperclassTypeName == null)
-                    return false;
+                    return AncestorMethodSlot.None;
                 if (!typeDatabase.TryGetTypeRecord(current.SuperclassTypeName, out var next)
                     || next.Kind != TypeRecordKind.Class)
-                    return false;
+                    return AncestorMethodSlot.None;
                 current = next;
+            }
+            return AncestorMethodSlot.None;
+        }
+
+        /// <summary>
+        /// Whether an emitted ancestor method's C# declaration has an overridable slot: what its
+        /// emission recorded (<see cref="MethodDecl.EmittedWithVirtualSlot"/>), else what
+        /// <see cref="SwiftOverridability.ProjectsVirtualSlot(MethodDecl)"/> decides, as the module
+        /// database records it. A static's C# declaration never has one, but a static only ever
+        /// meets another static, which it hides either way.
+        /// </summary>
+        private static bool HasEmittedSlot(MethodDecl method)
+            => method.EmittedWithVirtualSlot ?? SwiftOverridability.ProjectsVirtualSlot(method);
+
+        /// <summary>
+        /// Whether a member <paramref name="classDecl"/> declares under <paramref name="csharpName"/>
+        /// hides a member a projected same-module ancestor emitted, as C# reads hiding: a method
+        /// (<paramref name="csharpSignature"/> its <see cref="MethodDecl.EmittedCSharpSignature"/>) hides
+        /// the ancestors' methods of the same name and parameter list and every non-method member of
+        /// the name; a property (<paramref name="csharpSignature"/> null) hides every member of the
+        /// name. Called for a member that does not <c>override</c>, which must then say <c>new</c>
+        /// (CS0108, or CS0114 against a virtual member, both errors under TreatWarningsAsErrors).
+        /// </summary>
+        internal static bool HidesAncestorMember(ClassDecl classDecl, string csharpName, string? csharpSignature)
+        {
+            for (var ancestor = classDecl.ResolvedSuperclass; ancestor != null; ancestor = ancestor.ResolvedSuperclass)
+            {
+                if (TypeSkipConditions.ClassAncestorWillBeSkipped(ancestor))
+                    return false;
+                if (DeclaresMemberHiddenBy(ancestor, csharpName, csharpSignature))
+                    return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Whether <paramref name="ancestor"/> emitted a member that a derived member named
+        /// <paramref name="csharpName"/> hides, and that C# name lookup for the derived member finds
+        /// at that class. See <see cref="HidesAncestorMember"/>.
+        /// </summary>
+        private static bool DeclaresMemberHiddenBy(ClassDecl ancestor, string csharpName, string? csharpSignature)
+        {
+            foreach (var property in ancestor.Properties)
+            {
+                if (property.WasEmitted
+                    && (property.EmittedCSharpName == csharpName || property.EmittedNativeWidthCSharpName == csharpName))
+                    return true;
+            }
+            foreach (var method in ancestor.Methods)
+            {
+                if (method.WasEmitted && !method.IsConstructor && !method.IsAccessor
+                    && method.EmittedCSharpName == csharpName
+                    && (csharpSignature == null || method.EmittedCSharpSignature == csharpSignature))
+                    return true;
             }
             return false;
         }
@@ -771,7 +960,7 @@ namespace BindingsGeneration
             // is already stamped (IHandler.HandleBaseDecl, `methodDecl.EmittedCSharpName = env.Csharp-
             // MethodName`); fall back to recompute only for an unstamped
             // ancestor, which degrades to the prior behavior. Mirrors the cross-module path's
-            // emitted.CSharpName check (CrossModuleAncestorHasMethod) and ClassHandler.cs:582-583.
+            // emitted.CSharpName check (CrossModuleAncestorMethodSlot) and ClassHandler.cs:582-583.
             => (ancestorMethod.EmittedCSharpName ?? ComputeMethodCSharpName(ancestorMethod, ancestorClass, typeDatabase)) == derivedCSharpName;
 
         /// <summary>
@@ -838,20 +1027,6 @@ namespace BindingsGeneration
         }
 
         /// <summary>
-        /// Returns true if the candidate method's parameter Swift type specs match the given list.
-        /// Assumes parameter counts are already verified equal.
-        /// </summary>
-        private static bool ParameterTypesMatch(MethodDecl candidate, List<string> expectedTypes)
-        {
-            for (int i = 0; i < expectedTypes.Count; i++)
-            {
-                if (candidate.CSSignature[i + 1].SwiftTypeSpec.ToString() != expectedTypes[i])
-                    return false;
-            }
-            return true;
-        }
-
-        /// <summary>
         /// Walks the resolved superclass chain looking for a property with the given Swift name
         /// that was actually emitted into C# output.
         /// Returns false when: the chain reaches an external ancestor, the ancestor has
@@ -877,28 +1052,32 @@ namespace BindingsGeneration
         }
 
         /// <summary>
-        /// Whether an instance property of <paramref name="classDecl"/>, emitted as
-        /// <paramref name="csharpName"/>, takes the C# name an ancestor gave a different Swift property.
-        /// Two Swift properties can only meet on one C# name through a rename (a <c>recordTag</c> on
-        /// class <c>RecordTag</c> becomes <c>RecordTagValue</c>, which a subclass's own
-        /// <c>recordTagValue</c> also projects to), so the subclass's member hides the ancestor's and
-        /// must say so: without <c>new</c> it is CS0114 against a virtual ancestor member, an error
-        /// that fails the whole binding. The two stay distinct members, as they are in Swift.
+        /// What a C# <c>override</c> of the instance property <paramref name="property"/>, emitted as
+        /// <paramref name="csharpName"/>, binds to among the projected same-module ancestors: the
+        /// nearest emitted property of the same Swift name under the same C# name
+        /// (<see cref="AncestorMethodSlot.Overridable"/> or <see cref="AncestorMethodSlot.Closed"/> by its
+        /// slot), unless a nearer ancestor emitted another member of that C# name first
+        /// (<see cref="AncestorMethodSlot.Shadowed"/>): C# binds a property override to the nearest
+        /// member of its name, whatever its kind. A cross-module parent records no properties, so the
+        /// walk ends at the module's edge (<see cref="HasPropertyInResolvedAncestors"/>).
         /// </summary>
-        /// <param name="nativeCompanion">Compare against the ancestors' native-width companions
-        /// (<see cref="PropertyDecl.EmittedNativeWidthCSharpName"/>) instead of their properties.</param>
-        internal static bool HidesRenamedAncestorProperty(ClassDecl classDecl, PropertyDecl propertyDecl, string csharpName,
-            bool nativeCompanion = false)
+        internal static AncestorMethodSlot ResolveAncestorPropertySlot(ClassDecl classDecl, PropertyDecl property, string csharpName)
         {
             for (var ancestor = classDecl.ResolvedSuperclass; ancestor != null; ancestor = ancestor.ResolvedSuperclass)
             {
                 if (TypeSkipConditions.ClassAncestorWillBeSkipped(ancestor))
-                    return false;
-                if (ancestor.Properties.Any(p => p.WasEmitted && !p.IsStatic && p.Name != propertyDecl.Name
-                        && (nativeCompanion ? p.EmittedNativeWidthCSharpName : p.EmittedCSharpName) == csharpName))
-                    return true;
+                    return AncestorMethodSlot.None;
+                // An unstamped name predates the stamp; the Swift name then decides, as it did.
+                var target = ancestor.Properties.FirstOrDefault(p => p.WasEmitted && !p.IsStatic
+                    && p.Name == property.Name && (p.EmittedCSharpName ?? csharpName) == csharpName);
+                if (target != null)
+                    return (target.EmittedWithVirtualSlot ?? SwiftOverridability.ProjectsVirtualSlot(target))
+                        ? AncestorMethodSlot.Overridable
+                        : AncestorMethodSlot.Closed;
+                if (DeclaresMemberHiddenBy(ancestor, csharpName, csharpSignature: null))
+                    return AncestorMethodSlot.Shadowed;
             }
-            return false;
+            return AncestorMethodSlot.None;
         }
     }
 }

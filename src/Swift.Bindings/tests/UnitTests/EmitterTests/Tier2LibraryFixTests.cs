@@ -284,6 +284,7 @@ public partial class IdentifierAndInheritanceTests
         // Override should be emitted.
         var baseClass = CreateClassDecl("VectorImagePaint");
         var baseMethod = CreateEmittedMethodDecl("opacity", baseClass, isDynamicSelfReturn: true);
+        baseMethod.IsOverriddenInModule = true; // the slot the same-module override marker gives it
         baseClass.Methods.Add(baseMethod);
 
         var derivedClass = CreateClassDecl("VectorImageColor");
@@ -349,6 +350,7 @@ public partial class IdentifierAndInheritanceTests
         // When derivedCSharpName is null (backward compat), skip parity check
         var baseClass = CreateClassDecl("Base");
         var baseMethod = CreateEmittedMethodDecl("doSomething", baseClass);
+        baseMethod.IsOverriddenInModule = true; // the slot the same-module override marker gives it
         baseClass.Methods.Add(baseMethod);
 
         var derivedClass = CreateClassDecl("Derived");
@@ -401,6 +403,7 @@ public partial class IdentifierAndInheritanceTests
             ModuleDecl = null,
             WasEmitted = true,
         });
+        baseMethod.IsOverriddenInModule = true; // the slot the same-module override marker gives it
         baseClass.Methods.Add(baseMethod);
 
         var derivedClass = CreateClassDecl("VectorImageColor");
@@ -473,6 +476,7 @@ public partial class IdentifierAndInheritanceTests
         // (But the nested type name "Opacity" IS added to the prop set directly — CS0102)
         // So the method WILL collide with "Opacity" from the nested type set → gets "With" prefix
         var baseMethod = CreateEmittedMethodDecl("opacity", baseClass, isDynamicSelfReturn: true);
+        baseMethod.IsOverriddenInModule = true; // the slot the same-module override marker gives it
         baseClass.Methods.Add(baseMethod);
 
         var derivedClass = CreateClassDecl("DerivedView");
@@ -528,6 +532,7 @@ public partial class IdentifierAndInheritanceTests
             WasEmitted = false, // <-- NOT emitted
         });
         var baseMethod = CreateEmittedMethodDecl("opacity", baseClass, isDynamicSelfReturn: true);
+        baseMethod.IsOverriddenInModule = true; // the slot the same-module override marker gives it
         baseClass.Methods.Add(baseMethod);
 
         var derivedClass = CreateClassDecl("VectorImageColor");

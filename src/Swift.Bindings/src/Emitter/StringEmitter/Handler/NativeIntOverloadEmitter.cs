@@ -338,6 +338,8 @@ internal static class NativeIntOverloadEmitter
         else if (isConstructorOverload)
         {
             csWriter.WriteLine($"public {constructorName}({paramStr}) : this({argsStr}) {{ }}");
+            methodEnv.EmissionContext?.RecordNativeIntConstructorForwarder(
+                methodDecl, conversions.Select(c => c.index - 1).ToList());
         }
         else if (ForwardsToProduceThrowPrimary(methodEnv))
         {

@@ -1095,7 +1095,10 @@ public class ClassObjCRootedTests
     public void PureSwift_DescriptionProperty_StaysVirtual()
     {
         var cls = CreateClassDecl("Plain", "TestModule");
-        cls.Properties.Add(StringProperty("description"));
+        cls.IsOpen = true;
+        var description = StringProperty("description");
+        description.IsOpen = true;
+        cls.Properties.Add(description);
 
         var output = EmitNonObjCRootedClass(cls, withSwiftString: true);
 
@@ -1154,6 +1157,39 @@ public class ClassObjCRootedTests
         Assert.DoesNotContain("virtual void DidChangeValue(", output);
     }
 
+    // A parent generated in an earlier pass persisted its NSObject override without a slot (`sealed
+    // override`). C# binds the child's override to that member, so falling back to NSObject's own
+    // member would emit `override` against a sealed one (CS0239); the child must not override it.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ObjCRooted_OverrideOfNSObjectMethod_FollowsTheCrossModuleParentsSlot(bool parentHasSlot)
+    {
+        var cls = CreateObjCRootedClassDecl("LaterChild", superclassUsr: "s:11ParentModule6MiddleC",
+            superclassNames: new[] { "ParentModule.Middle" });
+        cls.CrossModuleSuperclassRecord = new TypeRecord
+        {
+            CSharpTypeName = CSharpTypeName.FromNamespaceAndName("ParentModule", "Middle"),
+            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("ParentModule.Middle"),
+            MetadataAccessor = string.Empty,
+            Flags = TypeRecordFlags.RequiresMemoryManagement,
+            Kind = TypeRecordKind.Class,
+            EmittedClassMethods = new List<EmittedClassMethod>
+            {
+                new("didChangeValue", "DidChangeValue", new[] { "Swift.String" }, HasVirtualSlot: parentHasSlot),
+            },
+        };
+        cls.CrossModuleSuperclassCSharpName = "ParentModule.Middle";
+        var method = TestDecls.Method("didChangeValue", parameters: new[] { TestDecls.Param("forKey", new NamedTypeSpec("Swift.String")) });
+        method.IsOverride = true;
+        cls.Methods.Add(method);
+
+        var output = EmitSingleObjCRootedClass(cls, withSwiftString: true);
+
+        Assert.Contains("void DidChangeValue(", output);
+        Assert.Equal(parentHasSlot, output.Contains("override void DidChangeValue(", StringComparison.Ordinal));
+    }
+
     // An override is named like the declaration it overrides. Renaming a base's `handle` to
     // `HandleValue` but leaving the override as `Handle` makes the override target NSObject's
     // non-virtual Handle (CS0506) instead of the base property.
@@ -1167,9 +1203,13 @@ public class ClassObjCRootedTests
         var overriding = StringProperty("handle");
         overriding.IsOverride = true;
         child.Properties.Add(overriding);
+        SwiftOverridability.MarkSameModuleOverrides(new[] { parent, child });
 
         var output = EmitObjCRootedHierarchy(parent, child, withSwiftString: true);
 
+        // Neither member is open: the parent keeps the slot its same-module subclass overrides,
+        // and the subclass's override keeps it too.
+        Assert.Contains("public virtual string HandleValue", GetClassBody(output, "HookBase"));
         var childBody = GetClassBody(output, "HookChild");
         Assert.Contains("public override string HandleValue", childBody);
         Assert.DoesNotMatch(@"\bstring Handle\b", output);
@@ -1287,19 +1327,28 @@ public class ClassObjCRootedTests
         var own = StringProperty("recordTagValue");
         leaf.Properties.Add(own);
 
-        Assert.False(WrapperEmitter.HidesRenamedAncestorProperty(leaf, own, "RecordTagValue"),
+        Assert.False(WrapperEmitter.HidesAncestorMember(leaf, "RecordTagValue", csharpSignature: null),
             "An ancestor property that was not emitted leaves nothing to hide");
 
         renamed.MarkEmitted();
         renamed.MarkEmittedCSharpName("RecordTagValue");
         renamed.MarkEmittedNativeWidthCSharpName("RecordTagValueNative");
-        Assert.True(WrapperEmitter.HidesRenamedAncestorProperty(leaf, own, "RecordTagValue"),
+        Assert.True(WrapperEmitter.HidesAncestorMember(leaf, "RecordTagValue", csharpSignature: null),
             "The ancestor's renamed property is found past the class in between");
-        Assert.True(WrapperEmitter.HidesRenamedAncestorProperty(leaf, own, "RecordTagValueNative", nativeCompanion: true),
+        Assert.True(WrapperEmitter.HidesAncestorMember(leaf, "RecordTagValueNative", csharpSignature: null),
             "A native-width companion meets the ancestor's companion on its own name");
-        Assert.False(WrapperEmitter.HidesRenamedAncestorProperty(leaf, own, "Other"));
-        Assert.False(WrapperEmitter.HidesRenamedAncestorProperty(leaf, StringProperty("recordTag"), "RecordTagValue"),
-            "A property of the ancestor's own Swift name overrides it rather than hiding it");
+        Assert.False(WrapperEmitter.HidesAncestorMember(leaf, "Other", csharpSignature: null));
+
+        var overriding = StringProperty("recordTag");
+        overriding.IsOverride = true;
+        renamed.IsOverriddenInModule = true;
+        renamed.ParentDecl = root;
+        Assert.Equal(WrapperEmitter.AncestorMethodSlot.Shadowed,
+            WrapperEmitter.ResolveAncestorPropertySlot(leaf, own, "RecordTagValue"));
+        Assert.Equal(WrapperEmitter.AncestorMethodSlot.Overridable,
+            WrapperEmitter.ResolveAncestorPropertySlot(leaf, overriding, "RecordTagValue"));
+        Assert.Equal(WrapperEmitter.AncestorMethodSlot.None,
+            WrapperEmitter.ResolveAncestorPropertySlot(leaf, overriding, "RecordTag"));
     }
 
     /// <summary>An inherited witness that kept its name implements the interface member through C# inheritance.</summary>

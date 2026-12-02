@@ -377,6 +377,9 @@ namespace BindingsGeneration
                     writer.WriteAttributeString(
                         "paramTypes",
                         string.Join("|", method.ParameterSwiftTypes));
+                    // Absent means an overridable slot, which is also how a legacy database reads.
+                    if (!method.HasVirtualSlot)
+                        writer.WriteAttributeString("virtualSlot", "false");
                     writer.WriteEndElement();
                 }
                 writer.WriteEndElement();

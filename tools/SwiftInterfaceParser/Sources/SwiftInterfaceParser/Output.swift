@@ -98,7 +98,10 @@ import Foundation
 // rect(Int)` beside `case rect(width: Int)`). A v17 host records the last case's labels under it,
 // and the consumer gives them to every case of the family the ABI printed unlabeled, so the
 // binding names and calls `rect(_:)` as `rect(width:)`.
-let kSchemaVersion = 18
+// v19: `implicitlyUnwrappedInitializers` records each `init!`, keyed like availability (`inout` and `async` marked). The
+// ABI descriptor prints `init?` and `init!` alike, so a v18 host, which emits no such key, would
+// leave every `init!` read as an `init?` with nothing to show the fact went missing.
+let kSchemaVersion = 19
 
 /// Top-level JSON document. Mirrors the .NET-side `InterfaceFactsJson` contract.
 ///
@@ -144,6 +147,9 @@ struct Facts: Encodable {
 
     // Typed throws.
     var typedThrowsErrors: [String: String]?
+
+    // Initializers declared `init!`, keyed like typed throws.
+    var implicitlyUnwrappedInitializers: [String]?
 
     // Type & member collection.
     var publicTypeNames: [String]?

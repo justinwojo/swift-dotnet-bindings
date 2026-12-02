@@ -75,7 +75,7 @@ public class PropertyHandlerTests
 
         var (csOutput, _) = EmitProperty(property, typeDatabase);
 
-        Assert.Contains("public virtual int Count", csOutput);
+        Assert.Contains("public int Count", csOutput);
         // The narrowed getter reports a value it cannot represent rather than wrapping it, and the
         // report names the lossless companion so a caller knows where to read it whole.
         Assert.Contains("NativeIntegerNarrowing.ToInt32(Count_Get(), \"Count\", \"CountNative\")", csOutput);
@@ -261,8 +261,8 @@ public class PropertyHandlerTests
 
         var (csOutput, _) = EmitProperty(property, typeDatabase);
 
-        Assert.Contains("public virtual int AnimationValue", csOutput);
-        Assert.DoesNotContain("public virtual long Animation\n", csOutput);
+        Assert.Contains("public int AnimationValue", csOutput);
+        Assert.DoesNotContain("public long Animation\n", csOutput);
     }
 
     /// <summary>
@@ -417,7 +417,7 @@ public class PropertyHandlerTests
         var (csOutput, _) = EmitProperty(property, typeDatabase);
 
         Assert.Contains("[global::Swift.UnsupportedSwiftType(\"Unsupported closure fallback\",", csOutput);
-        Assert.Contains("public virtual TestModule.Box<object> Handler", csOutput);
+        Assert.Contains("public TestModule.Box<object> Handler", csOutput);
         // The getter has only a one-word return slot to read the unprojected value from, so its
         // body is the floor's throw.
         Assert.Contains("throw new NotSupportedException(", csOutput);
@@ -589,7 +589,7 @@ public class PropertyHandlerTests
         var (csOutput, swiftOutput) = EmitProperty(property, typeDatabase);
 
         // Property type should be idiomatic string
-        Assert.Contains("public virtual string Name", csOutput);
+        Assert.Contains("public string Name", csOutput);
         // Getter should use block-bodied with using disposal (SwiftString is IDisposable)
         Assert.Contains("get { using var __ret = Name_Get(); return __ret.ToString(); }", csOutput);
         // Setter should use block-bodied with using disposal (new SwiftString creates IDisposable)
@@ -628,7 +628,7 @@ public class PropertyHandlerTests
         var (csOutput, _) = EmitProperty(property, typeDatabase);
 
         // Property type should be IReadOnlyList<nint>
-        Assert.Contains("public virtual IReadOnlyList<nint> Items", csOutput);
+        Assert.Contains("public IReadOnlyList<nint> Items", csOutput);
         // Getter: SwiftArray IS the returned IReadOnlyList — NO using (disposing would invalidate it)
         Assert.DoesNotContain("using var __ret", csOutput);
         Assert.Contains("get => Items_Get();", csOutput);
@@ -649,7 +649,7 @@ public class PropertyHandlerTests
         var (csOutput, _) = EmitProperty(property, typeDatabase);
 
         // Property type should be string?
-        Assert.Contains("public virtual string? Nickname", csOutput);
+        Assert.Contains("public string? Nickname", csOutput);
         // Getter: SwiftOptional is IDisposable — needs using
         Assert.Contains("using var __ret", csOutput);
         // Setter: SwiftOptional.NewSome/NewNone creates IDisposable — needs using
@@ -668,7 +668,7 @@ public class PropertyHandlerTests
         var (csOutput, _) = EmitProperty(property, typeDatabase);
 
         // Property type should be long?
-        Assert.Contains("public virtual int? Timeout", csOutput);
+        Assert.Contains("public int? Timeout", csOutput);
         // Getter: SwiftOptional is IDisposable — needs using, explicit HasValue/Some check
         // (implicit operator T?(SwiftOptional<T>) is broken for value types)
         Assert.Contains("using var __ret", csOutput);
@@ -773,7 +773,7 @@ public class PropertyHandlerTests
 
         Assert.Contains("IntPtr PendingUploads_Get()", csOutput);
         Assert.Contains("private static partial IntPtr PInvoke_pendingUploads_Get", csOutput);
-        Assert.Contains("public virtual IReadOnlyList<Foundation.NSUrl>? PendingUploads", csOutput);
+        Assert.Contains("public IReadOnlyList<Foundation.NSUrl>? PendingUploads", csOutput);
         Assert.Contains("Foundation.NSArray.ArrayFromHandleFunc<Foundation.NSUrl>", csOutput);
         Assert.DoesNotContain("_optRetPtr", csOutput);
         Assert.DoesNotContain("SwiftOptional<SwiftArray<IntPtr>>", csOutput);
@@ -2099,7 +2099,7 @@ public class PropertyHandlerTests
         var (csOutput, swiftOutput) = EmitProperty(property, typeDatabase);
 
         // Public property body must be present (regression target).
-        Assert.Contains("public virtual string? Text", csOutput);
+        Assert.Contains("public string? Text", csOutput);
         // @_cdecl getter wrapper must be emitted for the same property.
         Assert.Contains("SBW_Get_TestModule_Response_text", swiftOutput);
         // P/Invoke wired through CallConvCdecl, not CallConvSwift.
@@ -2225,7 +2225,7 @@ public class PropertyHandlerTests
         var (csOutput, _) = EmitProperty(property, typeDatabase);
 
         // Generic type parameter τ_0_0 should resolve to T (from SugaredTypeName)
-        Assert.Contains("public virtual T Value", csOutput);
+        Assert.Contains("public T Value", csOutput);
         Assert.DoesNotContain("AnyType", csOutput);
     }
 
@@ -2619,7 +2619,7 @@ public class PropertyHandlerTests
         var (csOutput, _) = EmitProperty(property, typeDatabase);
 
         // The main property should be renamed to DisplayableValue (CS0542 avoidance)
-        Assert.Contains("public virtual int DisplayableValue", csOutput);
+        Assert.Contains("public int DisplayableValue", csOutput);
         // Explicit interface implementation should exist
         Assert.Contains("IDisplayable.Displayable", csOutput);
         // The explicit interface impl should have ONLY a getter (matching protocol shape)

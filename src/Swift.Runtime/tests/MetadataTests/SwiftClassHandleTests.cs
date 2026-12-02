@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.Swift;
 using System.Threading;
 using Swift.Runtime;
+using Swift.Runtime.InteropServices;
 using Xunit;
 
 namespace Swift.Runtime.Tests;
@@ -139,6 +140,187 @@ public class SwiftClassHandleTests
 
         // The handle should be closed (Disposed) but not crash
         Assert.True(handle.IsClosed);
+    }
+
+    // ==================== Dispose during a call from Swift into a C# override ====================
+    // A zero handle skips the release itself; the tests follow when the handle closes.
+
+    private static bool CanCall(SafeHandle handle)
+    {
+        var added = false;
+        try
+        {
+            handle.DangerousAddRef(ref added);
+            return true;
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
+        }
+        finally
+        {
+            if (added)
+                handle.DangerousRelease();
+        }
+    }
+
+    [Fact]
+    public void DisposeDuringAnOverrideCall_ClosesWhenTheCallEnds()
+    {
+        var handle = new SwiftClassHandle<MockSwiftClass>(IntPtr.Zero);
+        ISwiftClassHandle owner = handle;
+        Assert.True(owner.TryEnterOverrideCall());
+
+        handle.Dispose();
+
+        Assert.False(handle.IsClosed);
+        Assert.True(CanCall(handle), "the running override must still be able to call the object");
+        Assert.False(owner.TryEnterOverrideCall(), "a call arriving after Dispose must run Swift's implementation");
+
+        owner.ExitOverrideCall();
+
+        Assert.True(handle.IsClosed);
+        Assert.False(CanCall(handle));
+    }
+
+    [Fact]
+    public void DisposeDuringTwoOverrideCalls_ClosesWhenTheLastEnds()
+    {
+        var handle = new SwiftClassHandle<MockSwiftClass>(IntPtr.Zero);
+        ISwiftClassHandle owner = handle;
+        Assert.True(owner.TryEnterOverrideCall());
+        Assert.True(owner.TryEnterOverrideCall());
+
+        handle.Dispose();
+        owner.ExitOverrideCall();
+
+        Assert.False(handle.IsClosed);
+        Assert.True(CanCall(handle));
+
+        owner.ExitOverrideCall();
+
+        Assert.True(handle.IsClosed);
+    }
+
+    [Fact]
+    public void DisposeRepeatedDuringAnOverrideCall_ClosesOnce()
+    {
+        var handle = new SwiftClassHandle<MockSwiftClass>(IntPtr.Zero);
+        ISwiftClassHandle owner = handle;
+        Assert.True(owner.TryEnterOverrideCall());
+
+        handle.Dispose();
+        handle.Dispose();
+        handle.Close();
+        owner.ExitOverrideCall();
+        handle.Dispose();
+
+        Assert.True(handle.IsClosed);
+    }
+
+    [Fact]
+    public void DisposeWithNoOverrideCall_ClosesAtOnce()
+    {
+        var handle = new SwiftClassHandle<MockSwiftClass>(IntPtr.Zero);
+        ISwiftClassHandle owner = handle;
+        Assert.True(owner.TryEnterOverrideCall());
+        owner.ExitOverrideCall();
+
+        handle.Dispose();
+
+        Assert.True(handle.IsClosed);
+        Assert.False(owner.TryEnterOverrideCall());
+    }
+
+    [Fact]
+    public void AdmittedOverrideCall_HoldsTheHandleOpenAcrossDispose()
+    {
+        var handle = new SwiftClassHandle<MockSwiftClass>(IntPtr.Zero);
+        var peer = new object();
+        var id = SwiftOverrideRegistry.Register(peer, handle);
+        unsafe
+        {
+            Assert.True(SwiftOverrideRegistry.TryAdmit(id, IntPtr.Zero, &NoCurrentId, "Module.Host.member(_:)", out var admitted));
+            Assert.Same(peer, admitted);
+
+            handle.Dispose();
+
+            Assert.False(handle.IsClosed);
+            Assert.False(SwiftOverrideRegistry.TryAdmit(id, IntPtr.Zero, &NoCurrentId, "Module.Host.member(_:)", out var late),
+                "a call admitted after Dispose must run Swift's implementation");
+            Assert.Null(late);
+
+            SwiftOverrideRegistry.EndCall(admitted);
+        }
+        Assert.True(handle.IsClosed);
+        SwiftOverrideRegistry.Revoke(id);
+    }
+
+    private static long NoCurrentId(IntPtr self) => 0;
+
+    [Fact]
+    public void DisposedPeerHeldOpenByAnOverrideCall_IsNoLongerTheInstancesPeer()
+    {
+        var ptr = new IntPtr(0x5150_0000);
+        var handle = new SwiftClassHandle<MockSwiftClass>(ptr);
+        ISwiftClassHandle owner = handle;
+        var peer = new object();
+        SwiftManagedPeerTable.Track(peer, handle);
+        Assert.True(SwiftManagedPeerTable.TryGet(ptr, out var tracked));
+        Assert.Same(peer, tracked);
+
+        // The exit guard keeps the mock pointer from reaching swift_release; Close, unlike the
+        // object's Dispose, leaves the release to it.
+        using (SwiftExitGuardTestScope.Enter(processExiting: true))
+        {
+            Assert.True(owner.TryEnterOverrideCall());
+            handle.Close();
+
+            Assert.False(handle.IsClosed);
+            Assert.False(SwiftManagedPeerTable.TryGet(ptr, out _),
+                "Swift handing the instance back must get a new wrapper, not the disposed peer");
+
+            owner.ExitOverrideCall();
+        }
+        Assert.True(handle.IsClosed);
+        GC.KeepAlive(peer);
+    }
+
+    [Fact]
+    public void ConcurrentOverrideCallsAndDispose_CloseExactlyOnceAfterTheLastCall()
+    {
+        for (var round = 0; round < 200; round++)
+        {
+            var handle = new SwiftClassHandle<MockSwiftClass>(IntPtr.Zero);
+            ISwiftClassHandle owner = handle;
+            var start = new Barrier(5);
+            var failures = 0;
+            var callers = new Thread[4];
+            for (var i = 0; i < callers.Length; i++)
+            {
+                callers[i] = new Thread(() =>
+                {
+                    start.SignalAndWait();
+                    for (var n = 0; n < 50; n++)
+                    {
+                        if (!owner.TryEnterOverrideCall())
+                            continue;
+                        // Inside an admitted call the handle is open, Dispose or not.
+                        if (!CanCall(handle))
+                            Interlocked.Increment(ref failures);
+                        owner.ExitOverrideCall();
+                    }
+                });
+                callers[i].Start();
+            }
+            start.SignalAndWait();
+            handle.Dispose();
+            foreach (var caller in callers)
+                caller.Join();
+
+            Assert.Equal(0, failures);
+            Assert.True(handle.IsClosed);
+        }
     }
 
     [Fact]

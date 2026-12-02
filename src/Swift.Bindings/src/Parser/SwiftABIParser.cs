@@ -130,6 +130,12 @@ namespace BindingsGeneration
         public int? ownership { get; set; }
         public bool? @implicit { get; set; }
         public bool? isFromExtension { get; set; }
+        // Set on a class, member or accessor exactly when the compiler lets code outside the module
+        // subclass or override it: `open`, and for a member, an `open` member of an `open` class (an
+        // `open` member of a `public` class reads false). Absent means false.
+        public bool? isOpen { get; set; }
+        // An initializer's kind: "Designated" or "Convenience".
+        public string? init_kind { get; set; }
         public string? funcSelfKind { get; set; }
         public string? usr { get; set; }
         // swift-api-digester sets this on a node whose declaration is NOT owned by the module
@@ -3304,6 +3310,7 @@ namespace BindingsGeneration
                 ModuleDecl = moduleDecl,
                 IsActor = isActor,
                 IsFinal = node.DeclAttributes?.Contains("Final") == true,
+                IsOpen = node.isOpen == true,
                 IsModuleInternal = IsNodeModuleInternal(node),
                 IsSpiProtected = IsNodeSpiProtected(node),
                 SuperclassUsr = node.superclassUsr,
@@ -3629,6 +3636,13 @@ namespace BindingsGeneration
                 IsBorrowing = node.funcSelfKind == "Borrowing",
                 IsFinal = node.DeclAttributes?.Contains("Final") == true,
                 IsOverride = node.overriding == true || node.DeclAttributes?.Contains("Override") == true,
+                IsOpen = node.isOpen == true,
+                InitializerKind = node.Kind != "Constructor" ? SwiftInitializerKind.NotAnInitializer
+                    : node.init_kind == "Convenience" || node.DeclAttributes?.Contains("Convenience") == true
+                        ? SwiftInitializerKind.Convenience
+                        : SwiftInitializerKind.Designated,
+                IsRequiredInitializer = node.Kind == "Constructor" && node.DeclAttributes?.Contains("Required") == true,
+                InitializerFailability = isFailable ? SwiftInitializerFailability.Failable : SwiftInitializerFailability.NonFailable,
                 IsImplicit = node.@implicit == true,
                 IsModuleInternal = IsNodeModuleInternal(node) ||
                     IsInternalFromSwiftInterface(parentDecl, node.PrintedName, node),
@@ -3928,6 +3942,17 @@ namespace BindingsGeneration
             // interface, so only a declared async marks the key.
             var availabilitySignature = ComputeAbiParamSignature(node, variadicParameters, markInOut: true,
                 markAsync: methodDecl.IsAsync && !methodDecl.IsAsyncByIsolation);
+
+            // An `init!` reads as an `init?` in the ABI descriptor; the interface tells them apart.
+            if (methodDecl.IsConstructor && methodDecl.IsFailable)
+            {
+                var initKey = parentDecl is TypeDecl initParent
+                    ? $"{BuildTypeQualifiedPath(initParent)}.{node.PrintedName}"
+                    : node.PrintedName;
+                if (_facts.ImplicitlyUnwrappedInitializers.Contains(MemberSignatureNormalizer.ComposeKey(initKey, availabilitySignature))
+                    || _facts.ImplicitlyUnwrappedInitializers.Contains(initKey))
+                    methodDecl.InitializerFailability = SwiftInitializerFailability.ImplicitlyUnwrapped;
+            }
 
             // Look up typed throws error type from swiftinterface data
             if (methodDecl.Throws)
@@ -4249,6 +4274,7 @@ namespace BindingsGeneration
                 // override stays on the property: the emitter reads a method's IsOverride as C# `override`.
                 IsOverride = parentDecl is ProtocolDecl && accessor.overriding == true,
                 IsFinal = accessor.DeclAttributes?.Contains("Final") == true,
+                IsOpen = accessor.isOpen == true,
             };
 
             // Apply member-level actor isolation to accessor methods
@@ -4319,6 +4345,7 @@ namespace BindingsGeneration
                 // override stays on the property: the emitter reads a method's IsOverride as C# `override`.
                 IsOverride = parentDecl is ProtocolDecl && accessor.overriding == true,
                 IsFinal = accessor.DeclAttributes?.Contains("Final") == true,
+                IsOpen = accessor.isOpen == true,
                 IsNonmutating = accessor.DeclAttributes?.Contains("NonMutating") == true,
             };
 
@@ -4361,6 +4388,7 @@ namespace BindingsGeneration
                 HasStorage = node.DeclAttributes is not null && Array.IndexOf(node.DeclAttributes, "HasStorage") != -1,
                 IsOverride = node.overriding == true || node.DeclAttributes?.Contains("Override") == true,
                 IsFinal = node.DeclAttributes?.Contains("Final") == true,
+                IsOpen = node.isOpen == true,
                 IsLazy = node.DeclAttributes?.Contains("Lazy") == true,
                 IsSpiProtected = IsNodeSpiProtected(node),
                 IsModuleInternal = IsNodeModuleInternal(node),
@@ -4585,7 +4613,9 @@ namespace BindingsGeneration
                 IsModuleInternal = IsNodeModuleInternal(node),
                 IsSpiProtected = IsNodeSpiProtected(node),
                 IsProtocolRequirement = node.protocolReq == true,
-                IsFromExtension = node.isFromExtension == true
+                IsFromExtension = node.isFromExtension == true,
+                IsFinal = node.DeclAttributes?.Contains("Final") == true,
+                IsOpen = node.isOpen == true
             };
             // Classify visibility from the ABI JSON attributes, exactly as methods and
             // properties do. An ABI-visible internal subscript is always @usableFromInline
@@ -4865,6 +4895,7 @@ namespace BindingsGeneration
                 IsOverride = parentDecl is ProtocolDecl && accessor.overriding == true,
                 IsAccessor = true,
                 IsFinal = accessor.DeclAttributes?.Contains("Final") == true,
+                IsOpen = accessor.isOpen == true,
             };
 
             return new GetAccessorDecl { Method = methodDecl };
@@ -4942,6 +4973,7 @@ namespace BindingsGeneration
                 IsOverride = parentDecl is ProtocolDecl && accessor.overriding == true,
                 IsAccessor = true,
                 IsFinal = accessor.DeclAttributes?.Contains("Final") == true,
+                IsOpen = accessor.isOpen == true,
                 IsNonmutating = accessor.DeclAttributes?.Contains("NonMutating") == true,
             };
 

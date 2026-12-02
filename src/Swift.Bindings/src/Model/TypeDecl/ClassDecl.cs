@@ -36,6 +36,13 @@ namespace BindingsGeneration
         public bool IsFinal { get; set; }
 
         /// <summary>
+        /// Whether the class is declared <c>open</c>: the ABI descriptor's <c>isOpen</c>. Only an open
+        /// class can be subclassed outside its module; a <c>public</c> class cannot, so none of its
+        /// members can be overridden from outside the module. See <see cref="SwiftOverridability"/>.
+        /// </summary>
+        public bool IsOpen { get; set; }
+
+        /// <summary>
         /// The USR (Unified Symbol Resolution) identifier of the direct superclass.
         /// Null for root classes. ObjC superclasses use "c:" prefix (e.g., "c:objc(cs)NSObject").
         /// Swift superclasses use "s:" prefix (e.g., "s:{len}{Module}{len}{ClassName}C").

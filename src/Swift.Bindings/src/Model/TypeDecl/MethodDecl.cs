@@ -37,6 +37,26 @@ namespace BindingsGeneration
         public bool IsFailable { get; set; } = false;
 
         /// <summary>
+        /// For an initializer, how it initializes: designated or convenience (the ABI descriptor's
+        /// <c>init_kind</c>). <see cref="SwiftInitializerKind.NotAnInitializer"/> on every other member.
+        /// </summary>
+        public SwiftInitializerKind InitializerKind { get; set; } = SwiftInitializerKind.NotAnInitializer;
+
+        /// <summary>
+        /// Whether the initializer is <c>required</c> (the ABI descriptor's <c>Required</c> attribute):
+        /// every subclass must provide it.
+        /// </summary>
+        public bool IsRequiredInitializer { get; set; } = false;
+
+        /// <summary>
+        /// For an initializer, whether and how it can fail: <c>init?</c>, or <c>init!</c>, whose result
+        /// Swift unwraps implicitly. The ABI descriptor prints both as an <c>Optional</c> result; only the
+        /// interface tells them apart (<c>ImplicitlyUnwrappedInitializers</c>).
+        /// <see cref="IsFailable"/> is true for both.
+        /// </summary>
+        public SwiftInitializerFailability InitializerFailability { get; set; } = SwiftInitializerFailability.NonFailable;
+
+        /// <summary>
         /// Signature of the method.
         /// </summary>
         public required List<ArgumentDecl> CSSignature { get; set; }
@@ -162,6 +182,47 @@ namespace BindingsGeneration
         /// Used to emit 'override' keyword on C# methods.
         /// </summary>
         public bool IsOverride { get; set; } = false;
+
+        /// <summary>
+        /// Whether the declaration is <c>open</c> as Swift sees it: the ABI descriptor's
+        /// <c>isOpen</c>, which the compiler sets only on a member that may be overridden outside its
+        /// module. Read <see cref="IsSwiftOverridable"/>, which also folds in the containing class,
+        /// <c>final</c> and extensions, rather than this alone.
+        /// </summary>
+        public bool IsOpen { get; set; } = false;
+
+        /// <summary>
+        /// Whether a subclass declared in this module overrides this method (set when the module's
+        /// classes are linked, <see cref="SwiftOverridability.MarkSameModuleOverrides"/>). Swift lets a
+        /// subclass in the defining module override a <c>public</c> member, so the C# projection of
+        /// such a member keeps a virtual slot for the bound subclass's <c>override</c> even though
+        /// nothing outside the module may override it.
+        /// </summary>
+        public bool IsOverriddenInModule { get; set; } = false;
+
+        /// <summary>
+        /// Whether code outside the defining module may override this member in Swift
+        /// (<see cref="SwiftOverridability.IsSwiftOverridable(MethodDecl)"/>).
+        /// </summary>
+        public bool IsSwiftOverridable => SwiftOverridability.IsSwiftOverridable(this);
+
+        /// <summary>
+        /// Emission result for a class instance method: whether its C# declaration carries an
+        /// overridable slot (<c>virtual</c>, or an <c>override</c> that is not sealed). Null when
+        /// it was not emitted as a class instance method. Persisted on
+        /// <see cref="EmittedClassMethod.HasVirtualSlot"/> so a binding of a subclass in another
+        /// generation pass knows whether a C# <c>override</c> of it compiles.
+        /// </summary>
+        public bool? EmittedWithVirtualSlot { get; set; }
+
+        /// <summary>
+        /// Emission result for a class method: a key for the C# parameter list its declaration was
+        /// written with, equal for two declarations exactly when C# overload identity reads their
+        /// parameter lists as one (built by the wrapper emitter's <c>BuildEmittedCSharpSignature</c>).
+        /// Together with <see cref="EmittedCSharpName"/> it tells a subclass's member whether it hides
+        /// this one in C#. Null when it was not emitted as a class method.
+        /// </summary>
+        public string? EmittedCSharpSignature { get; set; }
 
         /// <summary>
         /// Whether the declaration carries <c>@_disfavoredOverload</c> (the ABI JSON's

@@ -55,6 +55,12 @@ namespace BindingsGeneration
         private readonly bool useCascadeErrorCallback;
         private readonly SyncMethodPlan _syncPlan;
         private readonly ModuleEmissionContext _emissionContext;
+
+        /// <summary>
+        /// True once this constructor's native call was wired into C# override dispatch: the
+        /// constructor then activates dispatch as the last step of adopting the instance.
+        /// </summary>
+        private bool _overrideDispatchConstructor;
         private bool _needsUnsafeBody;
 
         /// <summary>
@@ -625,6 +631,11 @@ namespace BindingsGeneration
             EmitUnwrittenPayloadGuardEnd(csWriter, payloadWrittenFlag);
             EmitRawBufferFixedEnd(csWriter);
             EmitDisposeScopeRegistration(csWriter);
+            // Last: Swift reaches the C# overrides only once the generated constructor is done.
+            // A consumer constructor's own body still runs after it, as after a C# base
+            // constructor that calls a virtual member.
+            if (_overrideDispatchConstructor)
+                csWriter.WriteLine(ClassOverrideBridge.ActivationStatement);
             EmitInitFactoryReturn(csWriter);
             EmitStringInoutWritebackScopeEnd(csWriter);
 
@@ -1581,7 +1592,16 @@ namespace BindingsGeneration
         /// <param name="writer">The IndentedTextWriter instance.</param>
         private void EmitPInvokeCall(CSharpWriter csWriter)
         {
-            csWriter.WriteLine(_syncPlan.PInvokeCallStatement);
+            if (ClassOverrideBridge.TryRewriteCall(_env, _syncPlan.PInvokeCallStatement, _emissionContext, _emittingInitFactory, out var overrideLines))
+            {
+                foreach (var line in overrideLines)
+                    csWriter.WriteLine(line);
+                _overrideDispatchConstructor = _env.MethodDecl.IsConstructor;
+            }
+            else
+            {
+                csWriter.WriteLine(_syncPlan.PInvokeCallStatement);
+            }
             EmitConsumedArgumentTransfersCompleted(csWriter);
             if (_stringInoutWritebacks.Count > 0)
                 csWriter.WriteLine($"{_stringInoutCallCompletedName} = true;");

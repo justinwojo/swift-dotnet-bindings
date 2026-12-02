@@ -1897,6 +1897,97 @@ public class SwiftSyntaxInterfaceFactsProducerTests(SwiftSyntaxInterfaceFactsPro
         }
     }
 
+    #region Initializer failability — init! versus init?
+
+    [SkippableFact]
+    public void ImplicitlyUnwrappedInitializers_RecordsInitBangOnly()
+    {
+        var binaryPath = ResolveBinaryOrSkip(nameof(ImplicitlyUnwrappedInitializers_RecordsInitBangOnly));
+        var source = """
+            // swift-module-flags: -module-name Kit
+            open class Base {
+              public init!(bang: Swift.Int)
+              public init?(question: Swift.Int)
+              public init(plain: Swift.Int)
+              open class Inner {
+                public init!(nested: Swift.String)
+              }
+            }
+            extension Base {
+              public convenience init!(fromExtension: Swift.Double)
+            }
+            public struct Value {
+              public init!(raw: Swift.Int)
+            }
+            """;
+        var path = WriteTempFile(source);
+        try
+        {
+            var result = new SwiftSyntaxInterfaceFactsProducer(binaryPath).Produce(path, NullLogger.Instance);
+            Assert.Contains(InterfaceFactKind.ImplicitlyUnwrappedInitializers, result.CoveredFacts);
+            var keys = result.Facts.ImplicitlyUnwrappedInitializers!;
+            Assert.Contains("Base.init(bang:)", keys);
+            Assert.Contains("Base.Inner.init(nested:)", keys);
+            Assert.Contains("Base.init(fromExtension:)", keys);
+            Assert.Contains("Value.init(raw:)", keys);
+            Assert.DoesNotContain("Base.init(question:)", keys);
+            Assert.DoesNotContain("Base.init(plain:)", keys);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [SkippableFact]
+    public void ImplicitlyUnwrappedInitializers_OverloadsThatDisagree_KeyBySignature()
+    {
+        var binaryPath = ResolveBinaryOrSkip(nameof(ImplicitlyUnwrappedInitializers_OverloadsThatDisagree_KeyBySignature));
+        var source = """
+            // swift-module-flags: -module-name Kit
+            open class Base {
+              public init!(value: Swift.Int)
+              public init?(value: Swift.String)
+            }
+            """;
+        var path = WriteTempFile(source);
+        try
+        {
+            var keys = new SwiftSyntaxInterfaceFactsProducer(binaryPath).Produce(path, NullLogger.Instance)
+                .Facts.ImplicitlyUnwrappedInitializers!;
+            // The bare key would claim the init? overload too, so only the signature-keyed fact appears.
+            Assert.DoesNotContain("Base.init(value:)", keys);
+            Assert.Single(keys, k => k.StartsWith("Base.init(value:)|", StringComparison.Ordinal) && k.Contains("Int"));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [SkippableFact]
+    public void ImplicitlyUnwrappedInitializers_InOutAndAsyncOverloads_KeepTheirOwnKeys()
+    {
+        var binaryPath = ResolveBinaryOrSkip(nameof(ImplicitlyUnwrappedInitializers_InOutAndAsyncOverloads_KeepTheirOwnKeys));
+        // Swift overloads on `inout` and on `async`; each pair's `init!` must not be withheld by its
+        // `init?` sibling, nor claim it.
+        var source = """
+            // swift-module-flags: -module-name Kit
+            open class Base {
+              public init!(value: inout Swift.Int)
+              public init?(value: Swift.Int)
+              public init!(name: Swift.String) async
+              public init?(name: Swift.String)
+            }
+            """;
+        var path = WriteTempFile(source);
+        try
+        {
+            var keys = new SwiftSyntaxInterfaceFactsProducer(binaryPath).Produce(path, NullLogger.Instance)
+                .Facts.ImplicitlyUnwrappedInitializers!;
+            Assert.Equal(2, keys.Count);
+            Assert.Single(keys, k => k.StartsWith("Base.init(value:)|inout ", StringComparison.Ordinal));
+            Assert.Single(keys, k => k.StartsWith("Base.init(name:)|", StringComparison.Ordinal));
+        }
+        finally { File.Delete(path); }
+    }
+
+    #endregion
+
     #region Helpers
 
     /// <summary>

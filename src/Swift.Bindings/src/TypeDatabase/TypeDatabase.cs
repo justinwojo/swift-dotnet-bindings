@@ -581,13 +581,14 @@ namespace BindingsGeneration
                         // csharpName persists the post-NameProvider C# name so the verifier can
                         // compare names without recomputing renames it can't see. Empty (missing
                         // attribute on a legacy database that predates this field) means the
-                        // verifier should skip the C# name check — see CrossModuleAncestorHasMethod.
+                        // verifier should skip the C# name check — see CrossModuleAncestorMethodSlot.
                         var csharpName = methodNode.Attributes?["csharpName"]?.Value ?? string.Empty;
                         var paramTypesAttr = methodNode.Attributes?["paramTypes"]?.Value ?? string.Empty;
                         var paramTypes = paramTypesAttr.Length == 0
                             ? Array.Empty<string>()
                             : paramTypesAttr.Split('|');
-                        list.Add(new EmittedClassMethod(swiftName, csharpName, paramTypes));
+                        var hasVirtualSlot = methodNode.Attributes?["virtualSlot"]?.Value != "false";
+                        list.Add(new EmittedClassMethod(swiftName, csharpName, paramTypes, hasVirtualSlot));
                     }
                     emittedClassMethods = list;
                 }

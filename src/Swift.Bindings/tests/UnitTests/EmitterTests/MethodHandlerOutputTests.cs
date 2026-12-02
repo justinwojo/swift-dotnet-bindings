@@ -33,7 +33,7 @@ public class MethodHandlerOutputTests
         var (csOutput, _) = EmitMethod(method, typeDatabase);
 
         Assert.Contains("LibraryImport(\"/tmp/AsyncWrapper.dylib\"", csOutput);
-        Assert.Contains("public virtual Task<nint> FetchAsync(global::System.Threading.CancellationToken cancellationToken = default)", csOutput);
+        Assert.Contains("public Task<nint> FetchAsync(global::System.Threading.CancellationToken cancellationToken = default)", csOutput);
         Assert.Contains("return _tcs.Task;", csOutput);
     }
 
@@ -165,10 +165,10 @@ public class MethodHandlerOutputTests
         var (runCs, _) = EmitMethod(runMethod, typeDatabase);
         var (stopCs, _) = EmitMethod(stopMethod, typeDatabase);
 
-        Assert.Contains("public virtual Task<nint> RunAsync(", runCs);
+        Assert.Contains("public Task<nint> RunAsync(", runCs);
         Assert.Contains("return _tcs.Task;", runCs);
 
-        Assert.Contains("public virtual Task StopAsync(", stopCs);
+        Assert.Contains("public Task StopAsync(", stopCs);
     }
 
     [Fact]
@@ -221,7 +221,7 @@ public class MethodHandlerOutputTests
         var (csOutput, _) = EmitMethodWithSignatures(method, typeDatabase, emittedSignatures);
 
         // The sync method itself should still be emitted
-        Assert.Contains("public virtual void Collect(", csOutput);
+        Assert.Contains("public void Collect(", csOutput);
         // But the completion handler async wrapper should be skipped (collision)
         Assert.DoesNotContain("CollectAsync", csOutput);
     }
@@ -268,7 +268,7 @@ public class MethodHandlerOutputTests
         var (csOutput, _) = EmitMethodWithSignatures(method, typeDatabase, emittedSignatures);
 
         // Both the sync method and the async wrapper should be emitted
-        Assert.Contains("public virtual void Collect(", csOutput);
+        Assert.Contains("public void Collect(", csOutput);
         Assert.Contains("CollectAsync", csOutput);
     }
 
@@ -297,7 +297,7 @@ public class MethodHandlerOutputTests
         var (csOutput, _) = EmitMethodWithSignatures(
             method, typeDatabase, emittedSignatures, reservedShapes, emissionContext);
 
-        Assert.Contains("public virtual void Collect(", csOutput);
+        Assert.Contains("public void Collect(", csOutput);
         Assert.DoesNotContain("CollectAsync", csOutput);
         // The decline is reported, not silent.
         Assert.Contains(
@@ -462,7 +462,7 @@ public class MethodHandlerOutputTests
         var siblingProperties = new HashSet<string> { "Fetch" };
         var (csOutput, _) = EmitMethod(method, typeDatabase, siblingProperties);
 
-        Assert.Contains("public virtual nint FetchMethod()", csOutput);
+        Assert.Contains("public nint FetchMethod()", csOutput);
     }
 
     [Fact]
@@ -511,7 +511,7 @@ public class MethodHandlerOutputTests
 
         var (csOutput, _) = EmitMethod(method, typeDatabase);
 
-        Assert.Contains("public virtual nint Decode<T>()", csOutput);
+        Assert.Contains("public nint Decode<T>()", csOutput);
         Assert.Contains("where T : ISwiftObject, ILoadable", csOutput);
     }
 
@@ -618,7 +618,7 @@ public class MethodHandlerOutputTests
         var (csOutput, _) = EmitMethod(method, typeDatabase);
 
         Assert.Contains("[global::Swift.UnsupportedSwiftType(\"Unsupported closure fallback\",", csOutput);
-        Assert.Contains("public virtual TestModule.Box<object> GetBoxedHandler()", csOutput);
+        Assert.Contains("public TestModule.Box<object> GetBoxedHandler()", csOutput);
         // No projection for the result leaves only a one-word return slot to read it from, so the
         // member is declared, marked and throws rather than reading the value out of that slot.
         Assert.Contains("DiagnosticId = \"SB0009\"", csOutput);

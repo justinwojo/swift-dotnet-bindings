@@ -431,6 +431,47 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
+        public async Task Emit_EmittedClassMethods_VirtualSlot_RoundTrips_AndLegacyReadsAsSlot()
+        {
+            // A method the parent emitted without a virtual slot (a public, non-open Swift member)
+            // persists virtualSlot="false" so a child generated in another pass does not write an
+            // `override` against it (CS0506). A method with a slot writes no attribute, so databases
+            // written before the attribute existed read every method as having one.
+            var dir = CreateTempDir();
+            try
+            {
+                var module = new ModuleTypeDatabase("MyLib", "/fake/MyLib.dylib");
+                var swiftName = SwiftTypeName.FromModuleQualifiedName("MyLib.SlotParent");
+                var record = new TypeRecord
+                {
+                    CSharpTypeName = CSharpTypeName.FromNamespaceAndName("MyLib", "SlotParent"),
+                    SwiftTypeName = swiftName,
+                    MetadataAccessor = "$s5MyLib10SlotParentC",
+                    Flags = TypeRecordFlags.RequiresMemoryManagement,
+                    Kind = TypeRecordKind.Class,
+                    EmittedClassMethods = new List<EmittedClassMethod>
+                    {
+                        new("open", "Open", Array.Empty<string>()),
+                        new("closed", "Closed", Array.Empty<string>(), HasVirtualSlot: false),
+                    },
+                };
+                module.RegisterType(swiftName, record);
+
+                var path = ModuleDatabaseEmitter.Emit(module, dir, NullLogger.Instance);
+                var xml = File.ReadAllText(path!);
+                Assert.Single(System.Text.RegularExpressions.Regex.Matches(xml, "virtualSlot="));
+                Assert.Contains("virtualSlot=\"false\"", xml);
+
+                var typeDatabase = new TypeDatabase();
+                await typeDatabase.LoadModuleDatabaseFromFile(path!);
+                Assert.True(typeDatabase.TryGetTypeRecord(swiftName, out var loaded));
+                Assert.True(loaded!.EmittedClassMethods!.Single(m => m.SwiftName == "open").HasVirtualSlot);
+                Assert.False(loaded!.EmittedClassMethods!.Single(m => m.SwiftName == "closed").HasVirtualSlot);
+            }
+            finally { Directory.Delete(dir, true); }
+        }
+
+        [Fact]
         public async Task Emit_EmittedClassMethods_NullList_OmitsElement()
         {
             // Null EmittedClassMethods (non-class records, or class records that haven't run

@@ -282,6 +282,9 @@ public sealed class SwiftSyntaxInterfaceFactsProducer : IInterfaceFactsProducer
             TypedThrowsErrors = covered.Contains(InterfaceFactKind.TypedThrowsErrors)
                 ? new Dictionary<string, string>(parsed.Facts.TypedThrowsErrors ?? new Dictionary<string, string>())
                 : null,
+            ImplicitlyUnwrappedInitializers = covered.Contains(InterfaceFactKind.ImplicitlyUnwrappedInitializers)
+                ? new HashSet<string>(parsed.Facts.ImplicitlyUnwrappedInitializers ?? new List<string>(), StringComparer.Ordinal)
+                : null,
 
             // Type & member collection.
             PublicTypeNames = covered.Contains(InterfaceFactKind.PublicTypeNames)
@@ -541,6 +544,8 @@ public sealed class SwiftSyntaxInterfaceFactsProducer : IInterfaceFactsProducer
             throw new InvalidOperationException("SwiftInterfaceParser declared AvailabilityAnnotationPositions coverage but emitted null facts.availabilityAnnotationPositions.");
         if (covered.Contains(InterfaceFactKind.TypedThrowsErrors) && payload.TypedThrowsErrors is null)
             throw new InvalidOperationException("SwiftInterfaceParser declared TypedThrowsErrors coverage but emitted null facts.typedThrowsErrors.");
+        if (covered.Contains(InterfaceFactKind.ImplicitlyUnwrappedInitializers) && payload.ImplicitlyUnwrappedInitializers is null)
+            throw new InvalidOperationException("SwiftInterfaceParser declared ImplicitlyUnwrappedInitializers coverage but emitted null facts.implicitlyUnwrappedInitializers.");
 
         // Type & member collection.
         if (covered.Contains(InterfaceFactKind.PublicTypeNames) && payload.PublicTypeNames is null)

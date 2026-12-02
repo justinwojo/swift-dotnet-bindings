@@ -71,6 +71,7 @@ let (mainActorTypes, mainActorPositions) = MainActorWalker.parse(filePath: path,
 let actorIsolation = ActorIsolationWalker.parse(filePath: path, source: source)
 let availability = AvailabilityWalker.parse(filePath: path, source: source)
 let typedThrows = ThrowsWalker.parse(filePath: path, source: source)
+let implicitlyUnwrappedInitializers = InitializerFactsWalker.parse(filePath: path, source: source)
 
 let publicTypeNames = PublicTypeNamesWalker.parse(filePath: path, source: source)
 let memberCollection = MemberCollectionWalker.parse(filePath: path, source: source)
@@ -166,6 +167,8 @@ let output = ParserOutput(
         "AvailabilityAnnotationPositions",
         // Typed throws.
         "TypedThrowsErrors",
+        // Initializers declared `init!`.
+        "ImplicitlyUnwrappedInitializers",
         // Type & member collection.
         "PublicTypeNames",
         "InternalMemberKeys",
@@ -211,6 +214,7 @@ let output = ParserOutput(
         availabilityAnnotations: availability.availabilityAnnotations,
         availabilityAnnotationPositions: availability.availabilityAnnotationPositions,
         typedThrowsErrors: typedThrows,
+        implicitlyUnwrappedInitializers: implicitlyUnwrappedInitializers,
         publicTypeNames: publicTypeNames,
         internalMemberKeys: memberCollection.internalMemberKeys,
         publicMemberNames: memberCollection.publicMemberNames,

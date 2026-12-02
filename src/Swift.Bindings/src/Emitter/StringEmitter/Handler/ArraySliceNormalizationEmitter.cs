@@ -345,6 +345,10 @@ public static class ArraySliceNormalizationEmitter
         var wrapperEmitter = new WrapperEmitter(normalizedEnv, signatureHandler, fallbackInfo, emissionContext);
         wrapperEmitter.EmitMethod(csWriter, swiftWriter);
         PInvokeEmitter.EmitPInvoke(csWriter, normalizedEnv, signatureHandler);
+        // The module database and a subclass's override and hiding checks read the parsed
+        // declaration, so publish the clone's slot and C# parameter list.
+        methodDecl.EmittedWithVirtualSlot = normalizedMethodDecl.EmittedWithVirtualSlot;
+        methodDecl.EmittedCSharpSignature = normalizedMethodDecl.EmittedCSharpSignature;
 
         // The clone is an implementation detail. Publish its emitted shape on the authoritative
         // parsed declaration consumed by HandleBaseDecl, otherwise the API manifest
@@ -387,6 +391,11 @@ public static class ArraySliceNormalizationEmitter
             IsAccessor = original.IsAccessor,
             IsMutating = original.IsMutating,
             UsesWrapperLibrary = true,
+            // The clone is the member WrapperEmitter declares, so it carries the facts that decide
+            // whether its C# projection keeps an overridable slot (SwiftOverridability).
+            IsOpen = original.IsOpen,
+            IsOverriddenInModule = original.IsOverriddenInModule,
+            IsExtensionMethod = original.IsExtensionMethod,
         };
 
         // Deep-copy arguments, normalizing ArraySlice → Array where applicable

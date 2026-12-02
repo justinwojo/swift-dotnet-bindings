@@ -2080,8 +2080,9 @@ namespace BindingsGeneration
         /// it (by name, or by the superclass USR's umbrella-module name), and unlinks the members of any
         /// cycle. Runs in <see cref="ResolveClassHierarchy"/>, and before it wherever a pass needs the
         /// hierarchy earlier (the OS symbol floor inference resolves an override's call target through
-        /// the member whose vtable entry it reuses). Idempotent. Returns the module's classes by
-        /// module-qualified name.
+        /// the member whose vtable entry it reuses). Also marks the members a subclass of the module
+        /// overrides (<see cref="SwiftOverridability.MarkSameModuleOverrides"/>). Idempotent. Returns
+        /// the module's classes by module-qualified name.
         /// </summary>
         internal static Dictionary<string, ClassDecl> LinkSameModuleSuperclasses(IEnumerable<TypeDecl> typeDecls, ILogger? logger)
         {
@@ -2141,6 +2142,9 @@ namespace BindingsGeneration
                     participant.SwiftTypeName.ModuleQualifiedName);
                 participant.ResolvedSuperclass = null;
             }
+            // A subclass of this module may override a `public` member Swift keeps closed to other
+            // modules; the member's C# projection keeps a virtual slot for that override.
+            SwiftOverridability.MarkSameModuleOverrides(classesByName.Values);
             return classesByName;
         }
 

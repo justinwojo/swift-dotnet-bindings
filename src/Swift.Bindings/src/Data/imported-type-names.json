@@ -155,6 +155,7 @@
       "SwiftCollectionSource",
       "SwiftConcurrency",
       "SwiftConformance",
+      "SwiftDispatchedOverridesAttribute",
       "SwiftDispose",
       "SwiftDisposeScope",
       "SwiftDisposeScopeExtensions",
@@ -180,6 +181,7 @@
       "SwiftObjectRegistry",
       "SwiftOptionalCarrier16",
       "SwiftOptionalCarrier9",
+      "SwiftOverrides",
       "SwiftProtocolRegistry",
       "SwiftProxyImplCollectedEventArgs",
       "SwiftProxyImplCollectedException",
@@ -204,7 +206,8 @@
       "WeakSwiftReference"
     ],
     "Swift.Runtime.InteropServices": [
-      "SwiftMarshal"
+      "SwiftMarshal",
+      "SwiftOverrideRegistry"
     ],
     "System": [
       "AccessViolationException",

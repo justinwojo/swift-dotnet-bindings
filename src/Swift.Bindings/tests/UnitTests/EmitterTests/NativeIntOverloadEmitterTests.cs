@@ -190,6 +190,33 @@ public class NativeIntOverloadEmitterTests
         Assert.DoesNotContain("=>", output);
     }
 
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void TryEmitOverload_Constructor_RecordsTheChainedConstructorAndTheNarrowedPositions(bool failable, bool recorded)
+    {
+        // A class override bridge lists the chaining constructor beside the one it chains to; a
+        // failable initializer's static factory is no constructor a subclass can chain to.
+        var method = CreateMethod("init", MethodType.Instance,
+            returnType: TupleTypeSpec.Empty,
+            ("flag", "Swift.Bool"),
+            ("count", "Swift.Int"));
+        method.IsConstructor = true;
+        method.IsFailable = failable;
+        var context = new ModuleEmissionContext();
+
+        EmitMethodOverload(method, env => env.EmissionContext = context);
+
+        if (!recorded)
+        {
+            Assert.Empty(context.NativeIntConstructorForwarders);
+            return;
+        }
+        var (constructor, narrowed) = Assert.Single(context.NativeIntConstructorForwarders);
+        Assert.Same(method, constructor);
+        Assert.Equal(new[] { 1 }, narrowed);
+    }
+
     [Fact]
     public void TryEmitOverload_Constructor_UnsignedParam_EmitsUintOverload()
     {

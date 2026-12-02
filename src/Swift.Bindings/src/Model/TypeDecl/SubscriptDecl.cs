@@ -70,6 +70,23 @@ public record SubscriptDecl : BaseDecl
     public bool IsFromExtension { get; set; } = false;
 
     /// <summary>
+    /// Whether the subscript is declared <c>final</c> (the ABI descriptor's <c>Final</c> attribute).
+    /// </summary>
+    public bool IsFinal { get; set; } = false;
+
+    /// <summary>
+    /// Whether the subscript is <c>open</c> as Swift sees it (the ABI descriptor's <c>isOpen</c>).
+    /// Read <see cref="IsSwiftOverridable"/> rather than this alone.
+    /// </summary>
+    public bool IsOpen { get; set; } = false;
+
+    /// <summary>
+    /// Whether code outside the defining module may override this subscript in Swift
+    /// (<see cref="SwiftOverridability.IsSwiftOverridable(SubscriptDecl)"/>).
+    /// </summary>
+    public bool IsSwiftOverridable => SwiftOverridability.IsSwiftOverridable(this);
+
+    /// <summary>
     /// Whether this subscript has a getter.
     /// </summary>
     public bool HasGetter => Accessors.Any(a => a is GetAccessorDecl);

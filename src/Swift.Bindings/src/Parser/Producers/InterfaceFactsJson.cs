@@ -146,13 +146,17 @@ internal partial class InterfaceFactsJsonContext : JsonSerializerContext
 ///   share (<c>case rect(Int)</c> beside <c>case rect(width: Int)</c>). A v17 host records the last
 ///   case's labels under it, and the parser gives them to every case of the family the ABI printed
 ///   unlabeled, so <c>rect(_:)</c> would be named and called as <c>rect(width:)</c>.</item>
+/// <item><b>v19</b> — <c>implicitlyUnwrappedInitializers</c> records each <c>init!</c>, keyed like
+///   availability (<c>inout</c> and <c>async</c> marked). The ABI descriptor prints <c>init?</c> and <c>init!</c> alike, so a
+///   v18 host, which emits no such key, would leave every <c>init!</c> read as an <c>init?</c>
+///   with nothing to show the fact went missing.</item>
 /// </list>
 /// </summary>
 internal sealed class InterfaceFactsJson
 {
     /// <summary>Bump in lockstep with <c>kSchemaVersion</c> in
     /// <c>tools/SwiftInterfaceParser/Sources/SwiftInterfaceParser/Output.swift</c>.</summary>
-    public const int ExpectedSchemaVersion = 18;
+    public const int ExpectedSchemaVersion = 19;
 
     [JsonPropertyName("schemaVersion")]
     public int SchemaVersion { get; set; }
@@ -207,6 +211,10 @@ internal sealed class InterfaceFactsJsonPayload
     // Typed throws.
     [JsonPropertyName("typedThrowsErrors")]
     public Dictionary<string, string>? TypedThrowsErrors { get; set; }
+
+    // Initializers declared `init!`.
+    [JsonPropertyName("implicitlyUnwrappedInitializers")]
+    public List<string>? ImplicitlyUnwrappedInitializers { get; set; }
 
     // Type & member collection.
     [JsonPropertyName("publicTypeNames")]

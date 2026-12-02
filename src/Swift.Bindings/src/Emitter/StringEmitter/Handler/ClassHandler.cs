@@ -700,7 +700,8 @@ namespace BindingsGeneration
                         // dedup, so collisionIndex is always 0 for them).
                         var csharpName = method.EmittedCSharpName
                             ?? WrapperEmitter.ComputeMethodCSharpName(method, classDecl, typeDatabase);
-                        emitted.Add(new EmittedClassMethod(method.Name, csharpName, paramTypes));
+                        emitted.Add(new EmittedClassMethod(method.Name, csharpName, paramTypes,
+                            HasVirtualSlot: method.EmittedWithVirtualSlot ?? SwiftOverridability.ProjectsVirtualSlot(method)));
                     }
 
                     // Finding 47: emission-discovered facts are stamped through the sole sanctioned

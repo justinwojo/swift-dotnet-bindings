@@ -42,6 +42,33 @@ namespace BindingsGeneration
         public bool IsFinal { get; set; } = false;
 
         /// <summary>
+        /// Whether the property is <c>open</c> as Swift sees it (the ABI descriptor's <c>isOpen</c>).
+        /// Each accessor carries its own reading on its <see cref="MethodDecl.IsOpen"/>; an accessor
+        /// less visible than the property (<c>open private(set)</c>) is not in the descriptor at all.
+        /// Read <see cref="IsSwiftOverridable"/> rather than this alone.
+        /// </summary>
+        public bool IsOpen { get; set; } = false;
+
+        /// <summary>
+        /// Whether a subclass declared in this module overrides this property. See
+        /// <see cref="MethodDecl.IsOverriddenInModule"/>.
+        /// </summary>
+        public bool IsOverriddenInModule { get; set; } = false;
+
+        /// <summary>
+        /// Emission result for a class instance property: whether its C# declaration carries an
+        /// overridable slot (<c>virtual</c>, or an <c>override</c> that is not sealed). Null when it
+        /// was not emitted as a class instance property. See <see cref="MethodDecl.EmittedWithVirtualSlot"/>.
+        /// </summary>
+        public bool? EmittedWithVirtualSlot { get; set; }
+
+        /// <summary>
+        /// Whether code outside the defining module may override this property in Swift
+        /// (<see cref="SwiftOverridability.IsSwiftOverridable(PropertyDecl)"/>).
+        /// </summary>
+        public bool IsSwiftOverridable => SwiftOverridability.IsSwiftOverridable(this);
+
+        /// <summary>
         /// Whether this property is declared <c>lazy</c>. A lazy property's getter stores the value it
         /// computes on first read, so on a value type it takes self inout although the ABI descriptor
         /// does not mark the getter mutating.

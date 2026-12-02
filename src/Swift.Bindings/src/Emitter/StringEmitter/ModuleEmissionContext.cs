@@ -687,6 +687,33 @@ public sealed class ModuleEmissionContext
             ? list : null;
     }
 
+    // ==================== Class override dispatch ====================
+
+    private readonly List<ClassOverrideHook> _classOverrideHooks = new();
+
+    /// <summary>
+    /// The forward methods and constructors whose calls <see cref="ClassOverrideBridge"/> wired
+    /// into C# override dispatch, in emission order. The module emits the Swift bridge subclasses
+    /// and the C# dispatch members from them once every class has been emitted.
+    /// </summary>
+    internal IReadOnlyList<ClassOverrideHook> ClassOverrideHooks => _classOverrideHooks;
+
+    internal void RecordClassOverrideHook(ClassOverrideHook hook) => _classOverrideHooks.Add(hook);
+
+    private readonly List<(MethodDecl Constructor, IReadOnlyList<int> Narrowed)> _nativeIntConstructorForwarders = new();
+
+    /// <summary>
+    /// The constructors that received a native-integer convenience overload chaining to them, each
+    /// with the positions of the parameters the overload narrows. A subclass constructor reaching a
+    /// hooked constructor through the overload builds the same dispatching instance, so the module
+    /// lists the overload among the constructors SB1004 accepts.
+    /// </summary>
+    internal IReadOnlyList<(MethodDecl Constructor, IReadOnlyList<int> Narrowed)> NativeIntConstructorForwarders =>
+        _nativeIntConstructorForwarders;
+
+    internal void RecordNativeIntConstructorForwarder(MethodDecl constructor, IReadOnlyList<int> narrowed) =>
+        _nativeIntConstructorForwarders.Add((constructor, narrowed));
+
     // ==================== Protocol Extension Defaults Index ====================
 
     /// <summary>

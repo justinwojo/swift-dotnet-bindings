@@ -162,6 +162,26 @@ public class ArraySliceNormalizationEmitterTests
         Assert.Contains("encrypt", normalized.MangledName);
     }
 
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    public void TryEmit_ClassMember_KeepsAVirtualSlotExactlyWhenSwiftLetsItBeOverridden(
+        bool classIsOpen, bool methodIsOpen, bool expectVirtual)
+    {
+        // The normalized clone is the member WrapperEmitter declares, so it must carry the facts the
+        // slot decision reads, and the parsed declaration must learn the slot the module database records.
+        var (method, typeDatabase, _) = CreateMethodWithArraySlice("encrypt");
+        ((ClassDecl)method.ParentDecl!).IsOpen = classIsOpen;
+        method.IsOpen = methodIsOpen;
+
+        var (csOutput, _) = EmitMethod(method, typeDatabase);
+
+        Assert.Contains("public ", csOutput);
+        Assert.Equal(expectVirtual, csOutput.Contains("public virtual ", System.StringComparison.Ordinal));
+        Assert.Equal(expectVirtual, method.EmittedWithVirtualSlot);
+    }
+
     [Fact]
     public void NormalizeMethodDecl_PreservesThrows()
     {

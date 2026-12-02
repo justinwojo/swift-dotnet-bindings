@@ -103,7 +103,7 @@ partial class Build
     };
 
     const string ResilienceBoxFile = ResilienceModule + ".Types.KitchenBox.cs";
-    const string ResilienceBoxAccessor = "public virtual global::ResilienceKitchen.KitchenWidget? HostileWidget";
+    const string ResilienceBoxAccessor = "public global::ResilienceKitchen.KitchenWidget? HostileWidget";
     const string ResilienceBoxDeclaration = "public partial class KitchenBox<TElement> : global::Swift.Runtime.ISwiftObject, global::System.IDisposable, global::Swift.Runtime.IExistentialBoxable";
     const string ResilienceControlBoxDeclaration = "public partial class KitchenBox<TElement> : global::Swift.Runtime.ISwiftObject, global::System.IDisposable, IKitchenValue, global::Swift.Runtime.IExistentialBoxable";
     const string ResilienceBoxHostileSymbol = "KitchenBox_hostileWidget";

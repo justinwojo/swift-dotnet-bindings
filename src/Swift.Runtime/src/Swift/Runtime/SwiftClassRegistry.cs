@@ -277,7 +277,9 @@ internal static class SwiftManagedPeerTable
         peer = null;
         if (!entry.Peer.TryGetTarget(out var target) || !entry.Handle.TryGetTarget(out var handle))
             return false;
-        if (handle.IsClosed || handle.DangerousGetHandle() != instance)
+        // A disposed peer whose handle a call in progress still holds open is no longer the binding.
+        if (handle.IsClosed || handle is ISwiftClassHandle { IsDisposeRequested: true }
+            || handle.DangerousGetHandle() != instance)
             return false;
         peer = target;
         return true;

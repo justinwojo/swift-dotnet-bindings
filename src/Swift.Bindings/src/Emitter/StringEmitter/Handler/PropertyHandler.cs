@@ -947,29 +947,46 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
         bool suppressHidingWarnings = false;
         if (propertyDecl.ParentDecl is ClassDecl classParent && !propertyDecl.IsStatic)
         {
-            bool overridesEmittedAncestor = propertyDecl.IsOverride && WrapperEmitter.HasPropertyInResolvedAncestors(classParent, propertyDecl.Name);
-            var inherited = !overridesEmittedAncestor && classParent.IsObjCRooted
+            // C# binds an `override` to the nearest ancestor member of its C# name, which must be the
+            // Swift property this one overrides, with a slot. A nearer different member of the name
+            // (`Root.color` and `Middle.Color`) or a slotless target leaves this one hiding it instead.
+            var ancestorSlot = propertyDecl.IsOverride
+                ? WrapperEmitter.ResolveAncestorPropertySlot(classParent, propertyDecl, propertyName)
+                : WrapperEmitter.AncestorMethodSlot.None;
+            bool overridesEmittedAncestor = ancestorSlot == WrapperEmitter.AncestorMethodSlot.Overridable;
+            var inherited = ancestorSlot == WrapperEmitter.AncestorMethodSlot.None && classParent.IsObjCRooted
                 ? ObjCInheritedMemberSurface.ClassifyProperty(
                     propertyName, csTypeName, accessorsToEmit.OfType<SetAccessorDecl>().Any(), propertyDecl.IsOverride)
                 : ObjCInheritedMemberSurface.Disposition.None;
-            bool isSealed = classParent.IsFinal || propertyDecl.IsFinal;
+            // Only a property Swift lets a subclass override introduces an overridable C# slot: one
+            // an outside subclass may override (`open`), or one a subclass of this module overrides.
+            // An override keeps the slot it inherits, sealed only where Swift says `final` (of the
+            // property or its class).
+            bool projectsVirtualSlot = SwiftOverridability.ProjectsVirtualSlot(propertyDecl);
             if (overridesEmittedAncestor || inherited == ObjCInheritedMemberSurface.Disposition.Override)
             {
                 // Overriding NSObject's own member (Description, DebugDescription, ...) is what makes
                 // a call through an NSObject-typed reference, and NSObject.ToString, reach the Swift
                 // override instead of NSObject's implementation.
-                dispatchModifier = propertyDecl.IsFinal ? "sealed override " : "override ";
+                dispatchModifier = propertyDecl.IsFinal || classParent.IsFinal ? "sealed override " : "override ";
             }
             else
             {
-                if (!isSealed)
+                if (projectsVirtualSlot)
                     dispatchModifier = "virtual ";
-                if (WrapperEmitter.HidesRenamedAncestorProperty(classParent, propertyDecl, propertyName))
+                // Any member an ancestor emitted under this name is hidden by the property: another
+                // Swift property renamed onto it (a `recordTag` on class `RecordTag` becomes
+                // `RecordTagValue`, which a subclass's own `recordTagValue` also projects to), a method
+                // of the name, or the Swift property this one overrides where that has no slot.
+                // Without `new` it is CS0108, or CS0114 against a virtual member, errors that fail the
+                // whole binding. The members stay distinct, as they are in Swift.
+                if (WrapperEmitter.HidesAncestorMember(classParent, propertyName, csharpSignature: null))
                     dispatchModifier = "new " + dispatchModifier;
                 suppressHidingWarnings = inherited == ObjCInheritedMemberSurface.Disposition.Hide
                     || (propertyDecl.IsOverride && (classParent.IsObjCRooted || classParent.HasCrossModuleSwiftSuperclass))
                     || ObjCInheritedMemberSurface.InheritsUnknownObjCSurface(classParent);
             }
+            propertyDecl.EmittedWithVirtualSlot = dispatchModifier is "virtual " or "new virtual " or "override ";
         }
         else if (propertyDecl.ParentDecl is ClassDecl staticParent && propertyDecl.IsStatic && propertyDecl.IsOverride
             && WrapperEmitter.HasPropertyInResolvedAncestors(staticParent, propertyDecl.Name))
@@ -1092,13 +1109,13 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
             }
             AvailabilityAttributeEmitter.EmitAvailabilityAttributes(csWriter, propertyDecl, propertyDecl.ParentDecl, emitObsolete: true);
             // A hiding static override hides the ancestor's companion too, and so does a companion
-            // that meets an ancestor's renamed property's companion on one name.
+            // that meets a member an ancestor emitted under its name (another property's companion).
             // An instance property's own `new` says nothing about its companion: the ancestor's
-            // renamed property may have had none (an `Int32` under an `Int`), and `new` on a member
-            // that hides nothing is CS0109.
+            // property may have had none (an `Int32` under an `Int`), and `new` on a member that
+            // hides nothing is CS0109.
             var companionHiding = (propertyDecl.IsStatic && dispatchModifier == "new ")
                 || (propertyDecl.ParentDecl is ClassDecl hidingParent && !propertyDecl.IsStatic
-                    && WrapperEmitter.HidesRenamedAncestorProperty(hidingParent, propertyDecl, nativeCompanionName, nativeCompanion: true))
+                    && WrapperEmitter.HidesAncestorMember(hidingParent, nativeCompanionName, csharpSignature: null))
                 ? "new " : string.Empty;
             csWriter.WriteLine($"public {staticModifier}{companionHiding}{nativePropertyType} {nativeCompanionName}");
             csWriter.WriteLine("{");

@@ -40,6 +40,12 @@ namespace BindingsGeneration
         /// (e.g., "SwiftBindingsTestLib.ParseError").</summary>
         public required Dictionary<string, string> TypedThrowsErrors { get; init; }
 
+        /// <summary>Initializers declared <c>init!</c>, keyed like <see cref="TypedThrowsErrors"/>:
+        /// "QualifiedType.init(labels:)", with |normalizedParamSignature when overloads share the
+        /// printed name. A signature whose overloads disagree (<c>init?</c> beside <c>init!</c>) is
+        /// absent. The ABI descriptor prints <c>init?</c> and <c>init!</c> alike.</summary>
+        public required HashSet<string> ImplicitlyUnwrappedInitializers { get; init; }
+
         /// <summary>Per-enum-case associated-value labels. Key: "TypeName.caseName"
         /// (e.g., "Shape.circle"). Value: list of labels with <c>null</c> entries for
         /// unlabeled associated values.</summary>
@@ -410,6 +416,7 @@ namespace BindingsGeneration
             PublicMemberNames = new HashSet<string>(),
             ParameterNames = new Dictionary<string, List<string>>(),
             TypedThrowsErrors = new Dictionary<string, string>(),
+            ImplicitlyUnwrappedInitializers = new HashSet<string>(),
             EnumCaseLabels = new Dictionary<string, List<string?>>(),
             EnumCaseRawValues = new Dictionary<string, string>(),
             PublicTypeNames = new HashSet<string>(),

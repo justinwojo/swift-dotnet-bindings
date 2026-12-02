@@ -80,6 +80,9 @@ public enum InterfaceFactKind
     // the only evidence is a sibling `{getter}Tu` / `{getter}TjTu` symbol in the `.tbd`, so a
     // single TBD-parsing defect silently downgrades every `get async` property to sync.
     AsyncAccessorMembers,
+    // Keys of initializers declared `init!`, shaped like TypedThrowsErrors's. The ABI descriptor
+    // prints `init?` and `init!` alike (an `Optional` result), so only the interface tells them apart.
+    ImplicitlyUnwrappedInitializers,
 }
 
 internal static class InterfaceFactKindHelpers

@@ -23,6 +23,7 @@ public sealed record PartialSwiftInterfaceFacts
     public HashSet<string>? PublicMemberNames { get; init; }
     public Dictionary<string, List<string>>? ParameterNames { get; init; }
     public Dictionary<string, string>? TypedThrowsErrors { get; init; }
+    public HashSet<string>? ImplicitlyUnwrappedInitializers { get; init; }
     public Dictionary<string, List<string?>>? EnumCaseLabels { get; init; }
     public Dictionary<string, string>? EnumCaseRawValues { get; init; }
     public HashSet<string>? PublicTypeNames { get; init; }
