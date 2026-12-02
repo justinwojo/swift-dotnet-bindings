@@ -1291,7 +1291,18 @@ internal class MethodMarshalPlanBuilder
             // rather than left to the (wrong) "complex enum adopts → null cleanup" rule, which
             // otherwise orphans the source retain AND leaks the temp buffer (no finally emitted,
             // since WrapperEmitter only emits the finally when CleanupCode != null).
-            if (returnArg2.SwiftTypeSpec is NamedTypeSpec returnNts2)
+            // The opaque existential (`Any`) of a direct Swift-convention import: the container is
+            // the callee's +1. The cleanup owns it once the call has written it, so a throw between
+            // the call and the read (a generic inout writeback) still releases it; the return only
+            // borrows it (ExistentialContainer0.Unbox).
+            if (DirectSwiftCallLowering.ReturnsOpaqueExistentialIndirectly(_env))
+            {
+                swiftIndirectCleanup =
+                    "if (_cdeclResultLive) { global::Swift.Runtime.InteropServices.SwiftMarshal.DestroyWireBufferRetains((IntPtr)_cdeclBuf, TypeMetadata.GetExistentialTypeMetadata(0)); } " +
+                    "NativeMemory.Free(_cdeclBuf);";
+                swiftIndirectTracksResultLive = true;
+            }
+            else if (returnArg2.SwiftTypeSpec is NamedTypeSpec returnNts2)
             {
                 var returnProjection2 = s_projectionFactory.Project(returnNts2,
                     _env.NewProjectionContext(isParameter: false, genericContext: _genericContext,
@@ -1366,6 +1377,12 @@ internal class MethodMarshalPlanBuilder
                 && ProjectReturn(returnArg2) is OptionalProjection optionalReturnProjection2)
             {
                 allocTypeName2 = optionalReturnProjection2.MarshalFromSwiftType;
+            }
+            // The opaque existential (`Any`) projects to `object`, which has no Swift metadata: the
+            // buffer holds its container.
+            else if (DirectSwiftCallLowering.ReturnsOpaqueExistentialIndirectly(_env))
+            {
+                allocTypeName2 = "Swift.Runtime.ExistentialContainer0";
             }
 
             return new IndirectResultSetup
@@ -1641,7 +1658,9 @@ internal class MethodMarshalPlanBuilder
     /// </summary>
     private string BuildPInvokeCallStatement(string returnLocalName)
     {
-        var voidReturn = _env.MethodDecl.CSSignature.First().SwiftTypeSpec.IsEmptyTuple;
+        // A one-case frozen enum has no size: the direct Swift-convention import returns nothing.
+        var voidReturn = _env.MethodDecl.CSSignature.First().SwiftTypeSpec.IsEmptyTuple
+            || DirectSwiftCallLowering.ClassifySimpleEnumResult(_env) == DirectSimpleEnumCarrier.Absent;
         bool hasOptionalReturnBuffer = _env.BoundGenericsHandler.IsLargeOptionalReturn(_env.MethodDecl) &&
             (_env.MethodDecl.HasOptionalPointerWrapper || _env.MethodDecl.UsesWrapperLibrary);
         var returnPrefix = (_requiresIndirectResult || _requiresSwiftAsync || voidReturn || hasOptionalReturnBuffer) ? "" : $"var {returnLocalName} = ";

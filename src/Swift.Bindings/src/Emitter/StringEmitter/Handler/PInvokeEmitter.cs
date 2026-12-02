@@ -211,6 +211,12 @@ namespace BindingsGeneration
                         // @_cdecl: fall through to indirect result path below.
                         // Existential containers aren't C-representable — use resultPtr buffer.
                     }
+                    else if (DirectSwiftCallLowering.ReturnsOpaqueExistentialIndirectly(_env))
+                    {
+                        // The opaque existential (`Any`, markers only) comes back through the
+                        // indirect-result register, though its container is only four words: fall
+                        // through to the SwiftIndirectResult path below.
+                    }
                     else
                     {
                         // What Swift returns: the error box or a class-bound pair in registers,
@@ -392,15 +398,20 @@ namespace BindingsGeneration
                 return;
             }
 
-            // Simple enums: return the underlying integer type, cast back in the wrapper.
-            // Note: non-frozen simple enums technically use indirect return under resilient ABI
-            // when called via direct CallConvSwift (no wrapper/thunk). In practice, the thunk
-            // and @_cdecl wrapper gates ensure non-frozen enum accessors always get a wrapper,
-            // so this direct marshalling is safe. If a future SB0001 fallback path does hit
-            // a non-frozen enum, the thunk/wrapper gates should be extended to cover that case.
+            // Simple enums: return the underlying integer type, cast back in the wrapper. A direct
+            // Swift-convention import returns a frozen one as its tag width (the cast widens it;
+            // x86_64 leaves the bits above a one-byte tag unspecified) and a one-case frozen one as
+            // nothing. A non-frozen one comes back through the indirect-result register and never
+            // reaches here (MarshallingHelpers.IsTypeInherentlyIndirect).
             if (returnTypeRecord.Kind == TypeRecordKind.Enum && returnTypeRecord.Flags.HasFlag(TypeRecordFlags.SimpleEnum))
             {
-                SetReturnType(EnumHandler.GetCSharpEnumUnderlyingType(returnTypeRecord.RawValueTypeName));
+                var directResult = DirectSwiftCallLowering.ClassifySimpleEnumResult(_env);
+                if (directResult == DirectSimpleEnumCarrier.Absent)
+                    SetReturnType("void");
+                else if (directResult == DirectSimpleEnumCarrier.Tag)
+                    SetReturnType(DirectSwiftCallLowering.TagCarrierType(returnTypeRecord)!);
+                else
+                    SetReturnType(EnumHandler.GetCSharpEnumUnderlyingType(returnTypeRecord.RawValueTypeName));
                 return;
             }
 
@@ -674,6 +685,18 @@ namespace BindingsGeneration
                         var publicType = _env.ExistentialHandler.GetPublicExistentialType(protocolList);
                         if (_env.MethodDecl.UsesCdeclWrapper)
                             AddParameter(new MarshalledType.CdeclExistential(containerType, publicType), csName);
+                        else if (DirectSwiftCallLowering.PassesOpaqueExistentialByAddress(argument, protocolList, _env))
+                        {
+                            // The opaque existential (`Any`, markers only) is passed by address on the
+                            // Swift convention: the call hands over a container boxed before it.
+                            AddParameter(
+                                new MarshalledType.Existential(containerType, publicType)
+                                {
+                                    OpaqueByAddress = true,
+                                    HandedOverToCallee = CalleeArgumentOwnership.IsHandedOverToCallee(_env.MethodDecl, argument),
+                                },
+                                csName);
+                        }
                         else
                         {
                             // Resolve the proxy class name so MethodSignature can emit the wrap
@@ -901,15 +924,38 @@ namespace BindingsGeneration
 
                 // Enum values: simple enums (C# value types) use their underlying int type,
                 // complex enums use SafeHandle payload pointer.
-                // Note: non-frozen simple enums technically use indirect passing under resilient ABI
-                // when called via direct CallConvSwift. The thunk and @_cdecl wrapper gates ensure
-                // non-frozen enum params always get a wrapper, so direct marshalling is safe here.
+                // A direct Swift-convention import lowers a simple enum by what Swift passes, not by
+                // its C# type (DirectSwiftCallLowering.ClassifySimpleEnum): a non-frozen or inout one
+                // by address (the frozen-struct carrier below, through the enum's case codec; an inout
+                // one stored as its raw value by reference to the C# value), a frozen one as its tag
+                // width, and a one-case frozen one not at all.
                 if (argumentTypeRecord.Kind == TypeRecordKind.Enum)
                 {
                     if (argumentTypeRecord.Flags.HasFlag(TypeRecordFlags.SimpleEnum))
                     {
-                        // Simple enums are C# enum value types — pass as underlying int
-                        var underlyingType = EnumHandler.GetCSharpEnumUnderlyingType(argumentTypeRecord.RawValueTypeName);
+                        var directCarrier = DirectSwiftCallLowering.IsDirectSwiftCall(_env)
+                            ? DirectSwiftCallLowering.ClassifySimpleEnum(argumentTypeRecord, argument.IsInOut)
+                            : DirectSimpleEnumCarrier.UnderlyingValue;
+                        if (directCarrier == DirectSimpleEnumCarrier.Absent)
+                            continue;
+                        if (directCarrier == DirectSimpleEnumCarrier.ByAddress)
+                        {
+                            AddParameter(new MarshalledType.CdeclFrozenStruct(
+                                argumentTypeRecord.CSharpTypeName.FullyQualifiedName), csName);
+                            continue;
+                        }
+                        if (argument.IsInOut && DirectSwiftCallLowering.IsDirectSwiftCall(_env))
+                        {
+                            // Stored as its raw value, which the C# enum holds at the same width:
+                            // Swift reads and writes the caller's own value through the reference.
+                            AddParameter(argumentTypeRecord.CSharpTypeName.FullyQualifiedName, csName, inoutModifier);
+                            continue;
+                        }
+                        // Simple enums are C# enum value types — pass as underlying int, or as the
+                        // tag width a frozen enum has on the Swift convention.
+                        var underlyingType = directCarrier == DirectSimpleEnumCarrier.Tag
+                            ? DirectSwiftCallLowering.TagCarrierType(argumentTypeRecord)!
+                            : EnumHandler.GetCSharpEnumUnderlyingType(argumentTypeRecord.RawValueTypeName);
                         AddParameter(new MarshalledType.SimpleEnum(underlyingType, argumentTypeRecord.CSharpTypeName.FullyQualifiedName)
                         {
                             CaseFloorGuard = argumentTypeRecord.CaseFloorGuard,

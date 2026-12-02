@@ -1175,7 +1175,7 @@ public class MethodHandlerOutputTests
 
         // Bare Any uses ExistentialContainer0.Unbox() to convert the container to a C# object.
         // No proxy wrapping — bare Any has no protocols, so no proxy class.
-        Assert.Contains("ExistentialContainer0.Unbox(result)", csOutput);
+        Assert.Matches(@"ExistentialContainer0\.Unbox\(\w+\)", csOutput);
         Assert.DoesNotContain("Proxy(result)", csOutput);
     }
 

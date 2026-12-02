@@ -365,6 +365,9 @@ namespace BindingsGeneration
                 return;
             }
 
+            if (TryEmitDirectSwiftCallSpecialReturn(csWriter))
+                return;
+
             // Projection-based return — handles all return strategies (Direct, IndirectResult, OutBuffer)
             // via DetermineReturnStrategy(). Covers string, array, dictionary, optional, enum, class,
             // existential, ObjC bridged, native remapped, frozen-with-memory, non-frozen structs.
@@ -1108,6 +1111,38 @@ namespace BindingsGeneration
             }
 
             csWriter.WriteLine($"return {ReturnLocalName};");
+        }
+
+        /// <summary>
+        /// The results a direct Swift-convention import returns other than as their C# type
+        /// suggests (<see cref="DirectSwiftCallLowering"/>): a one-case frozen enum, which has no size,
+        /// so the call returns nothing and the result is the one case (declaration index 0); a
+        /// non-frozen enum, moved out of the indirect-result buffer through the enum's case codec
+        /// (a case this binding does not name may hold a reference, which the move releases before
+        /// the buffer is freed); and the opaque existential (<c>Any</c>), which comes back through
+        /// the indirect-result register as the callee's +1 container: the return borrows it, and the
+        /// indirect-result cleanup destroys it, also when a throw comes between the call and the read.
+        /// </summary>
+        private bool TryEmitDirectSwiftCallSpecialReturn(CSharpWriter csWriter)
+        {
+            if (DirectSwiftCallLowering.ClassifySimpleEnumResult(_env) == DirectSimpleEnumCarrier.Absent)
+            {
+                csWriter.WriteLine($"return ({_wrapperSignature.ReturnType})0;");
+                return true;
+            }
+            if (_requiresIndirectResult && DirectSwiftCallLowering.ClassifySimpleEnumResult(_env) == DirectSimpleEnumCarrier.ByAddress)
+            {
+                csWriter.WriteLine($"return SwiftMarshal.MarshalMovedValueFromSlot<{_wrapperSignature.ReturnType}>({SwiftIndirectResultName}.Value, {ReturnMetadataName});");
+                return true;
+            }
+            if (_requiresIndirectResult && DirectSwiftCallLowering.ReturnsOpaqueExistentialIndirectly(_env))
+            {
+                csWriter.WriteLine($"var {ExistentialResultName} = SwiftMarshal.MarshalFromSwift<Swift.Runtime.ExistentialContainer0>(new IntPtr({SwiftIndirectResultName}.Value));");
+                // Borrowed: the indirect-result cleanup destroys the container (MethodMarshalPlanBuilder).
+                csWriter.WriteLine($"return Swift.Runtime.ExistentialContainer0.Unbox({ExistentialResultName});");
+                return true;
+            }
+            return false;
         }
 
         /// <summary>

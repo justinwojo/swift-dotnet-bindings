@@ -66,6 +66,8 @@ namespace BindingsGeneration
         /// </summary>
         public string PInvokeSignatureString() => Type switch
         {
+            // The opaque existential (`Any`): the address of the container its lease boxed.
+            MarshalledType.Existential { OpaqueByAddress: true } => $"IntPtr {Name}",
             // Existential types: use container type in P/Invoke declaration
             MarshalledType.Existential(var containerType, _) => $"{modifier} {containerType} {Name}",
             // @_cdecl existential: pass as IntPtr (pointer to pinned container, matches UnsafeRawPointer in Swift)
@@ -257,6 +259,10 @@ namespace BindingsGeneration
                 // container read borrows the box; a consumed one is retained by a lease declared
                 // before the call (see ExistentialArgumentLease), so a throw before native entry
                 // rolls the retain back.
+                // The opaque existential (`Any`): the address of the container its lease boxed
+                // (see OpaqueExistentialArgument), which Swift takes by address.
+                { Type: MarshalledType.Existential { OpaqueByAddress: true } } =>
+                    $"{ExistentialArgumentLeaseName(parameter, leaseScope)}.Pointer",
                 { Type: MarshalledType.Existential existentialType } when existentialType.BoxedError =>
                     existentialType.HandedOverToCallee
                         ? $"{ExistentialArgumentLeaseName(parameter, leaseScope)}.Pointer"
@@ -476,6 +482,15 @@ namespace BindingsGeneration
             if (parameter.Type is not MarshalledType.Existential existentialType)
                 return null;
             var name = ExistentialArgumentLeaseName(parameter, leaseScope);
+            if (existentialType.OpaqueByAddress)
+            {
+                // Boxed into native memory before the call. A consuming callee takes the box, so the
+                // lease is completed straight after the call and then only frees the memory; a
+                // borrowing one leaves it to the lease to destroy.
+                return new ExistentialArgumentLease(name,
+                    $"using var {name} = global::Swift.Runtime.OpaqueExistentialArgument.Begin({parameter.Name});",
+                    CompletesOnNativeReturn: existentialType.HandedOverToCallee);
+            }
             if (existentialType.BoxedError)
             {
                 return existentialType.HandedOverToCallee

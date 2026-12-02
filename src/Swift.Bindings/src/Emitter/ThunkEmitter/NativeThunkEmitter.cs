@@ -733,9 +733,11 @@ public static class NativeThunkEmitter
                 // compile path would needlessly drop every frozen-enum-param setter/method to the
                 // @_cdecl wrapper. Non-frozen simple enums use the indirect resilient ABI and are
                 // correctly NOT matched here (they lack the Frozen flag).
+                // A one-case frozen enum is the exception: it has no size and takes no register.
                 if (record.Kind == TypeRecordKind.Enum
                     && record.Flags.HasFlag(TypeRecordFlags.SimpleEnum)
-                    && record.Flags.HasFlag(TypeRecordFlags.Frozen))
+                    && record.Flags.HasFlag(TypeRecordFlags.Frozen)
+                    && !DirectSwiftCallLowering.IsZeroSizeFrozenSimpleEnum(record))
                     continue;
             }
 
@@ -861,9 +863,10 @@ public static class NativeThunkEmitter
         // Frozen simple enums return in a single register — safe for tail call.
         // Non-frozen simple enums are returned indirectly (resilient ABI), so they
         // DO need bridging the thunk can't provide — fall through to return true.
+        // A one-case frozen enum returns nothing, so a register return would hand back garbage.
         if (record.Kind == TypeRecordKind.Enum && record.Flags.HasFlag(TypeRecordFlags.SimpleEnum)
             && record.Flags.HasFlag(TypeRecordFlags.Frozen))
-            return false;
+            return DirectSwiftCallLowering.IsZeroSizeFrozenSimpleEnum(record);
 
         // A frozen struct that reaches here has ALREADY failed TypeLowering (this method is only
         // consulted when LowerReturnType returned null), so its register file is unknown — even at

@@ -828,6 +828,68 @@ namespace BindingsGeneration.Tests
             Assert.False(NativeThunkEmitter.ShouldEmitThunk(env));
         }
 
+        // A frozen one-case enum has no size: Swift passes nothing for it and returns nothing
+        // (IR on arm64 and x86_64: the parameter is dropped, the result is `void`). The thunk maps
+        // one register per argument, so counting it would shift every later argument by one
+        // register, and a register return would hand back garbage. It declines to the @_cdecl
+        // wrapper, both with the measured size and with only the case count to go on.
+        [Theory]
+        [InlineData(0, 0, false)]
+        [InlineData(null, 1, false)]
+        [InlineData(1, 0, true)]
+        [InlineData(null, 2, true)]
+        public void ShouldEmitThunk_ZeroSizeFrozenEnumParam_Declines(int? inlineSize, int crossingSlotCount, bool eligible)
+        {
+            var db = new ThunkMockTypeDatabase(xcframeworkMode: true);
+            db.AddType("Test.Unit", ZeroSizeEnumRecord(inlineSize, crossingSlotCount));
+
+            var parentDecl = CreateClassDecl();
+            parentDecl.IsFinal = true;
+            var method = CreateMethodDecl(methodType: MethodType.Instance, parentDecl: parentDecl);
+            method.CSSignature = new List<ArgumentDecl>
+            {
+                MakeArg(TupleTypeSpec.Empty, ""),
+                MakeArg(new NamedTypeSpec("Swift.Int"), "first"),
+                MakeArg(new NamedTypeSpec("Test.Unit"), "unit"),
+                MakeArg(new NamedTypeSpec("Swift.Int"), "second"),
+            };
+
+            Assert.Equal(eligible, NativeThunkEmitter.ShouldEmitThunk(new MethodEnvironment(method, db)));
+        }
+
+        [Theory]
+        [InlineData(0, 0, false)]
+        [InlineData(null, 1, false)]
+        [InlineData(1, 0, true)]
+        [InlineData(null, 2, true)]
+        public void ShouldEmitThunk_ZeroSizeFrozenEnumReturn_Declines(int? inlineSize, int crossingSlotCount, bool eligible)
+        {
+            var db = new ThunkMockTypeDatabase(xcframeworkMode: true);
+            db.AddType("Test.Unit", ZeroSizeEnumRecord(inlineSize, crossingSlotCount));
+
+            var parentDecl = CreateClassDecl();
+            parentDecl.IsFinal = true;
+            var method = CreateMethodDecl(methodType: MethodType.Instance, parentDecl: parentDecl);
+            method.CSSignature = new List<ArgumentDecl>
+            {
+                MakeArg(new NamedTypeSpec("Test.Unit"), ""),
+                MakeArg(new NamedTypeSpec("Swift.Int"), "value"),
+            };
+
+            Assert.Equal(eligible, NativeThunkEmitter.ShouldEmitThunk(new MethodEnvironment(method, db)));
+        }
+
+        private static TypeRecord ZeroSizeEnumRecord(int? inlineSize, int crossingSlotCount) => new()
+        {
+            Kind = TypeRecordKind.Enum,
+            CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Test", "Unit"),
+            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("Test.Unit"),
+            MetadataAccessor = "$s4Test4UnitOMa",
+            Flags = TypeRecordFlags.Frozen | TypeRecordFlags.SimpleEnum,
+            InlineSize = inlineSize,
+            CrossingSlotCount = crossingSlotCount,
+        };
+
         [Fact]
         public void ShouldEmitThunk_NonFrozenStructGetterAccessor_ReturnsFalse()
         {

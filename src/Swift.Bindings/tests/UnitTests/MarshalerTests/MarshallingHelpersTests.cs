@@ -158,12 +158,12 @@ public class MarshallingHelpersTests
     }
 
     [Fact]
-    public void MethodRequiresIndirectResult_ExistentialReturn_ReturnsFalse()
+    public void MethodRequiresIndirectResult_BareAnyReturnOnADirectSwiftCall_ReturnsTrue()
     {
-        // Existential types (any Protocol) are passed via existential containers (IntPtr)
-        var existentialReturn = new ProtocolListTypeSpec();
-        var env = CreateMethodEnv(returnType: existentialReturn);
-        Assert.False(MarshallingHelpers.MethodRequiresIndirectResult(env));
+        // Swift returns the opaque existential (`Any`) through the indirect-result register,
+        // although its four-word container would fit the managed convention's registers.
+        var env = CreateMethodEnv(returnType: new ProtocolListTypeSpec());
+        Assert.True(MarshallingHelpers.MethodRequiresIndirectResult(env));
     }
 
     [Fact]

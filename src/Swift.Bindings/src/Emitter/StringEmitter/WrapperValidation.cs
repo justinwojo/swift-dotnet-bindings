@@ -1849,10 +1849,14 @@ public static class WrapperValidation
     /// model only holds for an indirectly passed struct when the caller hands over the address
     /// explicitly. The P/Invoke signature, the body's pointer setup and its unsafe context all key off
     /// this one predicate so the three cannot disagree.
+    /// <para>A simple enum a direct Swift-convention import takes by address (a non-frozen one, or any
+    /// <c>inout</c> one: <see cref="DirectSwiftCallLowering.PassesSimpleEnumByAddress"/>) rides the same
+    /// carrier: a buffer of the enum's runtime size, written and read back through its case codec.</para>
     /// </summary>
     public static bool PassesFrozenStructByAddress(ArgumentDecl arg, MethodEnvironment env)
         => (env.MethodDecl.UsesCdeclWrapper && IsNonPrimitiveFrozenStructParam(arg, env.TypeDatabase))
-            || (env.MethodDecl.UsesNativeThunk && NativeThunkEmitter.ForwardsParameterByAddress(arg, env.TypeDatabase));
+            || (env.MethodDecl.UsesNativeThunk && NativeThunkEmitter.ForwardsParameterByAddress(arg, env.TypeDatabase))
+            || DirectSwiftCallLowering.PassesSimpleEnumByAddress(arg, env);
 
     /// <summary>
     /// Per-param check: is this argument a non-primitive frozen struct?

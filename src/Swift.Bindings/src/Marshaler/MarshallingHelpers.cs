@@ -623,9 +623,12 @@ namespace BindingsGeneration
             if (returnType.SwiftTypeSpec is ClosureTypeSpec)
                 return false;
 
-            // Existential return types (protocol types) are passed via existential containers (IntPtr)
+            // Existential return types (protocol types) are passed via existential containers (IntPtr).
+            // The opaque existential (`Any`, markers only) is the exception on a direct
+            // Swift-convention import: Swift returns it through the indirect-result register,
+            // although its four-word container would fit the managed convention's registers.
             if (env.ExistentialHandler.IsExistential(returnType.SwiftTypeSpec))
-                return false;
+                return DirectSwiftCallLowering.ReturnsOpaqueExistentialIndirectly(env);
 
             // Optional<existential> return types: too large for register return via CallConvSwift.
             // When the @_cdecl path didn't catch this (e.g., flag timing), force indirect result.
@@ -693,14 +696,14 @@ namespace BindingsGeneration
             if (typeRecord.Kind == TypeRecordKind.Class)
                 return false;
 
-            // Simple enums are C# value types returned directly in registers.
-            // Note: non-frozen simple enums technically use indirect return under resilient ABI
-            // when called via direct CallConvSwift, but this is handled at the PInvokeEmitter
-            // level (which knows whether a wrapper is present). This general query returns false
-            // for all simple enums so that wrapper-protected paths aren't affected.
+            // Simple enums are C# value types returned directly in registers, except a non-frozen
+            // one on a direct Swift-convention import: its layout is resilient outside its module,
+            // so Swift returns it through the indirect-result register
+            // (DirectSwiftCallLowering.ClassifySimpleEnum). A @_cdecl wrapper or a native thunk
+            // returns every simple enum as a scalar.
             if (typeRecord.Kind == TypeRecordKind.Enum &&
                 (typeRecord.Flags & TypeRecordFlags.SimpleEnum) != 0)
-                return false;
+                return DirectSwiftCallLowering.ClassifySimpleEnumResult(env) == DirectSimpleEnumCarrier.ByAddress;
 
             // ObjC-bridgeable value types (e.g., URL) return as ObjC class pointers, not indirect result.
             if (IsObjCBridgeable(typeRecord))

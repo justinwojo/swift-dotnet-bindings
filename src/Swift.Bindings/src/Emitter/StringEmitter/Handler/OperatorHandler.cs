@@ -321,6 +321,22 @@ namespace BindingsGeneration
                     return false;
                 }
 
+                // A direct Swift-convention call moves some values other than as their C# type
+                // suggests (DirectSwiftCallLowering): a non-frozen or inout simple enum operand by the
+                // address of a buffer the ordinary body stages, a one-case frozen enum result as
+                // nothing, and an opaque existential (`Any`) result through the indirect-result
+                // register as an owned container. The operator body stages no such buffer and reads
+                // its result as the C# type, so it would name an undeclared local or read the wrong
+                // value.
+                if (!usesCdeclWrapper && DirectOperatorShapeTheBodyCannotCarry(methodEnv) is { } directShape)
+                {
+                    _logger.LogWarning($"Operator '{symbol}' {directShape} on a direct Swift-convention call, which the operator body does not stage — skipping.");
+                    ReportCollector.RecordMemberSkipped(operatorDecl, SkipReason.NonBlittableCallConvSwift,
+                        $"The operator {directShape}, which a direct Swift-convention call moves through memory or not at all, and its parent has no operator wrapper.");
+                    RollbackOperator();
+                    return false;
+                }
+
                 // A resilient platform value (Date, UUID, URLError.Code) projected onto a by-value
                 // carrier: Swift passes and returns it through memory, and an operator off the
                 // @_cdecl wrapper has no frame to move it there, so the call would hand Swift the
@@ -841,7 +857,12 @@ namespace BindingsGeneration
 
                 // A thrown error leaves the result buffer uninitialized: check before reading it.
                 callSite?.EmitCallSiteEpilogue(csWriter);
-                csWriter.WriteLine($"return SwiftMarshal.MarshalFromSwift<{returnType}>(new IntPtr({indirectResultName}.Value));");
+                // A non-frozen simple enum is moved out of the buffer: a case this binding does not
+                // name may hold a reference, which the read alone would leak when the buffer is freed.
+                if (methodEnv != null && DirectSwiftCallLowering.ClassifySimpleEnumResult(methodEnv) == DirectSimpleEnumCarrier.ByAddress)
+                    csWriter.WriteLine($"return SwiftMarshal.MarshalMovedValueFromSlot<{returnType}>({indirectResultName}.Value, {returnMetadataName});");
+                else
+                    csWriter.WriteLine($"return SwiftMarshal.MarshalFromSwift<{returnType}>(new IntPtr({indirectResultName}.Value));");
                 csWriter.Indent--;
                 csWriter.WriteLine("}");
                 if (transfersOwnership)
@@ -918,6 +939,24 @@ namespace BindingsGeneration
                 }
             }
             return true;
+        }
+
+        /// <summary>
+        /// The first shape of a direct Swift-convention operator the operator body does not carry, as
+        /// a phrase for the skip report, or null when it carries them all. A non-frozen enum result
+        /// is carried: the body's indirect-result path reads it out of its buffer.
+        /// </summary>
+        private static string? DirectOperatorShapeTheBodyCannotCarry(MethodEnvironment methodEnv)
+        {
+            if (!DirectSwiftCallLowering.IsDirectSwiftCall(methodEnv))
+                return null;
+            if (methodEnv.MethodDecl.CSSignature.Skip(1).Any(a => DirectSwiftCallLowering.PassesSimpleEnumByAddress(a, methodEnv)))
+                return "passes a simple enum by address";
+            if (DirectSwiftCallLowering.ClassifySimpleEnumResult(methodEnv) == DirectSimpleEnumCarrier.Absent)
+                return "returns a one-case frozen enum";
+            if (DirectSwiftCallLowering.ReturnsOpaqueExistentialIndirectly(methodEnv))
+                return "returns an opaque existential";
+            return null;
         }
 
         /// <summary>

@@ -167,6 +167,11 @@ public static class TypeLowering
                     // 8-byte value (which mis-describes the usual 1-byte enum).
                     if (!record.InlineSize.HasValue)
                         return null;
+                    // A one-case frozen enum has no size: swiftcc passes nothing for it and returns
+                    // nothing, so it is no register at all. The thunk's one-register-per-argument
+                    // model cannot drop it, so decline to the @_cdecl wrapper.
+                    if (DirectSwiftCallLowering.IsZeroSizeFrozenSimpleEnum(record))
+                        return null;
                     return new TypeLoweringResult(
                         new[] { new RegisterSlot(RegisterFile.Integer, 0, 8) },
                         IsIndirect: false,

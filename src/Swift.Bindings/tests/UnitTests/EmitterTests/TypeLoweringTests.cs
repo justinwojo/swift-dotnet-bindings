@@ -748,6 +748,29 @@ namespace BindingsGeneration.Tests
             Assert.Null(result);
         }
 
+        [Theory]
+        [InlineData(0, 0)]
+        public void LowerParameterType_ZeroSizeFrozenEnum_ReturnsNull(int? inlineSize, int crossingSlotCount)
+        {
+            // A frozen one-case enum has no size and takes no register. One integer slot would be
+            // a register Swift never reads, so the lowering declines.
+            var name = SwiftTypeName.FromModuleQualifiedName("MyLib.Unit");
+            var record = new TypeRecord
+            {
+                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("MyLib", "Unit"),
+                SwiftTypeName = name,
+                MetadataAccessor = "$s5MyLib4UnitO",
+                Flags = TypeRecordFlags.Frozen | TypeRecordFlags.SimpleEnum,
+                Kind = TypeRecordKind.Enum,
+                InlineSize = inlineSize,
+                CrossingSlotCount = crossingSlotCount,
+            };
+            var db = CreateTypeDbWithModule("MyLib", (name, record));
+
+            Assert.Null(TypeLowering.LowerParameterType(new NamedTypeSpec("MyLib.Unit"), db));
+            Assert.Null(TypeLowering.LowerReturnType(new NamedTypeSpec("MyLib.Unit"), db));
+        }
+
         [Fact]
         public void LowerReturnType_NonFrozenSimpleEnum_ReturnsNull()
         {

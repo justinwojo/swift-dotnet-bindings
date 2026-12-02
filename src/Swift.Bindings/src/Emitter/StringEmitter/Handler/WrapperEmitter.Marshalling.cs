@@ -1517,7 +1517,13 @@ namespace BindingsGeneration
                     // for every concrete inout; this is the readback half for blittable frozen structs.
                     // Primitives need no readback (their P/Invoke takes `ref value` directly); frozen
                     // structs with ref fields share the caller's Payload buffer in place (handled above).
-                    if (argument.IsInOut)
+                    // A simple enum is moved out of its buffer instead: the callee may store a case
+                    // this binding does not name, which can hold a reference the stack buffer would
+                    // otherwise drop.
+                    if (argument.IsInOut && DirectSwiftCallLowering.IsSimpleEnum(typeRecord))
+                        _cdeclFrozenStructInoutWritebacks.Add(
+                            $"{csName} = SwiftMarshal.MarshalMovedValueFromSlot<{csTypeName}>({csName}Buffer, {csName}Metadata);");
+                    else if (argument.IsInOut)
                         _cdeclFrozenStructInoutWritebacks.Add(
                             $"{csName} = SwiftMarshal.MarshalFromSwift<{csTypeName}>({csName}Ptr);");
                 }

@@ -71,6 +71,15 @@ public abstract record MarshalledType
         /// owned hand-over retains the box, which is the count the callee releases.
         /// </summary>
         public bool BoxedError { get; init; }
+
+        /// <summary>
+        /// True for the opaque existential (<c>Any</c>, or markers only), which Swift takes by
+        /// address on every route. The declared parameter type is <c>IntPtr</c> and the argument is
+        /// the address of a container the <c>OpaqueExistentialArgument</c> lease boxed before the
+        /// call (<see cref="DirectSwiftCallLowering.PassesOpaqueExistentialByAddress"/>); its four
+        /// words passed by value would cross in registers.
+        /// </summary>
+        public bool OpaqueByAddress { get; init; }
     }
 
     /// <summary>Existential protocol type marshalled via ref (pointer) for @_cdecl wrappers.</summary>
