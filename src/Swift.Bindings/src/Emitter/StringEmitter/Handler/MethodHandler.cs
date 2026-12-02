@@ -46,8 +46,10 @@ namespace BindingsGeneration
         {
             // Async constructors fall through to MethodHandler for static CreateAsync() factory emission.
             // Failable constructors (init?) are handled here via EmitFailableFactory().
+            // Enum initializers come here only from the class projection of a payload enum, which
+            // hands over just the initializers it binds this way (EnumHandler.ConstructorPathInitializers).
             return decl is MethodDecl methodDecl && methodDecl.IsConstructor && !methodDecl.IsAsync &&
-                   (decl.ParentDecl is StructDecl || decl.ParentDecl is ClassDecl);
+                   (decl.ParentDecl is StructDecl || decl.ParentDecl is ClassDecl || decl.ParentDecl is EnumDecl);
         }
 
         /// <summary>
@@ -418,7 +420,9 @@ namespace BindingsGeneration
             // Class constructors: allocating init returns pointer in x0 (no indirect result).
             // Thunk puts metatype in x20 via metadata accessor. P/Invoke returns IntPtr.
             string? originalMangledNameForCtorThunk = null;
-            if (NativeThunkEmitter.ShouldEmitThunk(methodEnv))
+            // An enum initializer writes an enum value into the instance's payload buffer; the
+            // @_cdecl wrapper is the route built for that (the struct convention), so enums skip the thunk.
+            if (methodEnv.ParentDecl is not EnumDecl && NativeThunkEmitter.ShouldEmitThunk(methodEnv))
             {
                 var parentType_ = methodEnv.ParentDecl as TypeDecl;
                 string moduleName = parentType_?.SwiftTypeName.Module ?? "";
@@ -571,6 +575,23 @@ namespace BindingsGeneration
                 UnsupportedCommentEmitter.EmitMemberSkipped(csWriter, methodEnv.MethodDecl.Name, BindingItemKind.Method,
                     SkipReason.NonCopyableWithoutMoveCapableRoute,
                     $"'{ncOffending}' is consumed but no wrapper is emitted to move it",
+                    containingDecl: methodEnv.MethodDecl.ParentDecl);
+                return;
+            }
+
+            // An enum initializer has one route: the @_cdecl constructor wrapper, which initializes
+            // the enum value in the instance's payload buffer. A direct Swift-convention call is not
+            // set up for an enum result, so an initializer the wrapper declines is reported skipped.
+            if (methodEnv.ParentDecl is EnumDecl && !methodEnv.MethodDecl.UsesCdeclConstructorWrapper)
+            {
+                var declined = ConstructorWrapperEmitter.EvaluateWrapperEligibility(methodEnv).Reason ?? "wrapper_declined";
+                _logger.LogInformation("Skipping enum initializer {Name}: its constructor wrapper was declined ({Reason}).",
+                    methodEnv.MethodDecl.Name, declined);
+                ReportCollector.RecordMemberSkipped(methodEnv.MethodDecl, SkipReason.UnsupportedSignature,
+                    $"Enum initializer has no constructor wrapper ({declined}), and an enum result has no direct Swift-convention route.");
+                UnsupportedCommentEmitter.EmitMemberSkipped(csWriter, methodEnv.MethodDecl.Name,
+                    BindingItemKind.Method, SkipReason.UnsupportedSignature,
+                    $"enum initializer without a constructor wrapper ({declined})",
                     containingDecl: methodEnv.MethodDecl.ParentDecl);
                 return;
             }
@@ -847,7 +868,8 @@ namespace BindingsGeneration
                     // PInvokeHelperContext deduplicates by method name; for inline, use shared factory set.
                     var typeKey = methodEnv.ParentDecl is TypeDecl td ? td.SwiftTypeName?.ToString() ?? methodEnv.ParentDecl.Name : methodEnv.ParentDecl.Name;
                     if (!isClassCdeclFailable &&
-                        (methodEnv.PInvokeHelperContext != null || _emittedOptionalAccessorForTypes.Add(typeKey)))
+                        (methodEnv.PInvokeHelperContext != null || (_emittedOptionalAccessorForTypes.Add(typeKey)
+                            && context.GetEmissionContext()?.TryAddOptionalMetadataAccessorPInvoke(typeKey) != false)))
                     {
                         wrapperEmitter.EmitOptionalMetadataAccessorPInvoke(csWriter);
                     }

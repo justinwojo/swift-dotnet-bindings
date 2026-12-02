@@ -200,6 +200,9 @@ namespace BindingsGeneration
                     });
                     return;
                 }
+                // An initializer's failable factory in the same class may declare it too.
+                if (ctx?.TryAddOptionalMetadataAccessorPInvoke(enumDecl.SwiftTypeName.ToString()) == false)
+                    return;
                 csWriter.WriteLine("// SwiftOptional metadata accessor from Swift stdlib");
                 PInvokeEmitHelper.EmitDeclaration(csWriter, new PInvokeEmissionInfo
                 {
@@ -297,7 +300,7 @@ namespace BindingsGeneration
                 csWriter.WriteLine("}");
                 csWriter.WriteLine("IntPtr enumBuffer = (IntPtr)NativeMemory.Alloc(enumMetadata.Size);");
                 csWriter.WriteLine("enumMetadata.ValueWitnessTable->InitializeWithCopy((void*)enumBuffer, &optional, enumMetadata);");
-                csWriter.WriteLine($"var result = new {enumTypeName}();");
+                csWriter.WriteLine($"var result = new {enumTypeName}(default(global::System.ValueTuple));");
                 csWriter.WriteLine($"result._payload = new SwiftSafeHandle<{enumTypeName}>(enumBuffer);");
                 csWriter.WriteLine("return result;");
                 csWriter.Indent--;
@@ -361,7 +364,7 @@ namespace BindingsGeneration
                     csWriter.WriteLine("return null;");
                     csWriter.Indent--;
                     csWriter.WriteLine("}");
-                    csWriter.WriteLine($"var result = new {enumTypeName}();");
+                    csWriter.WriteLine($"var result = new {enumTypeName}(default(global::System.ValueTuple));");
                     csWriter.WriteLine($"result._payload = new SwiftSafeHandle<{enumTypeName}>(resultPtr);");
                     csWriter.WriteLine("return result;");
                     csWriter.Indent--;
@@ -391,7 +394,7 @@ namespace BindingsGeneration
                     csWriter.WriteLine("return null;");
                     csWriter.Indent--;
                     csWriter.WriteLine("}");
-                    csWriter.WriteLine($"var result = new {enumTypeName}();");
+                    csWriter.WriteLine($"var result = new {enumTypeName}(default(global::System.ValueTuple));");
                     csWriter.WriteLine($"result._payload = new SwiftSafeHandle<{enumTypeName}>(resultPtr);");
                     csWriter.WriteLine("return result;");
                     csWriter.Indent--;
@@ -491,7 +494,7 @@ namespace BindingsGeneration
                 csWriter.WriteLine("IntPtr enumBuffer = (IntPtr)NativeMemory.Alloc(enumMetadata.Size);");
                 csWriter.WriteLine("enumMetadata.ValueWitnessTable->InitializeWithCopy((void*)enumBuffer, resultBuffer, enumMetadata);");
                 csWriter.WriteLine();
-                csWriter.WriteLine($"var result = new {enumTypeName}();");
+                csWriter.WriteLine($"var result = new {enumTypeName}(default(global::System.ValueTuple));");
                 csWriter.WriteLine($"result._payload = new SwiftSafeHandle<{enumTypeName}>(enumBuffer);");
                 csWriter.WriteLine("return result;");
 
@@ -610,7 +613,7 @@ namespace BindingsGeneration
                         csWriter.WriteLine("{");
                         csWriter.Indent++;
                         csWriter.WriteLine($"IntPtr ptr = {caseByIndexCall};");
-                        csWriter.WriteLine($"var result = new {enumTypeName}();");
+                        csWriter.WriteLine($"var result = new {enumTypeName}(default(global::System.ValueTuple));");
                         csWriter.WriteLine($"result._payload = new SwiftSafeHandle<{enumTypeName}>(ptr);");
                         csWriter.WriteLine("result._isCachedSingleton = true;");
                         csWriter.WriteLine("return result;");
@@ -638,7 +641,7 @@ namespace BindingsGeneration
                         csWriter.Indent++;
                         EmitCaseAccessorGuard(csWriter, caseDecl, enumDecl, $"{enumTypeName}.{capitalizedName}");
                         csWriter.WriteLine($"IntPtr ptr = {caseByIndexCall};");
-                        csWriter.WriteLine($"var result = new {enumTypeName}();");
+                        csWriter.WriteLine($"var result = new {enumTypeName}(default(global::System.ValueTuple));");
                         csWriter.WriteLine($"result._payload = new SwiftSafeHandle<{enumTypeName}>(ptr);");
                         csWriter.WriteLine("return result;");
                         csWriter.Indent--;

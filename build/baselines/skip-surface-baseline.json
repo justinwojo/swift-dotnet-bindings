@@ -286,6 +286,12 @@
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
+      "reason": "method \u0027FrozenInitShape.init\u0027 \u2014 synthesized Codable member pruned by design (Synthesized Codable member (Encoder/Decoder are unresolvable existential protocols).)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
       "reason": "method \u0027FrozenTokenDesk.inspect\u0027 \u2014 signature names a type this binding does not emit (Method signature references \u0027SwiftBindingsTestLib.FrozenPlainToken\u0027, a type this binding does not emit (see that type\u0027s own skip row) in \u0027SwiftBindingsTestLib.FrozenPlainToken\u0027.)",
       "count": 1
     },
@@ -544,31 +550,7 @@
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
-      "reason": "method \u0027PayloadInitEvent.init(_:)\u0027 \u2014 no handler for this declaration kind (Swift initializer \u0027init(_:)\u0027 is not bound: the constructor path serves struct and class parents, not an enum.)",
-      "count": 1
-    },
-    {
-      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
-      "marker": "Unsupported",
-      "reason": "method \u0027PayloadInitEvent.init(from:)\u0027 \u2014 no handler for this declaration kind (Swift initializer \u0027init(from:)\u0027 is not bound: the constructor path serves struct and class parents, not an enum.)",
-      "count": 1
-    },
-    {
-      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
-      "marker": "Unsupported",
-      "reason": "method \u0027PayloadInitEvent.init(parsing:)\u0027 \u2014 no handler for this declaration kind (Swift initializer \u0027init(parsing:)\u0027 is not bound: the constructor path serves struct and class parents, not an enum.)",
-      "count": 1
-    },
-    {
-      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
-      "marker": "Unsupported",
-      "reason": "method \u0027PayloadInitEvent.init(rawValue:)\u0027 \u2014 no handler for this declaration kind (Swift initializer \u0027init(rawValue:)\u0027 is not bound: the constructor path serves struct and class parents, not an enum.)",
-      "count": 1
-    },
-    {
-      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
-      "marker": "Unsupported",
-      "reason": "method \u0027PayloadInitEvent.init?(code:)\u0027 \u2014 no handler for this declaration kind (Swift initializer \u0027init?(code:)\u0027 is not bound: the constructor path serves struct and class parents, not an enum.)",
+      "reason": "method \u0027PayloadInitEvent.init\u0027 \u2014 synthesized Codable member pruned by design (Synthesized Codable member (Encoder/Decoder are unresolvable existential protocols).)",
       "count": 1
     },
     {
@@ -635,6 +617,18 @@
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
       "reason": "method \u0027PublicHostWithInternalMembers.registerCarrier\u0027 \u2014 ModuleInternal (Not public in the module\u0027s public Swift interface (internal, @usableFromInline internal or unavailable): the member is not projected as public API.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027RawInitLevel.init(parsing:)\u0027 \u2014 no handler for this declaration kind (Swift initializer \u0027init(parsing:)\u0027 is not bound: the enum is bound as a C# enum, and its extension class has no route for a Swift error.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027RawInitPermission.init\u0027 \u2014 synthesized Codable member pruned by design (Synthesized Codable member (Encoder/Decoder are unresolvable existential protocols).)",
       "count": 1
     },
     {

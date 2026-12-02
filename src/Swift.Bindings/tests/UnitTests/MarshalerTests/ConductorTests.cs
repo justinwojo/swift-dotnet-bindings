@@ -394,9 +394,10 @@ public class ConductorTests
     }
 
     [Fact]
-    public void TryGetMethodHandler_ConstructorOnEnum_ReturnsMethodHandler()
+    public void TryGetMethodHandler_ConstructorOnEnum_ReturnsConstructorHandler()
     {
-        // EnumDecl is not StructDecl, so constructor on enum skips ConstructorHandler.
+        // An enum projected as a class binds its initializers through the constructor path, as a
+        // struct does (the enum handler hands over only the ones that take it).
         var enumDecl = CreateEnumDecl();
         var ctorDecl = CreateMethodDecl(
             name: "init",
@@ -406,7 +407,7 @@ public class ConductorTests
         var result = _conductor.TryGetMethodHandler(ctorDecl, out var handler);
 
         Assert.True(result);
-        Assert.IsType<MethodHandler>(handler);
+        Assert.IsType<ConstructorHandler>(handler);
     }
 
     #endregion

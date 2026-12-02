@@ -71,9 +71,10 @@ public static class SwiftDefaultValueMapper
             return cleaned;
         }
 
-        // String literals
+        // String literals: C# reads a one-line literal the same way only when its escapes mean
+        // the same thing in both languages (no interpolation, no \u{…}, not multi-line or raw).
         if (expr.StartsWith("\"") && expr.EndsWith("\""))
-            return expr;
+            return IsPortableStringLiteral(expr) ? expr : null;
 
         // .none on Optional type → nil
         if (expr == ".none" && IsOptionalType(paramTypeSpec))
@@ -89,6 +90,30 @@ public static class SwiftDefaultValueMapper
 
         // Everything else (struct ctors, static props, arrays, dict literals, function calls) → unmappable
         return null;
+    }
+
+    /// <summary>
+    /// True for a one-line Swift string literal whose every escape (<c>\0 \\ \t \n \r \" \'</c>)
+    /// C# reads as the same character. Interpolation (<c>\(…)</c>), <c>\u{…}</c>, multi-line
+    /// (<c>"""</c>) and raw (<c>#"…"#</c>) literals are Swift's own.
+    /// </summary>
+    private static bool IsPortableStringLiteral(string literal)
+    {
+        if (literal.Length < 2 || literal.StartsWith("\"\"\"", StringComparison.Ordinal))
+            return false;
+        for (var i = 1; i < literal.Length - 1; i++)
+        {
+            var c = literal[i];
+            // A raw line break (C# also ends a line at U+0085, U+2028 and U+2029) or a bare quote.
+            if (c is '\n' or '\r' or '\u0085' or '\u2028' or '\u2029' or '"')
+                return false;
+            if (c != '\\')
+                continue;
+            i++;
+            if (i >= literal.Length - 1 || "0\\tnr\"'".IndexOf(literal[i]) < 0)
+                return false;
+        }
+        return true;
     }
 
     private static string? MapNil(

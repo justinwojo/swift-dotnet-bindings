@@ -114,6 +114,13 @@ public record IndirectResultSetup
     public required string AllocationCode { get; init; }
 
     /// <summary>
+    /// True when <see cref="AllocationCode"/> hands the result buffer to the instance's owning
+    /// <c>_payload</c> handle before Swift has written it, so every exit on which Swift does not
+    /// write it must keep that handle from destroying the unwritten bytes.
+    /// </summary>
+    public bool AllocatesOwningPayload { get; init; }
+
+    /// <summary>
     /// Cleanup code emitted after reading the return value (e.g., NativeMemory.Free).
     /// Null when no cleanup is needed (stack-based SwiftIndirectResult, constructor paths).
     /// </summary>

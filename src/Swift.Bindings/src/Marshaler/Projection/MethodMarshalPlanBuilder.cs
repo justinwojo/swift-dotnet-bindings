@@ -783,7 +783,8 @@ internal class MethodMarshalPlanBuilder
                     AllocationCode = $$"""
                         _payload = new SwiftSafeHandle<{{safeHandleTypeName}}>((IntPtr)NativeMemory.Alloc(_payloadSize));
                         var {{_env.SyntheticLocals.ResultPtr}} = _payload.DangerousGetHandle();
-                        """
+                        """,
+                    AllocatesOwningPayload = true,
                 };
             }
 
@@ -794,7 +795,8 @@ internal class MethodMarshalPlanBuilder
                 AllocationCode = $$"""
                     _payload = new SwiftSafeHandle<{{safeHandleTypeName}}>((IntPtr)NativeMemory.Alloc(_payloadSize));
                     var {{_env.SyntheticLocals.SwiftIndirectResult}} = new SwiftIndirectResult((void*)_payload.DangerousGetHandle());
-                    """
+                    """,
+                AllocatesOwningPayload = true,
             };
         }
         else

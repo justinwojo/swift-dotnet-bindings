@@ -310,8 +310,11 @@ public class NonCopyableValueProjectionCorpusTests
 
         // The hand-over is the pairing, so it is counted rather than merely found: exactly the
         // consuming initializer disarms the caller's destroy. A second MarkConsumed would mean the
-        // borrowing sibling was swept up with it and its caller's value silently emptied.
-        var consumedMarks = CountOccurrences(text, ".MarkConsumed()");
+        // borrowing sibling was swept up with it and its caller's value silently emptied. A
+        // constructor's own `_payload.MarkConsumed()` disarms the result buffer Swift never wrote
+        // (a failed call), not an argument, so it is not counted.
+        var consumedMarks = CountOccurrences(text, ".MarkConsumed()")
+            - CountOccurrences(text, "_payload.MarkConsumed()");
         Assert.True(consumedMarks == 1,
             $"{where}: exactly the consuming initializer may mark its payload consumed, found " +
             $"{consumedMarks} MarkConsumed() call(s).");

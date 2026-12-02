@@ -976,6 +976,15 @@ public sealed class ModuleEmissionContext
     /// <summary>Marks a Utf8Slice free P/Invoke as emitted. Returns true if newly added.</summary>
     public bool TryAddUtf8SliceFreePInvoke(string typeKey) => _utf8SliceFreePInvokeTypes.Add(typeKey);
 
+    private readonly HashSet<string> _optionalMetadataAccessorPInvokeTypes = new();
+
+    /// <summary>
+    /// Claims a type's inline <c>PInvokesForSwiftOptional_MetadataAccessor</c> declaration. Two
+    /// emitters can need it in one type (an enum's FromRawValue and its failable initializers), and
+    /// the second must not declare it again. Returns true if newly claimed.
+    /// </summary>
+    public bool TryAddOptionalMetadataAccessorPInvoke(string typeKey) => _optionalMetadataAccessorPInvokeTypes.Add(typeKey);
+
     // ==================== Nested closure bridge ====================
 
     // The release symbol is namespaced by the PARENT decl's module (a cross-module extension

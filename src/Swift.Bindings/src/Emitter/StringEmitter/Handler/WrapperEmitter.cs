@@ -610,13 +610,17 @@ namespace BindingsGeneration
             EmitArrayOwnershipRetain(csWriter);
             EmitStringInoutWritebackScopeStart(csWriter);
             EmitRawBufferFixedStart(csWriter);
+            EmitIndirectResultConstructor(csWriter);
+            var payloadWrittenFlag = EmitUnwrittenPayloadGuardStart(csWriter);
             EmitPInvokeCall(csWriter);
+            EmitPayloadWritten(csWriter, payloadWrittenFlag);
             EmitConsumedNonCopyableParamCleanup(csWriter);
             EmitInConventionOptionalCleanup(csWriter);
             EmitObjCExistentialConformerKeepAlive(csWriter);
             EmitGenericInoutWriteback(csWriter);
             EmitSwiftError(csWriter, releaseUninitializedResult: true);
             EmitReturnConstructor(csWriter);
+            EmitUnwrittenPayloadGuardEnd(csWriter, payloadWrittenFlag);
             EmitRawBufferFixedEnd(csWriter);
             EmitDisposeScopeRegistration(csWriter);
             EmitInitFactoryReturn(csWriter);
@@ -1620,6 +1624,57 @@ namespace BindingsGeneration
         }
 
         /// <summary>
+        /// A constructor whose result Swift writes into the instance's own payload buffer (a
+        /// non-frozen struct or an enum projected as a class) hands that buffer to the owning
+        /// <c>_payload</c> handle before the call. On any exit where Swift has not written it (an
+        /// argument conversion or guard evaluated in the call that throws, a failed native call, a
+        /// Swift error) the half-built instance is unreachable, but its handle still finalizes, and a
+        /// value-witness Destroy of bytes Swift never initialized releases whatever they happen to
+        /// hold. A flag set once Swift has written the value guards the region: on every other exit
+        /// the payload is marked consumed, which keeps the free and drops the Destroy.
+        /// </summary>
+        /// <returns>The flag's name, or null when the constructor needs no guard.</returns>
+        private string? EmitUnwrittenPayloadGuardStart(CSharpWriter csWriter)
+        {
+            if (_emittingInitFactory || _syncPlan.IndirectResultConstructor?.AllocatesOwningPayload != true)
+                return null;
+            var flag = new SyntheticNameScope(_wrapperSignature.Parameters.Select(p => p.Name)
+                .Append(ReturnLocalName)).Reserve("__payloadWritten");
+            csWriter.WriteLine($"bool {flag} = false;");
+            csWriter.WriteLine("try");
+            csWriter.WriteLine("{");
+            csWriter.Indent++;
+            return flag;
+        }
+
+        private void EmitPayloadWritten(CSharpWriter csWriter, string? flag)
+        {
+            if (flag == null)
+                return;
+            // Swift wrote the value unless it threw.
+            csWriter.WriteLine(_syncPlan.SwiftError != null
+                ? $"{flag} = {_syncPlan.SwiftError.SuccessCondition};"
+                : $"{flag} = true;");
+        }
+
+        private void EmitUnwrittenPayloadGuardEnd(CSharpWriter csWriter, string? flag)
+        {
+            if (flag == null)
+                return;
+            csWriter.Indent--;
+            csWriter.WriteLine("}");
+            csWriter.WriteLine("finally");
+            csWriter.WriteLine("{");
+            csWriter.Indent++;
+            csWriter.WriteLine($"if (!{flag})");
+            csWriter.Indent++;
+            csWriter.WriteLine("_payload.MarkConsumed();");
+            csWriter.Indent--;
+            csWriter.Indent--;
+            csWriter.WriteLine("}");
+        }
+
+        /// <summary>
         /// Emits the SwiftError handling.
         /// </summary>
         /// <param name="csWriter">The IndentedTextWriter instance.</param>
@@ -2260,7 +2315,13 @@ namespace BindingsGeneration
                     csWriter.WriteLine($"Swift.Runtime.SwiftDisposeScope.TryRegister({InitFactoryInstanceExpression});");
                 }
                 // Else: frozen blittable struct → C# struct, no registration
+                return;
             }
+
+            // An enum built through the constructor path is always the class projection over an
+            // opaque payload (a C# enum never takes this path), registered like a payload copy-out.
+            if (_env.ParentDecl is EnumDecl)
+                csWriter.WriteLine($"Swift.Runtime.SwiftDisposeScope.TryRegister({InitFactoryInstanceExpression});");
         }
 
         /// <summary>

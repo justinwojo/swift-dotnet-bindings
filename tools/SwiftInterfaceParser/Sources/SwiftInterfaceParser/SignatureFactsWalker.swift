@@ -343,6 +343,37 @@ final class SignatureFactsWalker: SyntaxVisitor {
         return .skipChildren
     }
 
+    /// Enum case associated-value defaults (`case setup(currency: String = "usd")`) land in
+    /// `defaultParameterValues` keyed by the case's labelled name under the full type chain,
+    /// marked as a case (`Event.case setup(currency:)`; an unlabelled value prints `_`), so a
+    /// function sharing the labelled name keeps its own entry. Every
+    /// element of a grouped case declaration contributes. A case takes its access from its
+    /// enum, so only a case directly inside a scoped (public) enum contributes.
+    override func visit(_ node: EnumCaseDeclSyntax) -> SyntaxVisitorContinueKind {
+        guard scopePushed.last == true, let top = scopeStack.last, !top.isExtension else {
+            return .skipChildren
+        }
+        for element in node.elements {
+            guard let clause = element.parameterClause, !clause.parameters.isEmpty else { continue }
+            var labels: [String] = []
+            var defaults: [String?] = []
+            for param in clause.parameters {
+                if let firstName = param.firstName, param.colon != nil {
+                    labels.append(DeclAccess.unescape(firstName.text))
+                } else {
+                    labels.append("_")
+                }
+                defaults.append(param.defaultValue?.value.dottedDescription)
+            }
+            guard defaults.contains(where: { $0 != nil }) else { continue }
+            let caseName = DeclAccess.unescape(element.name.text)
+            // `case ` keeps a case's key apart from a function's sharing its labelled name.
+            let printedName = "case \(caseName)(\(labels.map { "\($0):" }.joined()))"
+            defaultParameterValues[makeKey(printedName: printedName, useTracker: true)] = defaults
+        }
+        return .skipChildren
+    }
+
     /// Returns true iff a modifier or attribute sits on the SAME source line as the
     /// `init` keyword. A bare protocol init requirement — `init` at column 0, no
     /// same-line leading token — returns false and its key collapses to `init()`.

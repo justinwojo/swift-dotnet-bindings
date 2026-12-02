@@ -227,12 +227,15 @@ namespace BindingsGeneration
         }
 
         /// <summary>
-        /// Writes the default private constructor (for enum case construction).
+        /// Writes the private blank-instance constructor that case construction and the raw-value
+        /// factories fill in. It takes an unused marker argument rather than no arguments: a Swift
+        /// <c>init()</c> binds as the enum's public parameterless constructor, and a blank instance
+        /// must never be built by calling it (or collide with it).
         /// </summary>
         private void EmitDefaultConstructor()
         {
             var text = $$"""
-            {{_constructorName}}()
+            {{_constructorName}}(global::System.ValueTuple _)
             {
             }
             """;

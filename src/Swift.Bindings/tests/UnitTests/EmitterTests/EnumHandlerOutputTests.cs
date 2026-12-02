@@ -8192,6 +8192,44 @@ public class EnumHandlerOutputTests
         AssertEmittedCSharpParses(cs);
     }
 
+    // An XCFramework-mode database (a companion wrapper library) in which the enum itself resolves,
+    // as the parser registers it, so its initializers' signatures name a known type.
+    private static TypeDatabase CreateEnumInitializerTypeDatabase(EnumDecl enumDecl)
+    {
+        var typeDatabase = new TypeDatabase();
+        var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
+        foreach (var (name, csharp, accessor, flags, kind) in new[]
+        {
+            ("Swift.Int", CSharpTypeName.NIntType, "$sSiMa", TypeRecordFlags.Frozen, TypeRecordKind.Struct),
+            ("Swift.Bool", CSharpTypeName.FromNamespaceAndName("System", "Boolean"), "$sSbMa", TypeRecordFlags.Frozen, TypeRecordKind.Struct),
+            ("Swift.String", CSharpTypeName.FromNamespaceAndName("Swift", "SwiftString"), "$sSSMa", TypeRecordFlags.Frozen, TypeRecordKind.Struct),
+            ("Swift.Optional", CSharpTypeName.FromNamespaceAndName("Swift", "SwiftOptional"), "$sSqMa", TypeRecordFlags.RequiresMemoryManagement, TypeRecordKind.Struct),
+        })
+        {
+            swiftModule.RegisterType(SwiftTypeName.FromModuleQualifiedName(name), new TypeRecord
+            {
+                CSharpTypeName = csharp,
+                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName(name),
+                MetadataAccessor = accessor,
+                Flags = flags,
+                Kind = kind,
+            });
+        }
+        typeDatabase.AddModuleDatabase(swiftModule);
+        var testModule = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
+        testModule.RegisterType(enumDecl.SwiftTypeName, new TypeRecord
+        {
+            CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", enumDecl.Name),
+            SwiftTypeName = enumDecl.SwiftTypeName,
+            MetadataAccessor = enumDecl.MetadataAccessor,
+            Flags = TypeRecordFlags.RequiresMemoryManagement,
+            Kind = TypeRecordKind.Enum,
+        });
+        typeDatabase.AddModuleDatabase(testModule);
+        typeDatabase.AsyncLibraryName = "TestModuleSwiftBindings";
+        return typeDatabase;
+    }
+
     private static MethodDecl CreateEnumInitializer(EnumDecl enumDecl, ModuleDecl moduleDecl,
         bool throws, bool failable, params (string Label, string SwiftType)[] parameters)
     {
@@ -8241,14 +8279,15 @@ public class EnumHandlerOutputTests
     }
 
     /// <summary>
-    /// An enum's initializers have no constructor path, so the report must not count them as bound:
-    /// each is reported skipped with an Unsupported marker in the binding, and no member is emitted
-    /// for it. The RawRepresentable initializer FromRawValue binds is the one reported wrapped.
+    /// A payload enum binds its initializers through the constructor path, as a struct does: a
+    /// public constructor per initializer (a throwing one included) and a <c>TryCreate</c> factory
+    /// for a failable one, each counted as emitted. A module-internal initializer is still reported
+    /// skipped, and the RawRepresentable initializer FromRawValue binds is the one reported wrapped.
     /// </summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Emit_PayloadEnumInitializers_AreReportedAsWhatTheBindingEmits(bool rawRepresentable)
+    public void Emit_PayloadEnumInitializers_BindThroughTheConstructorPath(bool rawRepresentable)
     {
         var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Status", moduleDecl, isFrozen: false);
@@ -8263,22 +8302,40 @@ public class EnumHandlerOutputTests
         }
         enumDecl.Methods.Add(CreateEnumInitializer(enumDecl, moduleDecl, throws: false, failable: false, ("_", "Swift.Int")));
         enumDecl.Methods.Add(CreateEnumInitializer(enumDecl, moduleDecl, throws: false, failable: true, ("code", "Swift.Int")));
-        enumDecl.Methods.Add(CreateEnumInitializer(enumDecl, moduleDecl, throws: true, failable: false, ("parsing", "Swift.Int")));
+        enumDecl.Methods.Add(CreateEnumInitializer(enumDecl, moduleDecl, throws: true, failable: false, ("parsing", "Swift.String"), ("strict", "Swift.Bool")));
         var hidden = CreateEnumInitializer(enumDecl, moduleDecl, throws: false, failable: false, ("hidden", "Swift.Int"));
         hidden.IsModuleInternal = true;
         enumDecl.Methods.Add(hidden);
 
-        var (cs, _, report) = EmitReported(enumDecl, CreateXCFrameworkTypeDatabase());
+        var (cs, swift, report) = EmitReported(enumDecl, CreateEnumInitializerTypeDatabase(enumDecl));
 
         var skippedInits = report!.SkippedItems.Where(i => i.Kind == BindingItemKind.Method && i.Name.StartsWith("init", StringComparison.Ordinal)).ToList();
-        Assert.Equal(4, skippedInits.Count);
-        Assert.Equal(3, skippedInits.Count(i => i.Reason == SkipReason.MissingHandler));
-        Assert.Single(skippedInits, i => i.Reason == SkipReason.ModuleInternal);
-        foreach (var name in new[] { "init(_:)", "init?(code:)", "init(parsing:)" })
-            Assert.Contains($"// Unsupported: method 'Status.{name}'", cs);
+        var internalInit = Assert.Single(skippedInits);
+        Assert.Equal(SkipReason.ModuleInternal, internalInit.Reason);
+        Assert.DoesNotContain("// Unsupported: method 'Status.init", cs);
+        Assert.Matches(@"public Status\(\s*nint ", cs);
+        Assert.Matches(@"public static bool TryCreate\w*\(\s*nint code, out Status ", cs);
+        Assert.Matches(@"public Status\(\s*string \w+,\s*bool strict\)", cs);
+        // The payload is allocated once the arguments are marshalled, right before the call: a
+        // conversion that throws leaves no owning handle over memory Swift never wrote.
+        var allocations = Regex.Matches(cs, @"_payload = new [^\n]*SwiftSafeHandle[^\n]*\n\s*var resultPtr = [^\n]*\n\s*bool __payloadWritten = false;\s*try\s*\{\s*PInvoke_init_");
+        Assert.Equal(2, allocations.Count);
+        var throwingCtor = Regex.Match(cs, @"public Status\(\s*string \w+,\s*bool strict\)");
+        Assert.True(cs.IndexOf("_payload = new", throwingCtor.Index, StringComparison.Ordinal)
+            > cs.IndexOf("parsing", throwingCtor.Index + throwingCtor.Length, StringComparison.Ordinal),
+            "the string argument is converted before the payload is allocated");
+        // The throwing initializer's error surfaces as an exception. A payload Swift never wrote
+        // (it threw, or a conversion or guard threw before the call) is not destroyed: the call sits
+        // in a region whose flag Swift's write sets, and whose finally marks the payload consumed.
+        Assert.Matches(@"(CreateSyncException|ThrowSwiftError)\(errorPtr", cs);
+        Assert.Matches(@"bool __payloadWritten = false;\s*try\s*\{\s*PInvoke_init_\w+\(resultPtr, out var errorPtr[^;]*;\s*__payloadWritten = errorPtr == ", cs);
+        Assert.Matches(@"finally\s*\{\s*if \(!__payloadWritten\)\s*_payload\.MarkConsumed\(\);", cs);
+        // Every constructor calls a @_cdecl wrapper this run wrote.
+        var entryPoints = Regex.Matches(cs, "EntryPoint = \"(SBW_TestModule_Status_init_[0-9A-F]+)\"").Select(m => m.Groups[1].Value).ToList();
+        Assert.Equal(3, entryPoints.Count);
+        foreach (var entryPoint in entryPoints)
+            Assert.Contains($"@_cdecl(\"{entryPoint}\")", swift);
         Assert.DoesNotContain("init(hidden:)", cs);
-        // Nothing stands in for them: the enum's only constructors stay its private ones.
-        Assert.DoesNotMatch(@"public Status\(", cs);
 
         if (rawRepresentable)
         {
@@ -8290,6 +8347,31 @@ public class EnumHandlerOutputTests
             Assert.DoesNotContain(report.WrappedItems, w => w.Name == "init");
         }
         AssertEmittedCSharpParses(cs);
+    }
+
+    /// <summary>
+    /// A generic enum's constructor wrapper has no static-factory form for an enum, so its
+    /// initializers stay reported skipped, with a marker in the binding and no constructor.
+    /// </summary>
+    [Fact]
+    public void Emit_GenericPayloadEnumInitializers_StayReportedSkipped()
+    {
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var enumDecl = CreateEnumDecl("Box", moduleDecl, isFrozen: false);
+        enumDecl.GenericParameters.Add(new GenericArgumentDecl(
+            "τ_0_0", "T", new List<GenericParameterConformance>(), new List<GenericParameterConformance>()));
+        var count = CreateCase("count");
+        count.AssociatedValues.Add(new NamedTypeSpec("Swift.Int"));
+        enumDecl.Cases.Add(count);
+        enumDecl.Methods.Add(CreateEnumInitializer(enumDecl, moduleDecl, throws: false, failable: false, ("_", "Swift.Int")));
+
+        var (cs, _, report) = EmitReported(enumDecl, CreateXCFrameworkTypeDatabase());
+
+        var skipped = Assert.Single(report!.SkippedItems, i => i.Kind == BindingItemKind.Method && i.Name == "init");
+        Assert.Equal(SkipReason.MissingHandler, skipped.Reason);
+        Assert.Contains("generic", skipped.Details);
+        Assert.Contains("// Unsupported: method 'Box.init(_:)'", cs);
+        Assert.DoesNotContain("SBW_TestModule_Box_init_", cs);
     }
 
     /// <summary>
@@ -8379,10 +8461,12 @@ public class EnumHandlerOutputTests
 
     /// <summary>
     /// A payload-free enum binds as a C# enum, which carries no constructor: its raw-value
-    /// initializer is stood in for by the enum's own conversions, and any other is reported skipped.
+    /// initializer is stood in for by the enum's own conversions, and its other initializers become
+    /// extension-class factories that call a wrapper. Without a wrapper library there is nothing for
+    /// such a factory to call, so the initializer is reported skipped for that reason.
     /// </summary>
     [Fact]
-    public void Emit_SimpleEnumInitializers_ReportOnlyTheRawValueOneAsCovered()
+    public void Emit_SimpleEnumInitializers_WithoutAWrapperLibrary_ReportOnlyTheRawValueOneAsCovered()
     {
         var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
         var enumDecl = CreateEnumDecl("Level", moduleDecl, isFrozen: true);
@@ -8402,8 +8486,61 @@ public class EnumHandlerOutputTests
         var skipped = Assert.Single(report.SkippedItems, i => i.Kind == BindingItemKind.Method);
         Assert.Equal(SkipReason.MissingHandler, skipped.Reason);
         Assert.Contains("init?(name:)", skipped.Details);
+        Assert.Contains("wrapper library", skipped.Details);
         Assert.Contains("// Unsupported: method 'Level.init?(name:)'", cs);
+        Assert.DoesNotContain("TryCreate", cs);
         AssertEmittedCSharpParses(cs);
+    }
+
+    /// <summary>
+    /// With a wrapper library the same enum's failable initializer becomes a <c>TryCreate</c>
+    /// factory on the extension class, reported emitted.
+    /// </summary>
+    [Fact]
+    public void Emit_SimpleEnumInitializers_WithAWrapperLibrary_BecomeExtensionFactories()
+    {
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var enumDecl = CreateEnumDecl("Level", moduleDecl, isFrozen: true);
+        enumDecl.RawValueTypeName = "Int";
+        var low = CreateCase("low");
+        low.RawValue = "0";
+        var high = CreateCase("high");
+        high.RawValue = "1";
+        enumDecl.Cases.Add(low);
+        enumDecl.Cases.Add(high);
+        enumDecl.Methods.Add(CreateRawValueInitializer(enumDecl, moduleDecl));
+        enumDecl.Methods.Add(CreateEnumInitializer(enumDecl, moduleDecl, throws: false, failable: true, ("name", "Swift.Int")));
+
+        var (cs, swift, report) = EmitReported(enumDecl, CreateXCFrameworkTypeDatabase());
+
+        Assert.DoesNotContain(report!.SkippedItems, i => i.Kind == BindingItemKind.Method && i.Name == "init");
+        Assert.Matches(@"public static unsafe bool TryCreate\(nint name, out Level result\)", cs);
+        Assert.Contains("guard let result = TestModule.Level(name: name) else", swift);
+        AssertEmittedCSharpParses(cs);
+    }
+
+    /// <summary>
+    /// A static property of the enum is a member of its extension class too, so an initializer
+    /// whose factory would take its name is reported rather than emitted beside it.
+    /// </summary>
+    [Fact]
+    public void Emit_SimpleEnumInitializer_WhoseFactoryNameAStaticPropertyHolds_IsReported()
+    {
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var enumDecl = CreateEnumDecl("Level", moduleDecl, isFrozen: true);
+        enumDecl.RawValueTypeName = "Int";
+        var low = CreateCase("low");
+        low.RawValue = "0";
+        enumDecl.Cases.Add(low);
+        enumDecl.Methods.Add(CreateRawValueInitializer(enumDecl, moduleDecl));
+        enumDecl.Methods.Add(CreateEnumInitializer(enumDecl, moduleDecl, throws: false, failable: false, ("index", "Swift.Int")));
+        enumDecl.Properties.Add(CreateStaticIntProperty("create", enumDecl, moduleDecl));
+
+        var (cs, _, report) = EmitReported(enumDecl, CreateXCFrameworkTypeDatabase());
+
+        var skipped = Assert.Single(report!.SkippedItems, i => i.Kind == BindingItemKind.Method && i.Name == "init");
+        Assert.Equal(SkipReason.DuplicateSignature, skipped.Reason);
+        Assert.DoesNotContain("SBW_TestModule_Level_init_", cs);
     }
 
     #endregion

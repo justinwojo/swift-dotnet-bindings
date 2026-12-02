@@ -363,9 +363,23 @@ namespace BindingsGeneration
                     var factoryOwner = FragmentOwners.ForDeclId(factoryId);
                     using var factoryCsScope = csWriter.BeginFragment(factoryOwner);
                     using var factorySwiftScope = swiftWriter.BeginFragment(factoryOwner);
-                    if (EmitEnumCaseWithAssociatedValues(csWriter, enumDecl, caseDecl, moduleDecl, env.TypeDatabase, typeNameWithGenerics, pinvokeHelperContext, propertyRenames, caseNameMap, swiftWriter, context.GetEmissionContext()))
+                    bool fullFactoryEmitted = EmitEnumCaseWithAssociatedValues(csWriter, enumDecl, caseDecl, moduleDecl, env.TypeDatabase, typeNameWithGenerics, pinvokeHelperContext, propertyRenames, caseNameMap, swiftWriter, context.GetEmissionContext());
+                    if (fullFactoryEmitted)
                     {
                         emittedCaseConstructorNames.Add(factoryName);
+                    }
+                    // The shorter overloads that leave defaulted associated values to Swift share the
+                    // factory's name and recovery leaf. When the full factory was refused (a defaulted
+                    // value C# cannot pass, such as a closure), a shorter one that omits it still builds
+                    // the case, and the refused factory's row says so.
+                    foreach (var keep in CaseDefaultForms.For(caseDecl, env.TypeDatabase).ShorterArities)
+                    {
+                        if (!EmitEnumCaseWithAssociatedValues(csWriter, enumDecl, caseDecl, moduleDecl, env.TypeDatabase, typeNameWithGenerics, pinvokeHelperContext, propertyRenames, caseNameMap, swiftWriter, context.GetEmissionContext(), keep))
+                            continue;
+                        emittedCaseConstructorNames.Add(factoryName);
+                        if (!fullFactoryEmitted)
+                            ReportCollector.RecordMemberRecovered(caseDecl with { Name = factoryName },
+                                $"{enumDecl.Name}.{factoryName}({string.Join(", ", caseDecl.AssociatedValues.Take(keep).Select((v, i) => string.IsNullOrEmpty(v.TypeLabel) ? $"_{i}" : v.TypeLabel))})");
                     }
                 }
                 else
@@ -684,9 +698,10 @@ namespace BindingsGeneration
                 enumEqualityWriter.WriteSwiftEquatableImplementation();
             }
 
-            // The enum's own initializers: only the RawRepresentable one is bound (as FromRawValue); the
-            // rest are reported skipped rather than claimed.
-            RecordEnumInitializers(csWriter, enumDecl, rawValueFate, simpleEnum: false);
+            // The enum's own initializers take the constructor path, as a struct's do; the RawRepresentable
+            // one is bound as FromRawValue instead, and the rest are reported skipped rather than claimed.
+            var constructorPathInitializers = ConstructorPathInitializers(enumDecl, rawValueFate);
+            RecordEnumInitializers(csWriter, enumDecl, rawValueFate, simpleEnum: false, constructorPathInitializers);
 
             ToStringHelper.EmitToStringIfDescriptionExists(csWriter, enumDecl, propertyRenames, enumPropertyRenames);
 
@@ -697,7 +712,9 @@ namespace BindingsGeneration
             emissionCtx?.PushTypeNesting(typeNameWithGenerics);
             base.HandleBaseDecl(csWriter, swiftWriter, enumDecl.Types, conductor, env.TypeDatabase, childContext);
             emissionCtx?.PopTypeNesting();
-            base.HandleBaseDecl(csWriter, swiftWriter, enumDecl.Methods.Where(m => !m.IsConstructor).ToList(), conductor, env.TypeDatabase, childContext, propertyNames);
+            base.HandleBaseDecl(csWriter, swiftWriter,
+                enumDecl.Methods.Where(m => !m.IsConstructor || constructorPathInitializers.Contains(m, ReferenceEqualityComparer.Instance)).ToList(),
+                conductor, env.TypeDatabase, childContext, propertyNames);
 
             // A listed interface's method requirement whose witness this type emits under its own
             // C# name is implemented explicitly under the interface's name, forwarding to it.
@@ -789,7 +806,8 @@ namespace BindingsGeneration
             csWriter.WriteLine($"public enum {enumName}");
             csWriter.WriteLine("{");
             csWriter.Indent++;
-            RecordEnumInitializers(csWriter, enumDecl, CaselessRawValueFate(enumDecl), simpleEnum: true);
+            RecordEnumInitializers(csWriter, enumDecl, CaselessRawValueFate(enumDecl), simpleEnum: true,
+                noFactoryReason: "an enum with no cases is bound as an empty C# enum, with no extension class to carry a factory.");
             csWriter.Indent--;
             csWriter.WriteLine("}");
             csWriter.WriteLine();
@@ -951,7 +969,7 @@ namespace BindingsGeneration
             csWriter.WriteLine("get");
             csWriter.WriteLine("{");
             csWriter.Indent++;
-            csWriter.WriteLine($"var result = new {enumTypeName}();");
+            csWriter.WriteLine($"var result = new {enumTypeName}(default(global::System.ValueTuple));");
             csWriter.WriteLine($"IntPtr casePtr = {pInvokeName}();");
             csWriter.WriteLine($"result._payload = new SwiftSafeHandle<{enumTypeName}>(casePtr);");
             csWriter.WriteLine("return result;");
@@ -1005,7 +1023,7 @@ namespace BindingsGeneration
                 csWriter.WriteLine("unsafe");
                 csWriter.WriteLine("{");
                 csWriter.Indent++;
-                csWriter.WriteLine($"var result = new {enumTypeName}();");
+                csWriter.WriteLine($"var result = new {enumTypeName}(default(global::System.ValueTuple));");
                 csWriter.WriteLine($"var metadata = SwiftObjectHelper<{enumTypeName}>.GetTypeMetadata();");
                 csWriter.WriteLine($"var tag = {caseTag};");
                 csWriter.WriteLine($"IntPtr buffer = (IntPtr)NativeMemory.Alloc(metadata.Size);");
@@ -1043,7 +1061,7 @@ namespace BindingsGeneration
                 csWriter.WriteLine("unsafe");
                 csWriter.WriteLine("{");
                 csWriter.Indent++;
-                csWriter.WriteLine($"var result = new {enumTypeName}();");
+                csWriter.WriteLine($"var result = new {enumTypeName}(default(global::System.ValueTuple));");
                 csWriter.WriteLine($"var metadata = SwiftObjectHelper<{enumTypeName}>.GetTypeMetadata();");
                 csWriter.WriteLine($"var tag = {caseTag};");
                 csWriter.WriteLine($"IntPtr buffer = (IntPtr)NativeMemory.Alloc(metadata.Size);");

@@ -136,7 +136,23 @@ public class SwiftDefaultValueMapperTests
     [Fact]
     public void StringLiteral_KeepsTheQuotedValue()
     {
-        AssertLiteralMappings("Swift.String", ("\"Hello\"", "\"Hello\""), ("\"\"", "\"\""));
+        AssertLiteralMappings("Swift.String", ("\"Hello\"", "\"Hello\""), ("\"\"", "\"\""),
+            ("\"tab\\there \\\"q\\\" \\\\ \\0\"", "\"tab\\there \\\"q\\\" \\\\ \\0\""));
+    }
+
+    /// <summary>
+    /// A string literal whose escapes C# would read differently, or would reject, is left to Swift:
+    /// pasted into a C# default it would change the value or fail to compile.
+    /// </summary>
+    [Theory]
+    [InlineData("\"prefix \\(3)\"")]
+    [InlineData("\"\\u{1F600}\"")]
+    [InlineData("\"a\\$b\"")]
+    [InlineData("\"\"\"\nmulti\n\"\"\"")]
+    [InlineData("\"line\u2028separator\"")]
+    public void StringLiteral_WithSwiftOnlyEscapes_IsUnmapped(string literal)
+    {
+        Assert.Null(SwiftDefaultValueMapper.TryMapToCSharpDefault(literal, MakeNamedType("Swift.String"), new EmptyTypeDatabase()));
     }
 
     #region Enum dot syntax

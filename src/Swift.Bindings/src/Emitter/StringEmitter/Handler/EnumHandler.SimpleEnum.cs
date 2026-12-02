@@ -379,10 +379,12 @@ namespace BindingsGeneration
 
             // The enum's own initializers: the RawRepresentable one is stood in for by the C# enum's
             // raw-value conversion where one is emitted (a cast for an @objc enum, whose value is its raw
-            // value; the FromRawValue helper above otherwise); a C# enum can carry no other, so the rest
-            // are reported skipped.
+            // value; the FromRawValue helper above otherwise).
             var rawValueConversionEmitted = enumDecl.IsStringRawValue
                 || (enumDecl.IsIntegralRawRepresentable && (enumDecl.IsObjC || rawValueHelpersAskSwift));
+            // Its other initializers become static factories on the extension class where they can.
+            var initializerFactories = EmitSimpleEnumInitializers(csWriter, swiftWriter, enumDecl, enumName, isNestedEnum,
+                moduleDecl, typeDatabase, context, FindRawValueInitializer(enumDecl), rawValueHelpersAskSwift);
             RecordEnumInitializers(csWriter, enumDecl,
                 rawValueConversionEmitted
                     ? RawValueInitializerFate.Bound(GetRawValueHelperNames(enumDecl).From)
@@ -393,7 +395,14 @@ namespace BindingsGeneration
                         : RawValueInitializerFate.Withheld(SkipReason.MissingHandler,
                             "the enum's raw value is Swift's to report, and a main-actor enum gets no raw-value helpers (their wrapper would run the enum's members off the main actor).",
                             marked: false),
-                simpleEnum: true);
+                simpleEnum: true, initializerFactories,
+                noFactoryReason: !rawValueHelpersAskSwift
+                    ? WrapperValidation.IsTypeOrEnclosingModuleInternal(enumDecl)
+                        ? "no wrapper entry point reaches a module-internal enum to call its initializer."
+                        : "a main-actor enum gets no initializer factories (their wrapper would run the initializer off the main actor)."
+                    : !WrapperValidation.IsXCFrameworkMode(typeDatabase)
+                        ? "its extension-class factories call a wrapper library, which this run does not build."
+                        : null);
 
             // Record synthesized protocol conformance members — C# enums handle
             // Hashable (GetHashCode), RawRepresentable (underlying value), CaseIterable

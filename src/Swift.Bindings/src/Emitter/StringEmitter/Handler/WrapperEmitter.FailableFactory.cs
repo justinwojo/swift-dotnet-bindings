@@ -37,6 +37,12 @@ namespace BindingsGeneration
                 // Classes are never frozen value types
                 isFrozenValue = false;
             }
+            else if (_env.ParentDecl is EnumDecl)
+            {
+                // An enum reaching the constructor path is projected as a class over an opaque
+                // payload, frozen or not, so it takes the copy-out arm like a non-frozen struct.
+                isFrozenValue = false;
+            }
             else
             {
                 return;

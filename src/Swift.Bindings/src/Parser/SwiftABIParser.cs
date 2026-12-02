@@ -3090,6 +3090,18 @@ namespace BindingsGeneration
                         }
                     }
                 }
+
+                // Associated-value defaults. The interface keys a case's defaults by its labelled
+                // name marked as a case (`case setup(currency:amount:)`), so cases sharing a base
+                // name stay apart and a function sharing the labelled name keeps its own. A payload
+                // the ABI flattened from one tuple has no per-value defaults.
+                if (string.IsNullOrEmpty(enumCaseDecl.OuterTupleLabel) && !enumCaseDecl.IsSingleTuplePayload)
+                {
+                    var labelled = $"{typePath}.case {enumCaseDecl.Name}({string.Concat(enumCaseDecl.AssociatedValues.Select(v => string.IsNullOrEmpty(v.TypeLabel) ? "_:" : $"{v.TypeLabel}:"))})";
+                    if (_facts.DefaultParameterValues.TryGetValue(labelled, out var defaults)
+                        && defaults.Count == enumCaseDecl.AssociatedValues.Count)
+                        enumCaseDecl.AssociatedValueDefaults = new List<string?>(defaults);
+                }
             }
 
             // Apply string raw values from swiftinterface if available

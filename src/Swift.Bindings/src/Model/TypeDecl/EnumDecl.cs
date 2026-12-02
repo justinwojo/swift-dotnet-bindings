@@ -124,6 +124,14 @@ namespace BindingsGeneration
                 return $"{Name}({string.Concat(labels.Select(l => (string.IsNullOrEmpty(l) ? "_" : l) + ":"))})";
             }
         }
+
+        /// <summary>
+        /// The default value expression the module interface declares for each associated value
+        /// (<c>case setup(currency: String = "usd")</c>), parallel to <see cref="AssociatedValues"/>,
+        /// with null where the value has no default. Empty when no associated value has one, or when
+        /// the interface's parameter count disagrees with the ABI's (a flattened tuple payload).
+        /// </summary>
+        public List<string?> AssociatedValueDefaults { get; set; } = new();
     }
 
     /// <summary>

@@ -112,17 +112,20 @@ namespace BindingsGeneration
         /// a consumer can call. The RawRepresentable <c>init(rawValue:)</c> (<see cref="FindRawValueInitializer"/>)
         /// is covered by the enum's raw-value conversion when <paramref name="rawValueFate"/> says one
         /// was emitted (FromRawValue for an enum bound as a class; a C# enum's own conversions), and is
-        /// reported withheld with it otherwise. No other initializer of an enum is bound: the
-        /// constructor path serves struct and class parents only, and a C# <c>enum</c> cannot declare a
-        /// constructor (its extension class carries methods, not initializers). Each is reported
-        /// skipped and leaves a marker in the enum's binding.
+        /// reported withheld with it otherwise. The initializers in <paramref name="boundElsewhere"/> are
+        /// bound by their own emitter (<see cref="ConstructorPathInitializers"/> for an enum bound as a
+        /// class), which reports them. Any other initializer is reported skipped and leaves a marker in
+        /// the enum's binding.
         /// </summary>
         private static void RecordEnumInitializers(CSharpWriter csWriter, EnumDecl enumDecl,
-            RawValueInitializerFate? rawValueFate, bool simpleEnum)
+            RawValueInitializerFate? rawValueFate, bool simpleEnum, IReadOnlyCollection<MethodDecl>? boundElsewhere = null,
+            string? noFactoryReason = null)
         {
             var rawValueInitializer = FindRawValueInitializer(enumDecl);
             foreach (var init in enumDecl.Methods.Where(m => m.IsConstructor))
             {
+                if (boundElsewhere != null && boundElsewhere.Contains(init, ReferenceEqualityComparer.Instance))
+                    continue;
                 var swiftName = SwiftInitializerName(init);
                 if (ReferenceEquals(init, rawValueInitializer) && rawValueFate != null)
                 {
@@ -152,12 +155,39 @@ namespace BindingsGeneration
                 }
 
                 var details = simpleEnum
-                    ? $"Swift initializer '{swiftName}' is not bound: the enum is bound as a C# enum, which cannot declare a constructor, and its extension class carries no initializers."
-                    : $"Swift initializer '{swiftName}' is not bound: the constructor path serves struct and class parents, not an enum.";
+                    ? noFactoryReason != null
+                        ? $"Swift initializer '{swiftName}' is not bound: the enum is bound as a C# enum, and {noFactoryReason}"
+                    : init.Throws
+                        ? $"Swift initializer '{swiftName}' is not bound: the enum is bound as a C# enum, and its extension class has no route for a Swift error."
+                        : init.IsAsync
+                            ? $"Swift initializer '{swiftName}' is not bound: the enum is bound as a C# enum, and its extension class carries no async factory."
+                            : $"Swift initializer '{swiftName}' is not bound: the enum is bound as a C# enum, and a parameter has a type its extension-class factory cannot pass."
+                    : init.IsAsync
+                        ? $"Swift initializer '{swiftName}' is not bound: it is async, and the CreateAsync factory path serves struct and class parents, not an enum."
+                        : $"Swift initializer '{swiftName}' is not bound: the enum is generic, and its constructor wrapper has no static-factory form for an enum.";
                 ReportCollector.RecordMemberSkipped(init, SkipReason.MissingHandler, details);
                 UnsupportedCommentEmitter.EmitMemberSkipped(
                     csWriter, swiftName, BindingItemKind.Method, SkipReason.MissingHandler, details, containingDecl: enumDecl);
             }
+        }
+
+        /// <summary>
+        /// The initializers of an enum bound as a class that take the constructor path, as a struct's
+        /// do: a constructor, a <c>TryCreate</c> factory for a failable one. Left out are the
+        /// RawRepresentable <c>init(rawValue:)</c> when the enum's raw-value conversion stands for it
+        /// (<paramref name="rawValueFate"/>), module-internal and @_spi initializers, async ones,
+        /// whose <c>CreateAsync</c> factory path serves struct and class parents only, and every
+        /// initializer of a generic enum, whose constructor wrapper has no static-factory form for an enum.
+        /// </summary>
+        internal static List<MethodDecl> ConstructorPathInitializers(EnumDecl enumDecl, RawValueInitializerFate? rawValueFate)
+        {
+            if (enumDecl.IsGeneric)
+                return new List<MethodDecl>();
+            var rawValueInitializer = rawValueFate != null ? FindRawValueInitializer(enumDecl) : null;
+            return enumDecl.Methods
+                .Where(m => m.IsConstructor && !m.IsAsync && !m.IsModuleInternal && !m.IsSpiProtected
+                    && !ReferenceEquals(m, rawValueInitializer))
+                .ToList();
         }
 
         /// <summary>The Swift name of an initializer as it is written at a call: <c>init(rawValue:)</c>, <c>init?(_:)</c>.</summary>
@@ -198,14 +228,95 @@ namespace BindingsGeneration
         }
 
         /// <summary>
+        /// How a case factory reaches the defaults Swift declares on the case's associated values
+        /// (<see cref="EnumCaseDecl.AssociatedValueDefaults"/>), the way a method reaches its
+        /// parameter defaults: the longest trailing run of defaults C# can spell becomes optional
+        /// parameters of the full factory (<see cref="InlineDefaults"/>), and each default before that
+        /// run that C# cannot spell gets a shorter overload instead (<see cref="ShorterArities"/>, the
+        /// number of values each keeps, fullest first), whose @_cdecl case factory leaves the omitted
+        /// values to Swift. Only a trailing run of defaults is reachable, as for a method.
+        /// </summary>
+        internal sealed record CaseDefaultForms(string?[] InlineDefaults, IReadOnlyList<int> ShorterArities)
+        {
+            /// <summary>The cap on shorter overloads per case, as for a method's default overloads.</summary>
+            private const int MaxShorterForms = 4;
+
+            public static CaseDefaultForms For(EnumCaseDecl caseDecl, ITypeDatabase typeDatabase)
+            {
+                var count = caseDecl.AssociatedValues.Count;
+                var inline = new string?[count];
+                var defaults = caseDecl.AssociatedValueDefaults;
+                // A generic enum's case factory has no @_cdecl route and names its payloads through
+                // generic parameters the default mapper is not told about, so it keeps no defaults.
+                if (defaults.Count != count || caseDecl.ParentDecl is EnumDecl { IsGeneric: true })
+                    return new(inline, Array.Empty<int>());
+
+                var trailingStart = count;
+                while (trailingStart > 0 && defaults[trailingStart - 1] != null)
+                    trailingStart--;
+
+                var inlineStart = count;
+                while (inlineStart > trailingStart &&
+                       SwiftDefaultValueMapper.TryMapToCSharpDefault(
+                           defaults[inlineStart - 1]!, caseDecl.AssociatedValues[inlineStart - 1], typeDatabase) is { } mapped)
+                {
+                    inline[inlineStart - 1] = mapped;
+                    inlineStart--;
+                }
+
+                // A shorter call to a case whose name another case shares is resolved by Swift
+                // across both cases' labels, types and defaults, so it could build the other case or
+                // fail to resolve, and its C# factory could collide with the other case's. Such a
+                // case keeps only its full factory.
+                var shorter = new List<int>();
+                if (!HasSameNamedSibling(caseDecl))
+                {
+                    for (var keep = inlineStart - 1; keep >= trailingStart && shorter.Count < MaxShorterForms; keep--)
+                        shorter.Add(keep);
+                }
+                return new(inline, shorter);
+            }
+
+            /// <summary>Whether another case of the enum has the same name.</summary>
+            private static bool HasSameNamedSibling(EnumCaseDecl caseDecl) =>
+                caseDecl.ParentDecl is EnumDecl parent
+                && parent.Cases.Any(other => !ReferenceEquals(other, caseDecl) && other.Name == caseDecl.Name);
+        }
+
+        /// <summary>
         /// Emits a static method for an enum case with associated values.
         /// </summary>
-        private bool EmitEnumCaseWithAssociatedValues(CSharpWriter csWriter, EnumDecl enumDecl, EnumCaseDecl caseDecl, ModuleDecl moduleDecl, ITypeDatabase typeDatabase, string enumTypeName, PInvokeHelperContext? pinvokeHelperContext, Dictionary<string, string>? propertyRenames = null, EnumCaseNameMap? caseNameMap = null, SwiftWriter? swiftWriter = null, ModuleEmissionContext? emissionCtx = null)
+        /// <param name="keepValues">
+        /// Builds a shorter overload of the factory that takes only the case's first
+        /// <paramref name="keepValues"/> associated values and lets Swift supply the defaults of
+        /// the rest (<see cref="CaseDefaultForms"/>). Such an overload exists only through its own
+        /// @_cdecl case factory, since the case constructor symbol takes every value.
+        /// </param>
+        private bool EmitEnumCaseWithAssociatedValues(CSharpWriter csWriter, EnumDecl enumDecl, EnumCaseDecl caseDecl, ModuleDecl moduleDecl, ITypeDatabase typeDatabase, string enumTypeName, PInvokeHelperContext? pinvokeHelperContext, Dictionary<string, string>? propertyRenames = null, EnumCaseNameMap? caseNameMap = null, SwiftWriter? swiftWriter = null, ModuleEmissionContext? emissionCtx = null, int? keepValues = null)
         {
             var caseName = caseDecl.Name;
             var capitalizedName = NameProvider.GetFinalMemberName(
                 NameProvider.GetCaseName(caseDecl, caseNameMap), propertyRenames);
             var pInvokeName = $"PInvoke_{capitalizedName}";
+            // The inline C# defaults of the full factory; a shorter overload carries none, so a call
+            // that omits a value always reaches exactly one overload.
+            string?[] inlineDefaults = keepValues == null
+                ? CaseDefaultForms.For(caseDecl, typeDatabase).InlineDefaults
+                : new string?[caseDecl.AssociatedValues.Count];
+            if (keepValues is int keep)
+            {
+                // The trimmed case names the same Swift case with fewer arguments. Its factory symbol
+                // is derived from the case's symbol identity (which tells apart cases Swift mangles
+                // alike) and the kept count, so it never meets the full factory's or a sibling's.
+                caseDecl = caseDecl with
+                {
+                    AssociatedValues = caseDecl.AssociatedValues.Take(keep).ToList(),
+                    AssociatedValueDefaults = new List<string?>(),
+                    MangledName = $"{EnumCaseWrapperEmitter.GetCaseSymbolIdentity(enumDecl, caseDecl)}#{keep}",
+                };
+                pInvokeName = $"PInvoke_{capitalizedName}_{keep}";
+                inlineDefaults = new string?[keep];
+            }
             var libPath = typeDatabase.GetLibraryPath(moduleDecl.Name);
             // Module context so an existential reached through this handler's closure arm names
             // the module owning its protocol; a bare interface name in the emitted factory
@@ -363,6 +474,11 @@ namespace BindingsGeneration
             var useCdeclWrapper = swiftWriter != null && emissionCtx != null &&
                 EnumCaseWrapperEmitter.ShouldEmitCaseFactoryWrapper(enumDecl, caseDecl, typeDatabase);
 
+            // A shorter overload leaves values to Swift, which only a Swift call can do: with no
+            // @_cdecl case factory there is nothing to call, and the full factory stands alone.
+            if (keepValues != null && !useCdeclWrapper)
+                return false;
+
             // Defect A — fail closed for enum payload-case constructors that need generic
             // type-metadata routing we don't yet support. Two shapes reach here:
             //   (1) the enum is itself generic (enum E<T>): its case constructor is never
@@ -458,6 +574,8 @@ namespace BindingsGeneration
                 csWriter.WriteLine($"/// Creates the '{caseName}' case of {XmlDocCommentEmitter.XmlEscape(enumTypeName)}.");
                 csWriter.WriteLine($"/// </summary>");
             }
+            if (keepValues != null)
+                csWriter.WriteLine("/// <remarks>Swift supplies the default of every associated value this overload omits.</remarks>");
 
             // Mirror Swift @available on the case onto the C# factory method —
             // matches SimpleEnum's per-case emission. Without this, deprecated /
@@ -485,7 +603,8 @@ namespace BindingsGeneration
             if (anyConsumeDegraded && AvailabilityAttributeEmitter.GetDeprecationMessage(caseDecl) == null)
                 WrapperEmitter.EmitConsumeDegradedWarning(csWriter);
 
-            var parameterString = string.Join(", ", parameters.Select(p => $"{p.publicType} {p.name}"));
+            var parameterString = string.Join(", ", parameters.Select((p, i) =>
+                inlineDefaults[i] is { } inlineDefault ? $"{p.publicType} {p.name} = {inlineDefault}" : $"{p.publicType} {p.name}"));
             // The factory's parameters are named from the case's own associated-value labels, and
             // every local the body declares lands in the same scope as them. Minting the locals
             // through one scope seeded with those names moves a generated local aside when a label
@@ -505,7 +624,7 @@ namespace BindingsGeneration
                 csWriter,
                 WrapperEmitterHelpers.MergeAvailabilityFromAncestors(caseDecl.AvailabilityAnnotations, enumDecl),
                 $"{enumDecl.Name}.{capitalizedName}");
-            csWriter.WriteLine($"var {resultVarName} = new {enumTypeName}();");
+            csWriter.WriteLine($"var {resultVarName} = new {enumTypeName}(default(global::System.ValueTuple));");
 
             // (useCdeclWrapper computed above, before any emission, for the Defect A fail-closed guard.)
 

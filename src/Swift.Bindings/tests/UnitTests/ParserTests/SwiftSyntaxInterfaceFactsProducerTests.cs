@@ -1735,6 +1735,54 @@ public class SwiftSyntaxInterfaceFactsProducerTests(SwiftSyntaxInterfaceFactsPro
 
     #endregion
 
+    /// <summary>
+    /// A case's associated-value defaults are recorded like a function's parameter defaults,
+    /// keyed by the case's labelled name under its type chain, with null for a value without a
+    /// default. Cases that share a base name stay apart, every element of a grouped case
+    /// declaration contributes, and a case with no default records nothing.
+    /// </summary>
+    [SkippableFact]
+    public void EnumCaseDefaults_KeyedByLabelledCaseName()
+    {
+        var binaryPath = ResolveBinaryOrSkip(nameof(EnumCaseDefaults_KeyedByLabelledCaseName));
+        var path = WriteTempFile("""
+            // swift-module-flags: -module-name Kit
+            public enum Event {
+              case setup(currency: Swift.String = "usd", amount: Swift.Int = 100)
+              case setup(code: Swift.Int)
+              case stamped(label: Swift.String, stamp: Swift.Int = Kit.Event.defaultStamp)
+              case pair(Swift.Int = 1, Swift.Int), seeded(value: Swift.Int = seed())
+              case plain(Swift.Int)
+              case message(value: Swift.Int = 1)
+              public static func message(value: Swift.Int8 = 2) -> Swift.Int
+              public struct Inner {
+                public enum Mode {
+                  case scaled(by: Swift.Double = .zero)
+                }
+              }
+            }
+            """);
+        try
+        {
+            var defaults = new SwiftSyntaxInterfaceFactsProducer(binaryPath).Produce(path, NullLogger.Instance)
+                .Facts.DefaultParameterValues!;
+            Assert.Equal(new[] { "\"usd\"", "100" }, defaults["Event.case setup(currency:amount:)"]);
+            Assert.False(defaults.ContainsKey("Event.case setup(code:)"));
+            Assert.Equal(new string?[] { null, "Kit.Event.defaultStamp" }, defaults["Event.case stamped(label:stamp:)"]);
+            Assert.Equal(new string?[] { "1", null }, defaults["Event.case pair(_:_:)"]);
+            Assert.Equal(new[] { "seed()" }, defaults["Event.case seeded(value:)"]);
+            Assert.False(defaults.ContainsKey("Event.case plain(_:)"));
+            Assert.Equal(new[] { ".zero" }, defaults["Event.Inner.Mode.case scaled(by:)"]);
+            // A case and a function sharing a labelled name keep their own defaults.
+            Assert.Equal(new[] { "1" }, defaults["Event.case message(value:)"]);
+            Assert.Equal(new[] { "2" }, defaults["Event.message(value:)"]);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     public sealed class CompatibleInterfaces
     {
         private readonly Lazy<ProducerResult> _typedThrows = new(() => Parse("""
