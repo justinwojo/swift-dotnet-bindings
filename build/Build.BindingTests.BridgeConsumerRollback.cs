@@ -26,7 +26,7 @@
 //   package passes both;
 // - a clean app consumes the rolled-back package through one PackageReference, seeing only the
 //   shipped evidence: the consumer check records the binding Verified as a partial binding, the
-//   members that need no bridge return the right values, and the withdrawn getter throws before Swift
+//   members that need no bridge return the right values, and the withdrawn method throws before Swift
 //   runs on every engine its record names (it runs on NativeAOT, which handles both of its shapes).
 
 using System;

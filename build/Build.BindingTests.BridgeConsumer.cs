@@ -17,10 +17,10 @@
 // - projectref: the app takes a ProjectReference to the binding project.
 //
 // The app calls two transitions and checks what each did:
-// - BridgeAccount.settled, a throwing getter on a class isolated to a custom global actor (self, a
-//   Swift error and a scalar result). The @_cdecl wrapper refuses custom-global-actor members, so
-//   its only import is the Swift-convention one the bridge replaces: success, error, success, with
-//   the receiver's state checked after each.
+// - BridgeAccount.settle(_:), a throwing variadic method on an ordinary class (self, a Swift error
+//   and a scalar result). The @_cdecl wrapper does not carry a throwing variadic method, so its only
+//   import is the Swift-convention one the bridge replaces: success, error, success, with the
+//   receiver's state checked after each.
 // - Array's subscript getter through the Runtime's bridge, by indexing the array the module returns.
 // Every measured call records its stack in Swift. The host requires the routed bridge under the Swift
 // code and the lane's managed caller under the bridge, on every call: the CoreCLR interpreter's call
@@ -148,7 +148,7 @@ partial class Build
 
     /// <summary>
     /// What one binding build produced: its routing sidecar and the receipt it collected, and the
-    /// settle getter's bridge; a rolled-back build routes no settle bridge.
+    /// settle method's bridge; a rolled-back build routes no settle bridge.
     /// </summary>
     sealed record BcfBinding(AbsolutePath Plans, AbsolutePath Receipt, BcfRoute? Settle);
 
@@ -522,7 +522,7 @@ partial class Build
             throw new Exception($"--bridge-consumer {label}: the app's build compiled no {assemblyName} under {outputDir / "bin" / configuration}.");
         foreach (var assembly in assemblies)
             AssertBridgeConsumerResidualGuards(family, label, $"cli-{configuration.ToLowerInvariant()}", (AbsolutePath)assembly, outputDir, plans);
-        var routesSettle = BcfBridged(plans).Any(e => e.GetProperty("member").GetString()!.Contains("::PInvoke_settled_Get", StringComparison.Ordinal));
+        var routesSettle = BcfBridged(plans).Any(e => BcfIsSettleMember(e.GetProperty("member").GetString()!));
         return new BcfBinding(plans, receipt, routesSettle ? BridgeConsumerSettleRoute(plans) : null);
     }
 
@@ -987,10 +987,14 @@ partial class Build
         return route;
     }
 
-    // The settle getter's bridge, read from the sidecar of the build that routed it.
+    // The settle method's bridge, read from the sidecar of the build that routed it.
     static BcfRoute BridgeConsumerSettleRoute(AbsolutePath plans) =>
-        BcfSingleRoute(BcfBridged(plans), m => m.Contains("::PInvoke_settled_Get", StringComparison.Ordinal),
-            "settle", BcfWrapperModule, "BridgeAccount.settled getter", plans);
+        BcfSingleRoute(BcfBridged(plans), BcfIsSettleMember, "settle", BcfWrapperModule, "BridgeAccount.settle(_:) method", plans);
+
+    // The sidecar's name for BridgeAccount.settle(_:)'s import: the type, then PInvoke_settle_ and the
+    // signature hash the generator appends.
+    static bool BcfIsSettleMember(string member) =>
+        member.StartsWith($"{BcfModule}.BridgeAccount::PInvoke_settle_", StringComparison.Ordinal);
 
     // Array's subscript getter, which the Runtime routes for every consumer.
     BcfRoute BridgeConsumerElementRoute()
@@ -1198,8 +1202,8 @@ partial class Build
         return failures;
     }
 
-    // What the rolled-back settle getter must do on this run's engine. The routing is gone, so the
-    // getter is a direct transition with self in the self register and a lowered signature again:
+    // What the rolled-back settle method must do on this run's engine. The routing is gone, so the
+    // method is a direct transition with self in the self register and a lowered signature again:
     // Mono (.NET 10 everywhere but a NativeAOT device) and the arm64 CoreCLR interpreter mishandle the
     // self register, and the x86_64 interpreter (Mac Catalyst under Rosetta) the lowering, so each
     // must refuse before Swift runs, leaving no stack; NativeAOT handles both and must run it, three
@@ -1207,18 +1211,18 @@ partial class Build
     IEnumerable<string> BridgeConsumerRollbackProblems(string output, BcfPlatform platform)
     {
         var refuses = RuntimeLane.IsNet11 || !(platform.OnDevice && !platform.MonoAot);
-        var outcome = Regex.Match(output, @"BCF ROLLBACK settled (refused|ran)") is { Success: true } m ? m.Groups[1].Value : null;
+        var outcome = Regex.Match(output, @"BCF ROLLBACK settle (refused|ran)") is { Success: true } m ? m.Groups[1].Value : null;
         if (outcome != (refuses ? "refused" : "ran"))
         {
-            yield return $"the rolled-back settle getter {(outcome is null ? "reported nothing" : outcome)}; this engine must {(refuses ? "refuse it" : "run it")}.";
+            yield return $"the rolled-back settle method {(outcome is null ? "reported nothing" : outcome)}; this engine must {(refuses ? "refuse it" : "run it")}.";
             yield break;
         }
         var settle = Regex.Matches(output, @"BCF FRAME (\d+) settle \d+ \S+ \S+ \S+ (\S+)")
             .GroupBy(f => f.Groups[1].Value).ToList();
         if (refuses && settle.Count != 0)
-            yield return $"the refused settle getter still entered Swift ({settle.Count} stack(s)).";
+            yield return $"the refused settle method still entered Swift ({settle.Count} stack(s)).";
         if (!refuses && settle.Count != 3)
-            yield return $"the settle getter recorded {settle.Count} stack(s); expected 3 (success, error, success).";
+            yield return $"the settle method recorded {settle.Count} stack(s); expected 3 (success, error, success).";
         foreach (var call in settle.Where(c => c.Any(f => f.Groups[2].Value.StartsWith("SBSR_", StringComparison.Ordinal))))
             yield return $"settle call {call.Key} went through a bridge after the rollback.";
     }
@@ -1363,6 +1367,12 @@ partial class Build
         var imports = mode is BcfMode.Cli
             ? $"""<Import Project="{Path.ChangeExtension(projectReference!, ".ProjectReference.targets")}" />"""
             : "";
+        // A rolled-back binding's settle method is a direct Swift-convention import again, so it carries
+        // the SB0001 caution, which the package's targets leave on everywhere but a NativeAOT publish.
+        // The app calls it on purpose to see the guard refuse it at run time. A third-party consumer
+        // sees a warning, and so does this log; only the repository's TreatWarningsAsErrors would make
+        // it fatal.
+        var cautions = mode is BcfMode.Rollback ? "<WarningsNotAsErrors>$(WarningsNotAsErrors);SB0001</WarningsNotAsErrors>" : "";
         var csproj = $"""
             <Project Sdk="{(direct ? $"SwiftBindings.Sdk/{BcfLaneVersion}" : "Microsoft.NET.Sdk")}">
               <PropertyGroup>
@@ -1381,6 +1391,7 @@ partial class Build
                 <SupportedOSPlatformVersion>{(catalyst ? "17.0" : "15.0")}</SupportedOSPlatformVersion>
                 {(direct ? "<IsPackable>false</IsPackable>\n<TreatWarningsAsErrors>false</TreatWarningsAsErrors>" : "")}
                 <NoWarn>$(NoWarn);CA1416;CA1422{(direct ? ";CS0649;CS0114;CS8604" : "")}</NoWarn>
+                {cautions}
               </PropertyGroup>
               <PropertyGroup Condition="'$(RuntimeIdentifier)' == 'iossimulator-arm64' OR '$(RuntimeIdentifier)' == 'tvossimulator-arm64' OR $(TargetFramework.EndsWith('-maccatalyst'))">
                 <MtouchLink>None</MtouchLink>
@@ -1513,16 +1524,13 @@ partial class Build
                     {
                         Check("ctor-int-argument", account.Total == opening, $"total {account.Total} after new BridgeAccount({opening})");
                         var handle = ((ISwiftObject)account).SwiftHandle;
-                        account.Pending = 5;
-                        var first = account.Settled;
-                        Check("settle-success", first == 12 && account.Total == 12 && account.Pending == 0,
-                            $"returned {first}, total {account.Total}, pending {account.Pending}");
+                        var first = account.Settle(new long[] { 2, 3 });
+                        Check("settle-success", first == 12 && account.Total == 12, $"returned {first}, total {account.Total}");
 
-                        account.Pending = -4;
                         string? thrown = null;
                         try
                         {
-                            var unexpected = account.Settled;
+                            var unexpected = account.Settle(new long[] { 1, -5 });
                             thrown = $"no exception (returned {unexpected})";
                         }
                         catch (Exception ex)
@@ -1530,13 +1538,10 @@ partial class Build
                             Console.WriteLine($"BCF ERROR {ex.GetType().FullName}: {ex.Message}");
                             (ex as IDisposable)?.Dispose();
                         }
-                        Check("settle-error", thrown == null && account.Total == 12 && account.Pending == -4,
-                            $"{thrown ?? "threw"}, total {account.Total}, pending {account.Pending}");
+                        Check("settle-error", thrown == null && account.Total == 12, $"{thrown ?? "threw"}, total {account.Total}");
 
-                        account.Pending = 3;
-                        var second = account.Settled;
-                        Check("settle-after-error", second == 15 && account.Total == 15 && account.Pending == 0,
-                            $"returned {second}, total {account.Total}, pending {account.Pending}");
+                        var second = account.Settle(new long[] { 3 });
+                        Check("settle-after-error", second == 15 && account.Total == 15, $"returned {second}, total {account.Total}");
                         Check("receiver-intact", ((ISwiftObject)account).SwiftHandle == handle, "the receiver's handle survived the error");
                     }
                     Items();
@@ -1567,57 +1572,54 @@ partial class Build
                     }
                 }
 
-                // The binding's members after its bridge relink was rolled back: the getter a bridge would
+                // The binding's members after its bridge relink was rolled back: the method a bridge would
                 // have carried is a guarded direct transition again. Where the engine handles the self
                 // register it runs (success, error, success on one receiver); where it does not, it refuses
-                // before Swift runs. The getter records a stack whenever Swift enters it, so a refusal
+                // before Swift runs. The method records a stack whenever Swift enters it, so a refusal
                 // must leave none. The runtime's own bridges are untouched, so the array reads still use them.
                 [MethodImpl(MethodImplOptions.NoInlining)]
                 static void MeasureRollback()
                 {
-                    // The shapes the settle getter's direct import carries: self in the self register, lowered.
+                    // The shapes the settle method's direct import carries: self in the self register, lowered.
                     const SwiftTransitionFacts settleFacts = SwiftTransitionFacts.SelfRegister | SwiftTransitionFacts.LoweredSignature;
                     var unsupported = SwiftTransitionGuard.UnsupportedFacts;
                     var refusals = new List<SwiftTransitionUnsupportedException>();
                     int opening = 7;
                     using (var account = new BridgeAccount(opening))
                     {
-                        long Settle()
+                        long Settle(params long[] deltas)
                         {
-                            try { return account.Settled; }
+                            try { return account.Settle(deltas); }
                             catch (SwiftTransitionUnsupportedException ex) { refusals.Add(ex); return long.MinValue; }
                         }
-                        try { account.Pending = 5; }
-                        catch (SwiftTransitionUnsupportedException ex) { refusals.Add(ex); }
                         Functions.GetBridgeConsumerTakeCaptures();
-                        var first = Settle();
+                        var first = Settle(2, 3);
                         var stacks = Functions.GetBridgeConsumerTakeCaptures();
                         Console.WriteLine(stacks);
                         if (first == long.MinValue)
                         {
-                            Console.WriteLine("BCF ROLLBACK settled refused");
+                            Console.WriteLine("BCF ROLLBACK settle refused");
                             var refusal = refusals[^1];
                             Check("rollback-refused-before-swift", stacks.Length == 0, $"{stacks.Split('\n').Length} frame line(s) recorded");
                             Check("rollback-refused-where-unsupported",
                                 refusal.Facts == settleFacts && refusal.RefusedFacts != 0 && refusal.RefusedFacts == (settleFacts & unsupported),
                                 $"engine refuses {unsupported}, facts {refusal.Facts}, refused {refusal.RefusedFacts}");
                             Check("rollback-refusal-names-member", refusal.Member.Contains("BridgeAccount", StringComparison.Ordinal), refusal.Member);
-                            var again = Settle();
+                            var again = Settle(3);
                             Check("rollback-refuses-again", again == long.MinValue && Functions.GetBridgeConsumerTakeCaptures().Length == 0,
                                 again == long.MinValue ? "refused" : $"returned {again}");
+                            Check("rollback-refusal-left-state", account.Total == opening, $"total {account.Total}");
                         }
                         else
                         {
-                            Console.WriteLine("BCF ROLLBACK settled ran");
+                            Console.WriteLine("BCF ROLLBACK settle ran");
                             Check("rollback-ran-where-supported", (settleFacts & unsupported) == 0 && refusals.Count == 0,
                                 $"engine refuses {unsupported}, {refusals.Count} refusal(s)");
-                            Check("settle-success", first == 12 && account.Total == 12 && account.Pending == 0,
-                                $"returned {first}, total {account.Total}, pending {account.Pending}");
-                            account.Pending = -4;
+                            Check("settle-success", first == 12 && account.Total == 12, $"returned {first}, total {account.Total}");
                             string? thrown = null;
                             try
                             {
-                                var unexpected = account.Settled;
+                                var unexpected = account.Settle(new long[] { 1, -5 });
                                 thrown = $"no exception (returned {unexpected})";
                             }
                             catch (Exception ex)
@@ -1625,12 +1627,9 @@ partial class Build
                                 Console.WriteLine($"BCF ERROR {ex.GetType().FullName}: {ex.Message}");
                                 (ex as IDisposable)?.Dispose();
                             }
-                            Check("settle-error", thrown == null && account.Total == 12 && account.Pending == -4,
-                                $"{thrown ?? "threw"}, total {account.Total}, pending {account.Pending}");
-                            account.Pending = 3;
-                            var second = account.Settled;
-                            Check("settle-after-error", second == 15 && account.Total == 15 && account.Pending == 0,
-                                $"returned {second}, total {account.Total}, pending {account.Pending}");
+                            Check("settle-error", thrown == null && account.Total == 12, $"{thrown ?? "threw"}, total {account.Total}");
+                            var second = account.Settle(new long[] { 3 });
+                            Check("settle-after-error", second == 15 && account.Total == 15, $"returned {second}, total {account.Total}");
                             Console.WriteLine(Functions.GetBridgeConsumerTakeCaptures());
                         }
                     }
@@ -1699,21 +1698,25 @@ partial class Build
                     ulong* args = stackalloc ulong[8];
                     ulong result = 0;
 
+                    // The settle bridge takes the variadic list (one Swift array), self and the error slot,
+                    // in the order of the direct import it replaces.
                     int opening = 100;
                     using (var account = new BridgeAccount(opening))
+                    using (var credit = new Swift.SwiftArray<long>(new long[] { 2, 3 }))
+                    using (var debit = new Swift.SwiftArray<long>(new long[] { -2 }))
+                    using (var creditPayload = credit.PayloadBuffer)
+                    using (var debitPayload = debit.PayloadBuffer)
                     {
                         var self = (ulong)((ISwiftObject)account).SwiftHandle;
                         nint error = 0;
-                        account.Pending = 5;
-                        args[0] = self; args[1] = (ulong)&error;
+                        args[0] = (ulong)creditPayload.Buffer; args[1] = self; args[2] = (ulong)&error;
                         var mask = sentinel(settleBridge, args, &result);
                         Check("sentinel-settle", mask == 0 && result == 105 && error == 0 && account.Total == 105,
                             $"mask 0x{mask:x}, result {result}, error 0x{error:x}, total {account.Total}");
                         Console.WriteLine($"BCF SENTINEL settle mask=0x{mask:x}");
 
                         error = 0;
-                        account.Pending = -2;
-                        args[0] = self; args[1] = (ulong)&error;
+                        args[0] = (ulong)debitPayload.Buffer; args[1] = self; args[2] = (ulong)&error;
                         mask = sentinel(settleBridge, args, &result);
                         Check("sentinel-settle-error", mask == 0 && error != 0 && account.Total == 105,
                             $"mask 0x{mask:x}, error 0x{error:x}, total {account.Total}");

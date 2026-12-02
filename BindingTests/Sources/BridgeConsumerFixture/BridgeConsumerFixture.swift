@@ -8,10 +8,10 @@
 // ProjectReference) and calls it on the CoreCLR interpreter, Mono or NativeAOT.
 //
 // Two transitions are measured per call:
-// - BridgeAccount.settled: self, a Swift error and a scalar result, through the binding's own
-//   bridge. BridgeAccount is isolated to a global actor, and a synchronous nonisolated wrapper
-//   cannot read an isolated property, so the binding reaches the getter directly through the Swift
-//   calling convention: the transition only a bridge can make safely for the interpreter and Mono.
+// - BridgeAccount.settle(_:): self, a Swift error and a scalar result, through the binding's own
+//   bridge. The @_cdecl wrapper does not carry a throwing variadic method, so the binding calls the
+//   method's symbol directly through the Swift calling convention: the transition only a bridge can
+//   make safely for the interpreter and Mono.
 // - Array's subscript getter ($sSayxSicig), through SwiftBindings.Runtime's bridge. The array the
 //   binding hands out is backed by an NSArray subclass, so every element read runs object(at:)
 //   inside the getter, where the stack still shows who called it.
@@ -76,29 +76,19 @@ public func bridgeConsumerLiveObjects() -> Int {
 
 // MARK: - self + error + scalar result
 
-/// The fixture's global actor. Its executor is the main actor's, so the app's main-thread calls run
-/// on the actor's executor.
-@globalActor
-public actor BridgeConsumerActor {
-    public static let shared = BridgeConsumerActor()
-
-    public nonisolated var unownedExecutor: UnownedSerialExecutor {
-        MainActor.sharedUnownedExecutor
-    }
-}
-
 public enum BridgeAccountError: Error {
     case negative(Int64)
 }
 
-@BridgeConsumerActor
+/// An ordinary class, not isolated to any actor. Its `settle(_:)` throws and takes a variadic
+/// list, a shape the @_cdecl wrapper does not carry, so its only import is the direct
+/// Swift-convention one with self in the self register and the error in the error register, which
+/// the bridge replaces. If the wrapper ever carries the shape, the gate finds no bridged `settle`
+/// and fails: move the measured transition to another shape the wrapper leaves to a direct import.
 public final class BridgeAccount {
     public private(set) var total: Int64
 
-    /// The delta the next read of `settled` adds to the total.
-    public var pending: Int64 = 0
-
-    nonisolated public init(total: Int64) {
+    public init(total: Int64) {
         self.total = total
         bcfLive += 1
     }
@@ -107,19 +97,16 @@ public final class BridgeAccount {
         bcfLive -= 1
     }
 
-    /// Adds the pending delta to the total, clears it and returns the new total. A negative pending
-    /// delta throws and leaves both as they were, so the next read shows whether the receiver
-    /// survived the error.
-    public var settled: Int64 {
-        get throws {
-            bcfCapture("settle")
-            if pending < 0 {
-                throw BridgeAccountError.negative(pending)
-            }
-            total += pending
-            pending = 0
-            return total
+    /// Adds the deltas to the total and returns the new total. A negative sum throws and leaves the
+    /// total as it was, so the next call shows whether the receiver survived the error.
+    public func settle(_ deltas: Int64...) throws -> Int64 {
+        bcfCapture("settle")
+        let sum = deltas.reduce(0, +)
+        if sum < 0 {
+            throw BridgeAccountError.negative(sum)
         }
+        total += sum
+        return total
     }
 }
 

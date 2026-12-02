@@ -244,6 +244,6 @@ runs both shapes of a self-register, lowered getter, while Mono full-AOT refuses
   the rolled-back assembly) must be refused by the engine and by the packaged pack and consumer tasks
   for their own reasons while the undoctored package passes both; and a clean `PackageReference`
   consumer must build with the binding recorded `Verified` and run it: the members that need no
-  bridge return the right values, and the withdrawn getter throws before Swift runs on every engine
+  bridge return the right values, and the withdrawn method throws before Swift runs on every engine
   the record names. `BridgeWithdrawalCheckTests` covers the same rule in unit tests, a late guard
   included.
