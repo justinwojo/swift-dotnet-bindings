@@ -85,6 +85,55 @@ public class DefaultedRequirementProbesTests
         Probes.ThrowIfAnyNotImplemented(new Implements(), names);
     }
 
+    /// <summary>
+    /// A delegate created from the interface member's <see cref="System.Reflection.MethodInfo"/> can
+    /// report that interface member from <see cref="Delegate.Method"/> while it dispatches to the
+    /// implementation's own member (.NET 11 CoreCLR does, on every engine). These probes reproduce
+    /// that report on the host's runtime too: each binds the interface's default body on an object
+    /// that omits the member, so the delegate names the interface member whatever the implementation
+    /// is. The answer must come from what the implementation's type dispatches the member to.
+    /// </summary>
+    private static readonly DefaultedRequirementProbes<IDefaulted> InterfaceNamingProbes = new(new Func<IDefaulted, Delegate?>?[]
+    {
+        static _ => Delegate.CreateDelegate(typeof(ValueProbe), new Omits(), typeof(IDefaulted).GetProperty(nameof(IDefaulted.Value))!.GetMethod!),
+        static _ => (PingProbe)((IDefaulted)new Omits()).Ping,
+    });
+
+    private sealed class ExplicitValue : IDefaulted
+    {
+        int IDefaulted.Value => 11;
+    }
+
+    private class BasePing : IDefaulted
+    {
+        public virtual void Ping() { }
+    }
+
+    private sealed class InheritsPing : BasePing { }
+
+    [Fact]
+    public void ProbeNamingTheInterfaceMember_IsAnsweredByTheImplementationsDispatch()
+    {
+        // Precondition: the probe's delegate names the interface member, not the implementation's.
+        Assert.Equal(typeof(IDefaulted), InterfaceNamingProbesValue().Method.DeclaringType);
+
+        Assert.True(InterfaceNamingProbes.IsImplemented(new Implements(), 0), "implicit property implementation");
+        Assert.True(InterfaceNamingProbes.IsImplemented(new Implements(), 1), "implicit method implementation");
+        Assert.True(InterfaceNamingProbes.IsImplemented(new ExplicitValue(), 0), "explicit property implementation");
+        Assert.False(InterfaceNamingProbes.IsImplemented(new ExplicitValue(), 1), "omitted method beside an explicit property");
+        Assert.True(InterfaceNamingProbes.IsImplemented(new InheritsPing(), 1), "a base class's implementation");
+        Assert.False(InterfaceNamingProbes.IsImplemented(new InheritsPing(), 0), "omitted property beside an inherited method");
+        Assert.True(InterfaceNamingProbes.IsImplemented(new ThroughDerivedInterface(), 0), "a default on an app interface extending the binding's");
+        Assert.False(InterfaceNamingProbes.IsImplemented(new ThroughDerivedInterface(), 1), "the binding interface's own default");
+        Assert.False(InterfaceNamingProbes.IsImplemented(new Omits(), 0), "omitted property");
+        Assert.False(InterfaceNamingProbes.IsImplemented(new Omits(), 1), "omitted method");
+        InterfaceNamingProbes.ThrowIfNotImplemented(new ExplicitValue(), 0, "Value");
+        Assert.Throws<NotSupportedException>(() => InterfaceNamingProbes.ThrowIfNotImplemented(new Omits(), 0, "Value"));
+    }
+
+    private static Delegate InterfaceNamingProbesValue() =>
+        Delegate.CreateDelegate(typeof(ValueProbe), new Omits(), typeof(IDefaulted).GetProperty(nameof(IDefaulted.Value))!.GetMethod!);
+
     /// <summary>A parent interface whose binding registers its refusal, as another module's would.</summary>
     public interface IRegisteredParent
     {

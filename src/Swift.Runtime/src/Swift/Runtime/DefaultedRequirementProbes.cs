@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 
 #nullable enable
@@ -21,12 +22,21 @@ namespace Swift.Runtime;
 /// returns), and when no Swift path exists the proxy refuses the implementation before it reaches
 /// Swift.</para>
 /// <para>Each probe binds a delegate to the member through the interface, which resolves virtually
-/// to whatever the implementation's type supplies. The member is implemented unless that target is
-/// the default body declared on the interface (or one it extends) in the binding's own assembly. On NativeAOT a delegate
-/// whose target has no reflection metadata throws from <see cref="Delegate.Method"/>; the interface's
-/// default body always has metadata (the probe names it), so that exception means the target is the
-/// implementation's own member. Any other failure is read as "implemented", which keeps the previous
-/// behaviour of calling C#.</para>
+/// to whatever the implementation's type supplies. The member is implemented unless the method the
+/// implementation's type dispatches it to is the default body declared on the interface (or one it
+/// extends) in the binding's own assembly.</para>
+/// <para>What <see cref="Delegate.Method"/> reports for such a delegate is not the same on every
+/// runtime: some report the resolved target, but .NET 11 CoreCLR reports the interface member a
+/// delegate was created from (<see cref="Delegate.CreateDelegate(Type, object, MethodInfo)"/>) on
+/// every engine, even when it dispatches to the implementation's own member. So a delegate that names
+/// a member of a class is an implementation, and one that names the interface's default body only
+/// identifies the member: the type's interface map then gives the method it actually dispatches to.
+/// NativeAOT may fail to build the interface map (it throws), but there the delegate reports its
+/// resolved target, so a map that cannot be read leaves the delegate's answer standing. A NativeAOT
+/// delegate whose target has no reflection metadata throws from <see cref="Delegate.Method"/>; the
+/// interface's default body always has metadata (the probe names it), so that exception means the
+/// target is the implementation's own member. A probe that fails is read as "implemented", which
+/// keeps the previous behaviour of calling C#.</para>
 /// <para>The answer is computed once per implementation type and cached.</para>
 /// </remarks>
 /// <typeparam name="TInterface">The generated interface of the protocol.</typeparam>
@@ -120,12 +130,12 @@ public sealed class DefaultedRequirementProbes<TInterface> where TInterface : cl
                 result[i] = true;
                 continue;
             }
-            result[i] = bound is null || IsImplementationMember(bound);
+            result[i] = bound is null || IsImplementationMember(implementation.GetType(), bound);
         }
         return result;
     }
 
-    private static bool IsImplementationMember(Delegate bound)
+    private static bool IsImplementationMember(Type implementationType, Delegate bound)
     {
         MethodInfo method;
         try
@@ -138,14 +148,55 @@ public sealed class DefaultedRequirementProbes<TInterface> where TInterface : cl
             // default body (see the type remarks).
             return true;
         }
-        var declaring = method.DeclaringType;
-        if (declaring is null)
+        if (!IsInterfaceDefaultBody(method))
             return true;
-        // The generated default body sits on the interface itself (or an interface it extends). A
-        // default on an interface that extends it is an implementation, even in the same assembly
-        // (an SDK-direct app compiles its own interfaces into the binding's assembly).
-        return !(declaring.IsInterface
+        // The delegate names the interface's default body, which is either its real target or only
+        // the member it was created from (see the type remarks). The type's own dispatch decides.
+        var target = DispatchTarget(implementationType, method);
+        return target is not null && !IsInterfaceDefaultBody(target);
+    }
+
+    /// <summary>
+    /// True when <paramref name="method"/> is a default body the binding generated: one declared on
+    /// <typeparamref name="TInterface"/> or an interface it extends, in the binding's own assembly. A
+    /// default on an interface that extends it is an implementation, even in the same assembly (an
+    /// SDK-direct app compiles its own interfaces into the binding's assembly).
+    /// </summary>
+    private static bool IsInterfaceDefaultBody(MethodInfo method)
+    {
+        var declaring = method.DeclaringType;
+        return declaring is not null
+            && declaring.IsInterface
             && declaring.Assembly == typeof(TInterface).Assembly
-            && declaring.IsAssignableFrom(typeof(TInterface)));
+            && declaring.IsAssignableFrom(typeof(TInterface));
+    }
+
+    /// <summary>
+    /// The method <paramref name="implementationType"/> dispatches the interface member
+    /// <paramref name="interfaceMethod"/> to, from its interface map; null when the runtime cannot
+    /// build the map (NativeAOT may throw) or the map does not name the member.
+    /// </summary>
+    [UnconditionalSuppressMessage("Trimming", "IL2072",
+        Justification = "The probe references the interface member, so the trimmer keeps it and the implementation's member it dispatches to; a member missing from the map reads as unresolved.")]
+    private static MethodInfo? DispatchTarget(Type implementationType, MethodInfo interfaceMethod)
+    {
+        var declaring = interfaceMethod.DeclaringType;
+        if (declaring is null)
+            return null;
+        InterfaceMapping map;
+        try
+        {
+            map = implementationType.GetInterfaceMap(declaring);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+        for (int i = 0; i < map.InterfaceMethods.Length; i++)
+        {
+            if (map.InterfaceMethods[i] is { } candidate && candidate.HasSameMetadataDefinitionAs(interfaceMethod))
+                return map.TargetMethods[i];
+        }
+        return null;
     }
 }
