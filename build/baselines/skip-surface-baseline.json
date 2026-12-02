@@ -1,12 +1,6 @@
 {
-  "git_sha": "e693b97b4",
+  "git_sha": "d7e8fdb39",
   "entries": [
-    {
-      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
-      "marker": "ObsoleteSB0001",
-      "reason": "No @_cdecl wrapper or native thunk available (a closure parameter shape the C wrapper bridge cannot marshal). P/Invoke calling convention may not match Swift ABI",
-      "count": 1
-    },
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "ObsoleteSB0001",
@@ -23,7 +17,7 @@
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "ObsoleteSB0001",
       "reason": "No @_cdecl wrapper or native thunk available (the method declares its own generic parameters, which have no C-callable ABI). P/Invoke calling convention may not match Swift ABI",
-      "count": 8
+      "count": 16
     },
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
@@ -64,19 +58,7 @@
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
-      "reason": "method \u0027AsyncGenericContainer.fetchOrThrow\u0027 \u2014 closure or async in generic type member (Async method on a generic parent: the wrapper needs the parent\u0027s type metadata and self in Swift\u0027s implicit registers, which a direct CallConvSwift P/Invoke cannot supply (ABI mismatch -\u003E crash).)",
-      "count": 1
-    },
-    {
-      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
-      "marker": "Unsupported",
-      "reason": "method \u0027AsyncGenericContainer.fetchPair\u0027 \u2014 closure or async in generic type member (Async callback references parent generic type parameters in return type.)",
-      "count": 1
-    },
-    {
-      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
-      "marker": "Unsupported",
-      "reason": "method \u0027AsyncGenericContainer.processAsync\u0027 \u2014 closure or async in generic type member (Async method on a generic parent: the wrapper needs the parent\u0027s type metadata and self in Swift\u0027s implicit registers, which a direct CallConvSwift P/Invoke cannot supply (ABI mismatch -\u003E crash).)",
+      "reason": "method \u0027AsyncGenericContainer.fetchPair\u0027 \u2014 closure or async in generic type member (Async method on a generic class returns (\u03C4_0_0, Swift.Int32): only a nominal result is carried by the generic-parent async bridge.)",
       "count": 1
     },
     {
@@ -179,6 +161,18 @@
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
       "reason": "method \u0027CaptureMemberHost.kind\u0027 \u2014 parameter or return type not yet supported (unsupported placeholder type)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027CaseFamilySetting.CircleDiameter\u0027 \u2014 enum cases differ only by labels, which Swift does not mangle (Case \u0027circle(diameter:)\u0027 shares the mangled name $s20SwiftBindingsTestLib17CaseFamilySettingO6circleyACSd_tcACmF with another case of the non-frozen enum CaseFamilySetting; Swift does not mangle case labels, so the library exports one case symbol for both and no client outside it can build or recognise either.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027CaseFamilySetting.CircleRadius\u0027 \u2014 enum cases differ only by labels, which Swift does not mangle (Case \u0027circle(radius:)\u0027 shares the mangled name $s20SwiftBindingsTestLib17CaseFamilySettingO6circleyACSd_tcACmF with another case of the non-frozen enum CaseFamilySetting; Swift does not mangle case labels, so the library exports one case symbol for both and no client outside it can build or recognise either.)",
       "count": 1
     },
     {
@@ -346,12 +340,6 @@
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
-      "reason": "method \u0027GenericExtensionOptionalReturnMapper.mapAsyncThrowing\u0027 \u2014 closure or async in generic type member (Async callback references parent generic type parameters in return type.)",
-      "count": 1
-    },
-    {
-      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
-      "marker": "Unsupported",
       "reason": "method \u0027GenericResult.Failure\u0027 \u2014 GenericEnumCaseConstructor (generic-enum payload-case constructor has no exported function symbol and no @_cdecl wrapper route; a direct mangled-symbol P/Invoke would throw EntryPointNotFoundException on first use.)",
       "count": 1
     },
@@ -364,7 +352,7 @@
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
-      "reason": "method \u0027GenericTagBox.currentTag\u0027 \u2014 closure or async in generic type member (Async method on a generic parent: the wrapper needs the parent\u0027s type metadata and self in Swift\u0027s implicit registers, which a direct CallConvSwift P/Invoke cannot supply (ABI mismatch -\u003E crash).)",
+      "reason": "method \u0027GenericTagValueBox.currentTag\u0027 \u2014 closure or async in generic type member (Async method on a generic parent: the wrapper needs the parent\u0027s type metadata and self in Swift\u0027s implicit registers, which a direct CallConvSwift P/Invoke cannot supply (ABI mismatch -\u003E crash).)",
       "count": 1
     },
     {
@@ -670,42 +658,6 @@
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
-      "reason": "method \u0027SBSW_GenericAbi_filter\u0027 \u2014 parameter or return type not yet supported (unsupported placeholder type)",
-      "count": 1
-    },
-    {
-      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
-      "marker": "Unsupported",
-      "reason": "method \u0027SBSW_GenericAbi_filterThrows\u0027 \u2014 parameter or return type not yet supported (unsupported placeholder type)",
-      "count": 1
-    },
-    {
-      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
-      "marker": "Unsupported",
-      "reason": "method \u0027SBSW_GenericAbi_identity\u0027 \u2014 parameter or return type not yet supported (unsupported placeholder type)",
-      "count": 1
-    },
-    {
-      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
-      "marker": "Unsupported",
-      "reason": "method \u0027SBSW_GenericAbi_map\u0027 \u2014 parameter or return type not yet supported (unsupported placeholder type)",
-      "count": 1
-    },
-    {
-      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
-      "marker": "Unsupported",
-      "reason": "method \u0027SBSW_GenericAbi_sizeOfT\u0027 \u2014 parameter or return type not yet supported (unsupported placeholder type)",
-      "count": 1
-    },
-    {
-      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
-      "marker": "Unsupported",
-      "reason": "method \u0027SBSW_GenericAbi_strideOfT\u0027 \u2014 parameter or return type not yet supported (unsupported placeholder type)",
-      "count": 1
-    },
-    {
-      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
-      "marker": "Unsupported",
       "reason": "method \u0027ScalarWeighedBox.netUnits\u0027 \u2014 closure or async in generic type member (Instance member of a generic parent that projects as a C# value struct: the receiver has no carrier \u2014 there is no Payload SafeHandle, the ISwiftObject SwiftHandle throws, and the open-generic P/Invoke cannot name the parent\u0027s own generic parameter in its SwiftSelf\u003C\u003E argument.)",
       "count": 1
     },
@@ -898,7 +850,7 @@
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
-      "reason": "method \u0027VendedRow.decode\u0027 \u2014 parameter or return type not yet supported (unsupported placeholder type)",
+      "reason": "method \u0027VendedRow.decode\u0027 \u2014 C# signature collides with another member",
       "count": 1
     },
     {
@@ -1013,12 +965,6 @@
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
       "reason": "method \u0027consumeTrackedResourceAsync\u0027 \u2014 ~Copyable value reached through a closure, tuple element, or async parameter staging buffer (every route there copies) (\u0027SwiftBindingsTestLib.TrackedResource\u0027 is a ~Copyable parameter on an async member. The async wrapper has to stage a non-frozen parameter into a buffer that outlives the suspension point, which duplicates the value with its copy witness while the caller keeps its own; for a non-copyable value that witness is an unconditional runtime trap, and there is no move to substitute because a borrowing caller still owns the value after the call.)",
-      "count": 1
-    },
-    {
-      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
-      "marker": "Unsupported",
-      "reason": "method \u0027createInstance\u0027 \u2014 parameter or return type not yet supported (unsupported placeholder type)",
       "count": 1
     },
     {
@@ -1210,12 +1156,6 @@
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
-      "reason": "method \u0027typeName\u0027 \u2014 parameter or return type not yet supported (unsupported placeholder type)",
-      "count": 1
-    },
-    {
-      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
-      "marker": "Unsupported",
       "reason": "property \u0027AsyncClosurePropertySetterHolder.confirmHandler\u0027 \u2014 closure signature not yet supported (Async closure-typed properties cannot be stored via a sync accessor: Swift cannot synthesize a (Args...) async (throws) -\u003E T closure from a C# (funcPtr, context) pair.)",
       "count": 1
     },
@@ -1247,6 +1187,12 @@
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
       "reason": "property \u0027AsyncClosurePropertySetterOuter.IntentConfigurationNested.setterOnlyHandler\u0027 \u2014 closure signature not yet supported (Async closure-typed properties cannot be stored via a sync accessor: Swift cannot synthesize a (Args...) async (throws) -\u003E T closure from a C# (funcPtr, context) pair.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "property \u0027AsyncGenericSource.result\u0027 \u2014 closure or async in generic type member (Async property on a generic class returns Swift.Result\u003C\u03C4_0_0, SwiftBindingsTestLib.AsyncGenericSourceError\u003E: only the class\u0027s generic parameters, Swift primitives, String, and classes and structs of the member\u0027s own module are carried by the generic-parent async bridge.)",
       "count": 1
     },
     {
@@ -1408,6 +1354,12 @@
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
+      "reason": "property \u0027LabelOnlyFrozenToken.tracked\u0027 \u2014 ModuleInternal (Internal property suppressed from bindings.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
       "reason": "property \u0027LibraryResponse.items\u0027 \u2014 type could not be resolved to a concrete projection (Property type resolved to AnyType (SwiftBindingsTestLib.TypedBag\u003CSwift.AnyType\u003E).)",
       "count": 1
     },
@@ -1541,6 +1493,18 @@
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
       "reason": "property \u0027PlainPinnedQuery.plainLimit\u0027 \u2014 type not exported in the module\u0027s public ABI (Single-specialization constrained-extension property \u0027plainLimit\u0027 on generic type \u0027PlainPinnedQuery\u0027 is suppressed at the open-generic class level; emitted as a closed-generic extension method via ConstrainedExtensionEmitter.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "property \u0027PoptImageOptions.onProgressDelegate\u0027 \u2014 generic constraint could not be satisfied (Bound generic contains type argument that cannot satisfy C# ISwiftObject constraint.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "property \u0027PoptOptionsValue.onProgressDelegate\u0027 \u2014 generic constraint could not be satisfied (Bound generic contains type argument that cannot satisfy C# ISwiftObject constraint.)",
       "count": 1
     },
     {
@@ -2051,7 +2015,7 @@
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "UnsupportedSwiftType",
       "reason": "Unsupported closure fallback",
-      "count": 23
+      "count": 24
     },
     {
       "source": "BindingTests/output/SwiftBindingsTestLibDependency.cs",
