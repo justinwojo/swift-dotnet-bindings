@@ -1,5 +1,5 @@
 {
-  "git_sha": "999486b45",
+  "git_sha": "f3c1a040d",
   "review_count": 0,
   "by_reason": [
     {
@@ -20,7 +20,7 @@
     },
     {
       "key": "ModuleInternal",
-      "count": 11
+      "count": 15
     },
     {
       "key": "ParentModuleInternalNoFallback",
@@ -62,7 +62,7 @@
   "by_disposition": [
     {
       "key": "ExpectedNonPublic",
-      "count": 14
+      "count": 18
     },
     {
       "key": "ExpectedStructural",
