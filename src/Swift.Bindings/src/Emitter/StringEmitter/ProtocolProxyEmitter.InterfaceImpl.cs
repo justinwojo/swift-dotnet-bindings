@@ -757,19 +757,23 @@ public partial class ProtocolProxyEmitter
                 var metadata = global::Swift.Runtime.TypeMetadata.GetExistentialTypeMetadata(1);
                 ExistentialContainer1 owned = default;
                 global::Swift.Runtime.InteropServices.SwiftMarshal.CopyWireBufferRetains((IntPtr)(&owned), (IntPtr)(&updated), metadata);
-                if (_ownsContainer)
-                {
-                    fixed (ExistentialContainer1* containerPtr = &_swiftContainer)
-                        global::Swift.Runtime.InteropServices.SwiftMarshal.DestroyWireBufferRetains((IntPtr)containerPtr, metadata);
-                }
-                else
+                // Hold the new value before releasing the old one: the release can run a deinit that
+                // calls back into C# and disposes this proxy, and that Dispose must release the value
+                // this proxy holds now, not the old one a second time.
+                var previous = _swiftContainer;
+                var ownedPrevious = _ownsContainer;
+                _swiftContainer.Payload0 = owned.Payload0;
+                _swiftContainer.Payload1 = owned.Payload1;
+                _swiftContainer.Payload2 = owned.Payload2;
+                if (!ownedPrevious)
                 {
                     _ownsContainer = true;
                     GC.ReRegisterForFinalize(this);
                 }
-                _swiftContainer.Payload0 = owned.Payload0;
-                _swiftContainer.Payload1 = owned.Payload1;
-                _swiftContainer.Payload2 = owned.Payload2;
+                else
+                {
+                    global::Swift.Runtime.InteropServices.SwiftMarshal.DestroyWireBufferRetains((IntPtr)(&previous), metadata);
+                }
                 """);
         }
         else
@@ -1655,7 +1659,7 @@ public partial class ProtocolProxyEmitter
             // Same source of truth as the Swift setter forwarder and the setter P/Invoke.
             bool setterAccessorGated = AvailabilityAttributeEmitter.EmitSetterAccessorAvailability(
                 writer, property.AvailabilityAnnotations, setterAvailability);
-            var ownForMutation = UsesOpaqueContainerLayout(protocolDecl) ? "this.__SwiftOwnForMutation();\n" + accessorBodyIndent : "";
+            var ownForMutation = UsesOpaqueContainerLayout(protocolDecl) ? "using var __swiftMutation = this.__SwiftBeginMutation();\n" + accessorBodyIndent : "";
 
             if (isSetterDispatchable && isStringProperty)
             {
@@ -2062,9 +2066,10 @@ public partial class ProtocolProxyEmitter
             writer.WriteLine(methodGuard);
 
         // A mutating requirement stores the new value back over the container; a borrowed
-        // container must be this proxy's own copy first (see __SwiftOwnForMutation).
+        // container must be this proxy's own copy first, and a Dispose before the store must wait
+        // for it (see __SwiftBeginMutation).
         if (method.IsMutating && dispatchKind != MethodDispatchKind.NotDispatchable && UsesOpaqueContainerLayout(protocolDecl))
-            writer.WriteLine("this.__SwiftOwnForMutation();");
+            writer.WriteLine($"using var {bodyScope.Mint("__swiftMutation")} = this.__SwiftBeginMutation();");
 
         if (dispatchKind == MethodDispatchKind.ExistentialReturn)
         {

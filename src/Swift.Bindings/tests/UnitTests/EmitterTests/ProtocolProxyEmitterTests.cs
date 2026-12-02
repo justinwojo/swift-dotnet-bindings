@@ -483,11 +483,13 @@ public class ProtocolProxyEmitterTests
         Assert.Contains("blittable and String", output);
         Assert.Contains("witness table accessors", output);
 
-        Assert.Contains("private bool _disposed;", output);
+        // Dispose and the finalizer claim the release with one atomic exchange; the disposed
+        // state every member checks reads the same field.
+        Assert.Contains("private int _disposeState;", output);
+        Assert.Contains("private bool _disposed => global::System.Threading.Volatile.Read(ref _disposeState) != 0;", output);
+        Assert.DoesNotContain("private bool _disposed;", output);
 
         Assert.Contains("SwiftObjectRegistry.Unregister(_everyProtocolHandle)", output);
-
-        Assert.Contains("if (_disposed) return;", output);
 
         Assert.Contains("~TestProtocolProxy()", output);
         Assert.Contains("ReleaseAdoptedSwiftContainer", output);
@@ -2781,7 +2783,7 @@ public class ProtocolProxyEmitterTests
         Assert.Contains("_swiftContainer.Payload0 = owned.Payload0;", writeBack);
         Assert.Contains("_swiftContainer.Payload2 = owned.Payload2;", writeBack);
         var destroyAt = writeBack.IndexOf("DestroyWireBufferRetains", StringComparison.Ordinal);
-        Assert.True(destroyAt > writeBack.IndexOf("if (_ownsContainer)", StringComparison.Ordinal), writeBack);
+        Assert.True(destroyAt > writeBack.IndexOf("if (!ownedPrevious)", StringComparison.Ordinal), writeBack);
         Assert.True(destroyAt > writeBack.IndexOf("CopyWireBufferRetains", StringComparison.Ordinal), "the copy is taken before the old value is released");
         Assert.Contains("proxy.Dispose();", writeBack);
         // A proxy disposed during the call (by a callback) has released its value: nothing to update.
@@ -2817,6 +2819,50 @@ public class ProtocolProxyEmitterTests
         var markerAt = output.LastIndexOf("async methods require Swift concurrency runtime", delayedAt, StringComparison.Ordinal);
         Assert.True(markerAt > output.LastIndexOf("public ", delayedAt - 1, StringComparison.Ordinal),
             "the async forwarder carries the SB0003 marker");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EmitProxyClass_DisposeAndFinalizer_ClaimTheReleaseExactlyOnce(bool classBound)
+    {
+        // Two Disposes on different threads, or a Dispose and the finalizer, used to both pass a
+        // plain `if (_disposed) return;` and release the owned value twice. Each entry now claims
+        // the release with an atomic exchange first, and nothing else writes the disposed state.
+        var (parent, _) = CreateInheritingPair(classBound);
+        var output = EmitProxyClass(parent);
+
+        const string claim = "if (global::System.Threading.Interlocked.Exchange(ref _disposeState, 1) != 0) return;";
+        var dispose = ExtractMethodBody(output, "public void Dispose()");
+        var finalizer = ExtractMethodBody(output, "~ForwardBaseProxy()");
+        foreach (var body in new[] { dispose, finalizer })
+        {
+            var claimAt = body.IndexOf(claim, StringComparison.Ordinal);
+            Assert.True(claimAt >= 0 && claimAt < body.IndexOf("ReleaseAdoptedSwiftContainer();", StringComparison.Ordinal), body);
+        }
+        Assert.DoesNotContain("_disposed = ", output);
+        Assert.DoesNotContain("_disposeState = ", output);
+        // Only the opaque layout stores into its container, so only it defers the release.
+        Assert.Equal(!classBound, dispose.Contains("_swiftMutationDepth", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void EmitProxyClass_InheritedWriteBack_InstallsTheNewValueBeforeReleasingTheOld()
+    {
+        // Releasing the old value can run a Swift deinit that calls back into C# and disposes this
+        // proxy. The proxy must already hold the new value then, so that Dispose releases the new
+        // value once; it used to release the old value, still in the container, a second time.
+        var (_, child) = CreateInheritingPair(classBound: false);
+
+        var writeBack = ExtractMethodBody(EmitProxyClass(child), "private void __SwiftInheritedWriteBack0(IForwardBase view)");
+
+        var savedAt = writeBack.IndexOf("var previous = _swiftContainer;", StringComparison.Ordinal);
+        var installedAt = writeBack.IndexOf("_swiftContainer.Payload2 = owned.Payload2;", StringComparison.Ordinal);
+        var destroyAt = writeBack.IndexOf("DestroyWireBufferRetains((IntPtr)(&previous), metadata)", StringComparison.Ordinal);
+        Assert.True(savedAt >= 0 && installedAt > savedAt && destroyAt > installedAt, writeBack);
+        Assert.True(destroyAt > writeBack.IndexOf("GC.ReRegisterForFinalize(this);", StringComparison.Ordinal),
+            "the release is the last thing the write-back does to this proxy");
+        Assert.DoesNotContain("&_swiftContainer", writeBack);
     }
 
     [Fact]
@@ -2892,14 +2938,15 @@ public class ProtocolProxyEmitterTests
         var counterDeclaration = System.Text.RegularExpressions.Regex.Match(output, @"public [\w.:]+ Counter\r?\n");
         var counter = ExtractMethodBody(output, counterDeclaration.Value);
         var setter = counter[counter.IndexOf("set", StringComparison.Ordinal)..];
-        Assert.True(setter.IndexOf("this.__SwiftOwnForMutation();", StringComparison.Ordinal) is var ownAt && ownAt >= 0
+        Assert.Contains("__SwiftOwnForMutation();", ExtractMethodBody(output, "private __SwiftMutationScope __SwiftBeginMutation()"));
+        Assert.True(setter.IndexOf("using var __swiftMutation = this.__SwiftBeginMutation();", StringComparison.Ordinal) is var ownAt && ownAt >= 0
             && ownAt < setter.IndexOf("fixed (", StringComparison.Ordinal), setter);
-        Assert.DoesNotContain("__SwiftOwnForMutation", counter[..counter.IndexOf("set", StringComparison.Ordinal)]);
+        Assert.DoesNotContain("__SwiftBeginMutation", counter[..counter.IndexOf("set", StringComparison.Ordinal)]);
 
         var bump = ExtractMethodBody(output, "public void Bump()");
-        Assert.True(bump.IndexOf("this.__SwiftOwnForMutation();", StringComparison.Ordinal) is var bumpOwnAt && bumpOwnAt >= 0
+        Assert.True(bump.IndexOf("using var __swiftMutation = this.__SwiftBeginMutation();", StringComparison.Ordinal) is var bumpOwnAt && bumpOwnAt >= 0
             && bumpOwnAt < bump.IndexOf("fixed (", StringComparison.Ordinal), bump);
-        Assert.DoesNotContain("__SwiftOwnForMutation", ExtractMethodBody(output, "public void Ping()"));
+        Assert.DoesNotContain("__SwiftBeginMutation", ExtractMethodBody(output, "public void Ping()"));
     }
 
     [Fact]
@@ -2908,7 +2955,37 @@ public class ProtocolProxyEmitterTests
         // The two-word class-bound layout holds an instance; nothing stores it back.
         var (parent, _) = CreateInheritingPair(classBound: true);
 
-        Assert.DoesNotContain("__SwiftOwnForMutation", EmitProxyClass(parent));
+        var output = EmitProxyClass(parent);
+        Assert.DoesNotContain("__SwiftOwnForMutation", output);
+        Assert.DoesNotContain("__SwiftBeginMutation", output);
+        Assert.DoesNotContain("_swiftMutationDepth", output);
+    }
+
+    [Fact]
+    public void EmitProxyClass_DisposeDuringAMutation_DefersTheReleaseToItsEnd()
+    {
+        // A witness runs before Swift stores the new value into this proxy's container. A witness
+        // that calls back into C# can dispose the proxy then, and the store that follows would
+        // overwrite (and so release again) a value the Dispose already released. The release
+        // waits for the outermost mutation to end; the claim still happens at once.
+        var (parent, _) = CreateInheritingPair(classBound: false);
+
+        var output = EmitProxyClass(parent);
+
+        var dispose = ExtractMethodBody(output, "public void Dispose()");
+        Assert.Contains("if (_swiftMutationDepth > 0) _swiftReleaseDeferred = true; else ReleaseAdoptedSwiftContainer();", dispose);
+        Assert.True(dispose.IndexOf("Interlocked.Exchange(ref _disposeState, 1)", StringComparison.Ordinal)
+            < dispose.IndexOf("_swiftMutationDepth", StringComparison.Ordinal), dispose);
+
+        var begin = ExtractMethodBody(output, "private __SwiftMutationScope __SwiftBeginMutation()");
+        Assert.True(begin.IndexOf("__SwiftOwnForMutation();", StringComparison.Ordinal)
+            < begin.IndexOf("_swiftMutationDepth++;", StringComparison.Ordinal), begin);
+
+        var end = ExtractMethodBody(output, "private void __SwiftEndMutation()");
+        Assert.Contains("if (--_swiftMutationDepth == 0 && _swiftReleaseDeferred)", end);
+        Assert.True(end.IndexOf("_swiftReleaseDeferred = false;", StringComparison.Ordinal)
+            < end.IndexOf("ReleaseAdoptedSwiftContainer();", StringComparison.Ordinal), end);
+        Assert.Contains("void global::System.IDisposable.Dispose() => _proxy.__SwiftEndMutation();", output);
     }
 
     [Theory]

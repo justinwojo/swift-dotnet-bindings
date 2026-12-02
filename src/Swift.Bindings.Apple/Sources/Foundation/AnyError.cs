@@ -34,7 +34,10 @@ public sealed class AnyError : ISwiftObject, IExistentialContainer, ISwiftExiste
 {
     private ExistentialContainer1 _container;
     private readonly bool _ownsContainer;
-    private bool _disposed;
+    // 0 until Dispose or the finalizer claims the release, then 1: one atomic exchange, so exactly
+    // one of them releases an adopted box.
+    private int _disposeState;
+    private bool _disposed => global::System.Threading.Volatile.Read(ref _disposeState) != 0;
 
     /// <summary>
     /// Registers Swift type metadata for 'any Error' so that SwiftResult&lt;TSuccess, AnyError&gt;
@@ -211,8 +214,7 @@ public sealed class AnyError : ISwiftObject, IExistentialContainer, ISwiftExiste
     /// </summary>
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
+        if (global::System.Threading.Interlocked.Exchange(ref _disposeState, 1) != 0) return;
         GC.SuppressFinalize(this);
         ReleaseAdoptedBox();
     }
@@ -224,8 +226,7 @@ public sealed class AnyError : ISwiftObject, IExistentialContainer, ISwiftExiste
     /// </summary>
     ~AnyError()
     {
-        if (_disposed) return;
-        _disposed = true;
+        if (global::System.Threading.Interlocked.Exchange(ref _disposeState, 1) != 0) return;
         ReleaseAdoptedBox();
     }
 

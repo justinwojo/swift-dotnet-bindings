@@ -2952,7 +2952,10 @@ namespace BindingsGeneration
 
             // Fields
             csWriter.WriteLine($"private readonly {containerType} _swiftContainer;");
-            csWriter.WriteLine("private bool _disposed;");
+            // Dispose and the finalizer claim the release with one atomic exchange, so exactly one
+            // of them releases an owned container, as in the single-protocol (EC1) proxy.
+            csWriter.WriteLine("private int _disposeState;");
+            csWriter.WriteLine("private bool _disposed => global::System.Threading.Volatile.Read(ref _disposeState) != 0;");
             csWriter.WriteLine();
 
             // True only for a composition proxy that ADOPTED a Swift-returned `any A & B & …`
@@ -3038,8 +3041,7 @@ namespace BindingsGeneration
 
                 public void Dispose()
                 {
-                    if (_disposed) return;
-                    _disposed = true;
+                    if (global::System.Threading.Interlocked.Exchange(ref _disposeState, 1) != 0) return;
                     GC.SuppressFinalize(this);
                     ReleaseAdoptedSwiftContainer();
                 }
@@ -3051,8 +3053,7 @@ namespace BindingsGeneration
                 /// </summary>
                 ~{{proxyClassName}}()
                 {
-                    if (_disposed) return;
-                    _disposed = true;
+                    if (global::System.Threading.Interlocked.Exchange(ref _disposeState, 1) != 0) return;
                     ReleaseAdoptedSwiftContainer();
                 }
 

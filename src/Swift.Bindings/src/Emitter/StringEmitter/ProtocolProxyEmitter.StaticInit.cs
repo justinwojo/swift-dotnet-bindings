@@ -121,7 +121,12 @@ public partial class ProtocolProxyEmitter
 
             private readonly IntPtr _everyProtocolHandle;
             private ExistentialContainer1 _swiftContainer;
-            private bool _disposed;
+
+            // 0 until Dispose or the finalizer claims the release, then 1. The claim is one atomic
+            // exchange, so of two Disposes on different threads, or a Dispose and the finalizer,
+            // exactly one releases what this proxy owns.
+            private int _disposeState;
+            private bool _disposed => global::System.Threading.Volatile.Read(ref _disposeState) != 0;
 
             // True only for C#-impl-backed proxies (built by the public {{interfaceName}}-taking
             // ctor): they own the EveryProtocol construction +1 (R0) and release it on

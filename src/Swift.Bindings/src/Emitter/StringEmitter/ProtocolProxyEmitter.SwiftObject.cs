@@ -123,9 +123,42 @@ public partial class ProtocolProxyEmitter
         // the first mutation a borrowed proxy takes its own copy and owns it from then on, as a
         // mutated Swift parameter does. The class-bound layout has no mutating requirement and
         // never stores back.
+        //
+        // A mutation hands Swift this proxy's container to store the new value into. A witness that
+        // calls back into C# can dispose this proxy before that store, and the store itself destroys
+        // the old value in place before writing the new one, so a deinit it runs can dispose the
+        // proxy halfway through. Either Dispose would release the old value a second time. So a
+        // Dispose during a mutation defers the release to the end of the outermost mutation, when the
+        // container holds the stored value; the finalizer cannot run while one is in flight.
         var ownForMutation = useClassBoundContainerLayout
             ? ""
-            : """
+            : $$"""
+
+            private int _swiftMutationDepth;
+            private bool _swiftReleaseDeferred;
+
+            private __SwiftMutationScope __SwiftBeginMutation()
+            {
+                __SwiftOwnForMutation();
+                _swiftMutationDepth++;
+                return new __SwiftMutationScope(this);
+            }
+
+            private void __SwiftEndMutation()
+            {
+                if (--_swiftMutationDepth == 0 && _swiftReleaseDeferred)
+                {
+                    _swiftReleaseDeferred = false;
+                    ReleaseAdoptedSwiftContainer();
+                }
+            }
+
+            private readonly struct __SwiftMutationScope : global::System.IDisposable
+            {
+                private readonly {{proxyClassName}} _proxy;
+                public __SwiftMutationScope({{proxyClassName}} proxy) => _proxy = proxy;
+                void global::System.IDisposable.Dispose() => _proxy.__SwiftEndMutation();
+            }
 
             private void __SwiftOwnForMutation()
             {
@@ -142,13 +175,15 @@ public partial class ProtocolProxyEmitter
                 GC.ReRegisterForFinalize(this);
             }
             """;
+        var disposeRelease = useClassBoundContainerLayout
+            ? "ReleaseAdoptedSwiftContainer();"
+            : "if (_swiftMutationDepth > 0) _swiftReleaseDeferred = true; else ReleaseAdoptedSwiftContainer();";
         var disposeAndFinalizer = $$"""
             public void Dispose()
             {
-                if (_disposed) return;
-                _disposed = true;
+                if (global::System.Threading.Interlocked.Exchange(ref _disposeState, 1) != 0) return;
                 GC.SuppressFinalize(this);
-                ReleaseAdoptedSwiftContainer();
+                {{disposeRelease}}
                 // Design B2: a C#-impl-backed proxy owns the EveryProtocol construction +1
                 // (R0). Drop the (weak) registry entry, then release R0 through
                 // ProxyLifetimeTracker (the finalizer-safe Cdecl trampoline). Releasing R0 may
@@ -172,8 +207,7 @@ public partial class ProtocolProxyEmitter
             /// </summary>
             ~{{proxyClassName}}()
             {
-                if (_disposed) return;
-                _disposed = true;
+                if (global::System.Threading.Interlocked.Exchange(ref _disposeState, 1) != 0) return;
                 ReleaseAdoptedSwiftContainer();
                 if (_ownsEveryProtocolR0)
                     Swift.Runtime.ProxyLifetimeTracker.ReleaseHandle(_everyProtocolHandle);
