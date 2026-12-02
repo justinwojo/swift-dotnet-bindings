@@ -203,12 +203,6 @@ public static class ExposureReportLedger
     // reader must find no direct row for them, and the generation's plans must say they are bridged.
     private static readonly BridgedFixtureExpectation[] BridgedBindingTestFixtures =
     [
-        new("SwiftBindingsTestLib.GlobalActorStorageBoundary", "StableTag", "get", "$s20SwiftBindingsTestLib26GlobalActorStorageBoundaryC9stableTagSSvg"),
-        new("SwiftBindingsTestLib.GlobalActorStorageBoundary", "StableDepth", "get", "$s20SwiftBindingsTestLib26GlobalActorStorageBoundaryC11stableDepths5Int32Vvg"),
-        new("SwiftBindingsTestLib.GlobalActorStorageBoundary", "MutableCount", "get", "$s20SwiftBindingsTestLib26GlobalActorStorageBoundaryC12mutableCounts5Int32VvgTj"),
-        new("SwiftBindingsTestLib.GlobalActorStorageBoundary", "MutableCount", "set", "$s20SwiftBindingsTestLib26GlobalActorStorageBoundaryC12mutableCounts5Int32VvsTj"),
-        new("SwiftBindingsTestLib.GlobalActorStorageBoundary", "DoubledCount", "get", "$s20SwiftBindingsTestLib26GlobalActorStorageBoundaryC12doubledCounts5Int32VvgTj"),
-        new("SwiftBindingsTestLib.GlobalActorStorageBoundary", "PrivatelySet", "get", "$s20SwiftBindingsTestLib26GlobalActorStorageBoundaryC12privatelySets5Int32VvgTj"),
         new("SwiftBindingsTestLib.BugReproBindTarget.ScenePath", "Self", "get", "$s20SwiftBindingsTestLib18BugReproBindTargetV9ScenePathV4selfACvg"),
         new("SwiftBindingsTestLib.DirectReturnLocalNameCollider", "OptionalExistentialReturn", null, "$s20SwiftBindingsTestLib29DirectReturnLocalNameColliderV019optionalExistentialF011swiftResultAA0gH14CollisionShape_pSgs5Int32V_tF"),
         new("SwiftBindingsTestLib.PendingRequestTask", "Start", null, "$s20SwiftBindingsTestLib18PendingRequestTaskV5starts6ResultOyxq_GyF"),
@@ -216,8 +210,16 @@ public static class ExposureReportLedger
 
     // These setters used to be intentional direct-call specimens. They now reach typed Cdecl
     // wrappers, so the final-file scanner must keep them out of the direct-SwiftSelf ledger.
+    // The GlobalActorStorageBoundary accessors were bridged direct calls: the getters now bind as
+    // async methods whose Cdecl wrappers read on the actor, and the setter has no binding.
     private static readonly ResolvedFixtureExpectation[] ResolvedBindingTestFixtures =
     [
+        new("SwiftBindingsTestLib.GlobalActorStorageBoundary", "StableTag", "get", "$s20SwiftBindingsTestLib26GlobalActorStorageBoundaryC9stableTagSSvg"),
+        new("SwiftBindingsTestLib.GlobalActorStorageBoundary", "StableDepth", "get", "$s20SwiftBindingsTestLib26GlobalActorStorageBoundaryC11stableDepths5Int32Vvg"),
+        new("SwiftBindingsTestLib.GlobalActorStorageBoundary", "MutableCount", "get", "$s20SwiftBindingsTestLib26GlobalActorStorageBoundaryC12mutableCounts5Int32VvgTj"),
+        new("SwiftBindingsTestLib.GlobalActorStorageBoundary", "MutableCount", "set", "$s20SwiftBindingsTestLib26GlobalActorStorageBoundaryC12mutableCounts5Int32VvsTj"),
+        new("SwiftBindingsTestLib.GlobalActorStorageBoundary", "DoubledCount", "get", "$s20SwiftBindingsTestLib26GlobalActorStorageBoundaryC12doubledCounts5Int32VvgTj"),
+        new("SwiftBindingsTestLib.GlobalActorStorageBoundary", "PrivatelySet", "get", "$s20SwiftBindingsTestLib26GlobalActorStorageBoundaryC12privatelySets5Int32VvgTj"),
         new("SwiftBindingsTestLib.OptionalThrowingModifierHolder", "Validator", "set", "$s20SwiftBindingsTestLib30OptionalThrowingModifierHolderC9validatoryyKcvs"),
         new("SwiftBindingsTestLib.OwnershipCallbackOwner", "Callback", "set", "$s20SwiftBindingsTestLib22OwnershipCallbackOwnerC8callbackyyAA0F10OwnedValueVcvs"),
         new("SwiftBindingsTestLib.OwnershipCallbackOwner", "PodCallback", "set", "$s20SwiftBindingsTestLib22OwnershipCallbackOwnerC03podF0yyAA0F8PodValueVcvs"),

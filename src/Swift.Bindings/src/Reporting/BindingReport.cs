@@ -700,6 +700,30 @@ public enum SkipReason
     ObjCOptionalRequirementNotDispatched,
 
     /// <summary>
+    /// An <c>async</c> protocol requirement, declared on the emitted <c>I{Protocol}</c> interface,
+    /// that Swift calls on a C# implementation SYNCHRONOUSLY: its shape (a typed-throws clause, an
+    /// <c>inout</c> parameter, a non-copyable parameter) keeps it off the real asynchronous witness,
+    /// so the Swift witness blocks the calling thread until the implementation's <c>Task</c>
+    /// completes, and an exception or cancellation from the implementation ends the process. Every
+    /// other async requirement suspends instead and resumes from the task's outcome. A DEGRADATION,
+    /// not an absence — the member is declared and a C# implementation is called — so the row is
+    /// recorded through <see cref="ReportCollector.RecordMemberDegraded(MethodDecl, BaseDecl?, SkipReason, string?)"/>
+    /// without counting in <see cref="BindingReport.SkippedMembers"/>. <see cref="SkippedItem.Details"/>
+    /// names the shape.
+    /// </summary>
+    AsyncRequirementCalledSynchronously,
+
+    /// <summary>
+    /// The setter of an actor-isolated instance property. Swift lets only code isolated to the
+    /// actor write such storage, so another module (the binding's wrapper included) cannot call
+    /// the setter, and a direct call to Swift's own setter symbol would race the actor's own
+    /// accesses. The getter is bound as <c>Get{Name}Async</c>, which awaits the read on the
+    /// actor; the setter has no binding. Recorded per accessor, so the property's own row stays
+    /// clean.
+    /// </summary>
+    ActorIsolatedSetter,
+
+    /// <summary>
     /// A property was emitted, but its accessors did NOT take the <c>@_cdecl</c> property-wrapper
     /// (or native-thunk) strategy: <c>PropertyWrapperEmitter</c>'s eligibility traversal rejected
     /// them, so the accessors bind a direct <c>CallConvSwift</c> P/Invoke onto the Swift getter/setter

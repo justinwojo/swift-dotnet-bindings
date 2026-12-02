@@ -461,6 +461,33 @@ namespace BindingsGeneration
         }
 
         /// <summary>
+        /// Marks the getter of an actor-isolated instance property async, as the isolated instance
+        /// methods are (see the actor-isolation block in method creation). Reading such a property
+        /// from outside its actor is an <c>await</c> in Swift, a stored <c>let</c> included, because
+        /// the wrapper lives in another module. Read synchronously, through a direct call to the
+        /// getter or a <c>@_cdecl</c> wrapper that cannot compile, it races the actor's own
+        /// mutations. The async getter reaches C# as <c>Get{Name}Async</c>, whose Swift wrapper
+        /// awaits the read on the actor's executor. Outside code cannot mutate actor-isolated
+        /// storage at all, so the setter stays synchronous and the async-property path drops it.
+        /// @MainActor and nonisolated properties stay synchronous, as their methods do.
+        /// </summary>
+        private static void LiftActorIsolatedPropertyToAsync(PropertyDecl propertyDecl, TypeDecl parentTypeDecl)
+        {
+            if (propertyDecl.IsStatic || propertyDecl.IsNonisolated || propertyDecl.IsMainActorIsolated)
+                return;
+            if (parentTypeDecl is not ClassDecl { IsActor: true } && !propertyDecl.IsActorIsolated)
+                return;
+
+            foreach (var getter in propertyDecl.Accessors.OfType<GetAccessorDecl>())
+            {
+                if (getter.Method.IsAsync)
+                    continue;
+                getter.Method.IsAsync = true;
+                getter.Method.IsAsyncByIsolation = true;
+            }
+        }
+
+        /// <summary>
         /// Sets <see cref="TypeDecl.ObjCRuntimeName"/> when the swiftinterface declared an
         /// explicit <c>@objc(CustomName)</c> rename for this type. Left null otherwise (the ObjC
         /// runtime name then equals the Swift name). Sourced from
@@ -4382,6 +4409,7 @@ namespace BindingsGeneration
             if (parentDecl is TypeDecl propParentType)
             {
                 ApplyPropertyActorIsolation(decl, propParentType);
+                LiftActorIsolatedPropertyToAsync(decl, propParentType);
                 ApplyMemberAvailability(decl, propParentType, sanitizedName);
                 ApplyMemberPosition(decl, propParentType, sanitizedName);
             }

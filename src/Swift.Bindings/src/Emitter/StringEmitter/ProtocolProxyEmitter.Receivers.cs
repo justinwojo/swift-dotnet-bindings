@@ -1183,13 +1183,12 @@ public partial class ProtocolProxyEmitter
             return;
         }
 
-        // Real-async reverse-dispatch witness (S13 Pillar C): a primitive-shaped `async throws`
-        // requirement is satisfied by a genuine continuation handoff, NOT the legacy thread-blocking
-        // sync slot. The Swift witness suspends on withCheckedThrowingContinuation and calls this
-        // widened Start-thunk; this receiver spawns the impl's Task and resumes the Swift continuation
-        // box via the trailing success/error function pointers. Excludes every closure/generic/Self
-        // shape above (EmitsRealAsyncWitness rejects them), so it only sees the plain value shape.
-        if (EveryProtocolEmitter.EmitsRealAsyncWitness(method))
+        // Real-async reverse-dispatch witness: an `async` requirement is satisfied by a continuation
+        // handoff, NOT the legacy thread-blocking sync slot. The Swift witness suspends on a checked
+        // continuation and calls this widened slot; this receiver starts the impl's Task and resumes
+        // the Swift call through the trailing resume entries when it settles. Excludes every
+        // closure/generic/Self shape above (EmitsRealAsyncWitness rejects them).
+        if (EveryProtocolEmitter.EmitsRealAsyncWitness(method, _typeDatabase))
         {
             EmitRealAsyncWitnessReceiver(writer, method, protocolDecl, interfaceName, index);
             return;
@@ -1300,7 +1299,8 @@ public partial class ProtocolProxyEmitter
         // the unwrapped T, and these T-shaped conversions then apply exactly as for a sync return. (Earlier
         // this path skipped the conversions for async because `result` was a Task<T>; the unwrap makes that
         // special-casing wrong — Swift reads T, so a String/ObjC async return MUST be converted.)
-        // Primitive-shaped async returns never reach here — they took the real reverse-async witness above.
+        // Only async requirements with an inout/non-copyable parameter or a typed error reach here; the
+        // rest took the real reverse-async witness above.
         bool isStringMethodReturn = hasReturn && IsStringTypeSpec(returnType!);
         string? BuildMethodReturnConversion(string varName)
             => hasReturn && !isStringMethodReturn
@@ -1426,9 +1426,9 @@ public partial class ProtocolProxyEmitter
         var resultLocal = hasReturn ? ReceiverResultLocal(returnType) : "var";
 
         // This is the LEGACY blocking async receiver — the fallback for async requirements the real
-        // reverse-async witness predicate rejects (EveryProtocolEmitter.EmitsRealAsyncWitness:
-        // non-primitive return, arity > 4, generic/Self shapes). Primitive-shaped async requirements
-        // returned early at the EmitsRealAsyncWitness branch above into EmitRealAsyncWitnessReceiver,
+        // reverse-async witness predicate rejects (EveryProtocolEmitter.EmitsRealAsyncWitness: an inout
+        // or non-copyable parameter, or a typed error). Every other async requirement returned early at
+        // the EmitsRealAsyncWitness branch above into EmitRealAsyncWitnessReceiver,
         // which hands the continuation back to Swift instead of blocking. On THIS path the async
         // requirement is satisfied via the SYNC-ABI witness slot (the sync witness ABI for the
         // remaining shapes), so the C# impl returns Task<T> (or Task) while the Swift witness reads the
@@ -1521,8 +1521,8 @@ public partial class ProtocolProxyEmitter
         // and have no Swift error channel, so any escape — cancellation or otherwise — is
         // process-terminating. Use the member-named async close (Finding 36) so the FailFast is
         // attributable rather than anonymous; sync receivers keep the plain FailFast close.
-        // (Primitive-shaped async requirements never reach here — the real reverse-async witness above
-        // carries the error back through the Swift continuation box instead of FailFasting.)
+        // (Async requirements the real reverse-async witness carries never reach here — it resumes the
+        // Swift call with the error instead of FailFasting.)
         if (method.IsAsync)
             EmitUcoGuardCloseAsyncWitnessFailFast(writer, $"{protocolDecl.Name}.{method.Name}");
         else
@@ -1533,214 +1533,176 @@ public partial class ProtocolProxyEmitter
     }
 
     /// <summary>
-    /// Emits the C# receiver for an S13 Pillar C real-async reverse-dispatch witness — the inverse of
-    /// the forward async-closure Start thunk. Swift's <c>func m(...) async throws -&gt; T</c> witness
-    /// suspends on <c>withCheckedThrowingContinuation</c> and calls this widened
-    /// <c>[UnmanagedCallersOnly]</c> slot with <c>(vtHandle, selfContainer, &lt;value args&gt;,
-    /// continuationBoxPtr, successFuncPtr, errorFuncPtr)</c>. Rather than block the slot and
-    /// <c>.GetAwaiter().GetResult()</c> the impl's <c>Task</c> (the legacy Issue-1 workaround), this
-    /// resolves the C# impl, marshals the (blittable-primitive) args synchronously while Swift's pointers
-    /// are still live, then hands the impl's <c>Task&lt;T&gt;</c> to
-    /// <see cref="Swift.Runtime.AsyncClosureHelper"/> via <c>RunAsync</c>. The helper runs the Task on
-    /// the pool and, on completion, resumes the Swift continuation box exactly once — success marshals
-    /// <c>T</c> into a result buffer and calls <c>successFuncPtr</c>; a fault (including
-    /// <see cref="System.OperationCanceledException"/>) resumes with the error message via
-    /// <c>errorFuncPtr</c>. A shared <c>AsyncResumeGuard</c> makes resume strictly once. On the THROWING
-    /// path the UCO envelope's <see cref="UcoGuardEmitter.UcoFaultPolicy.ResumeBoxError"/> close routes a
-    /// post-resolution synchronous escape (a marshal fault, or an impl that throws before returning its
-    /// <c>Task</c>) into a box error-resume, so the Swift task is not abandoned; the NON-throwing path
-    /// has no Swift error channel and FailFasts such an escape instead. A dead-proxy resolve (no live C#
-    /// impl for the handle) splits on the carrier's lane, like every other receiver: a Swift-rooted carrier
-    /// FailFasts before the box is touched, since its root is strong for as long as Swift holds the proxy;
-    /// a consumer-owned carrier degrades, resuming the continuation box with the collected-implementation
-    /// error on the <c>throws</c> shape and with the return type's identity value otherwise — or keeping the
-    /// hard terminal when that type has no synthesizable value.
-    /// <see cref="EveryProtocolEmitter.EmitsRealAsyncWitness"/> gates this to the plain value shape
-    /// (non-inout blittable-primitive params + return), so the arg loop is the simple
-    /// materialize-and-pass form with no closure/inout/string/ObjC arms.
+    /// Emits the C# receiver of a real-async reverse-dispatch witness. Swift's witness suspends on a
+    /// checked continuation and calls this widened <c>[UnmanagedCallersOnly]</c> slot with
+    /// <c>(vtHandle, selfContainer, &lt;arguments&gt;, callState, resumeValue, resumeError,
+    /// cancelSlot)</c>. The receiver wraps the last four in a
+    /// <see cref="Swift.Runtime.ReverseAsyncWitnessCall"/>, reads the arguments while Swift's
+    /// pointers are live (the same reads the synchronous receiver makes), registers the cancellation
+    /// source that becomes the implementation's <see cref="System.Threading.CancellationToken"/>
+    /// (throwing requirements), starts the implementation's <c>Task</c> on the pool and returns. The
+    /// call object resumes Swift once, when the task settles: the result marshalled exactly as the
+    /// synchronous receiver returns it, a Swift error carrying an exception's message, or Swift's
+    /// <c>CancellationError</c> for an <see cref="System.OperationCanceledException"/>.
+    /// <para>Any synchronous escape after the call object exists (an argument read that faults, an
+    /// implementation that throws before returning its task) settles the call the same way through
+    /// the guard's catch, so the Swift task is never abandoned. A non-throwing requirement has no
+    /// error channel, so the call object ends the process there, naming the member. A dead-proxy
+    /// resolve splits on the carrier's lane as every receiver does: a Swift-rooted carrier fails
+    /// fast; a consumer-owned carrier resumes with the collected-implementation error on a
+    /// <c>throws</c> requirement, or the return type's identity value otherwise.</para>
     /// </summary>
     private void EmitRealAsyncWitnessReceiver(CSharpWriter writer, MethodDecl method,
         ProtocolDecl protocolDecl, string interfaceName, int index)
     {
         var receiverName = $"Receive_{method.Name}_{index}";
-
         var returnType = method.CSSignature.FirstOrDefault()?.SwiftTypeSpec;
-        // EmitsRealAsyncWitness guarantees a single blittable-primitive scalar return; the interface
-        // method is `Task<{csReturnType}>`, so the closure state and helper generic are <csReturnType>.
-        var csReturnType = GetCSharpTypeName(returnType!);
-
-        // A throwing requirement resumes the Swift continuation box WITH the error on a C# fault (real
-        // Swift error channel). A non-throwing requirement has no error channel: a fault FailFasts the
-        // process — mirroring the forward non-throwing async-closure Start thunk. The slot's trailing
-        // error-FP stays in the ABI either way (width is throwing-agnostic, +3); the non-throwing path
-        // simply never invokes it.
+        var hasReturn = returnType != null && !returnType.IsEmptyTuple;
+        var csReturnType = hasReturn ? GetCSharpTypeName(returnType!, isParameter: false) : "void";
         var isThrowing = method.Throws;
 
         var nonEmptyParams = method.CSSignature.Skip(1)
             .Where(p => !DefaultParameterOverloadEmitter.IsDebugParameter(p) && !p.SwiftTypeSpec.IsEmptyTuple)
             .ToList();
-
-        // ABI param slots: (vtHandle, selfContainer, one raw value pointer per arg, then the trailing
-        // continuation box + success/error function pointers). Matches the widened Swift vtable field
-        // (EveryProtocolEmitter.EmitMethodVtableField, +3) and the C# local delegate (GetWidth +3).
-        var receiverParamFragments = nonEmptyParams.Select((_, i) => $"IntPtr rawArg{i}");
         var paramTypes = "IntPtr vtHandle, IntPtr selfContainer"
-            + string.Concat(receiverParamFragments.Select(f => ", " + f))
-            + ", IntPtr continuationBoxPtr, IntPtr successFuncPtr, IntPtr errorFuncPtr";
+            + string.Concat(nonEmptyParams.Select((_, i) => $", IntPtr rawArg{i}"))
+            + ", IntPtr callState, IntPtr resumeValue, IntPtr resumeError, IntPtr cancelSlot";
 
+        var methodDescriptor = $"{protocolDecl.Name}.{method.Name}{RenderReceiverParamSignature(nonEmptyParams)}";
+        var degraded = EmitReceiverOrDegrade(writer, "void", receiverName, paramTypes, methodDescriptor,
+            () => EmitRealAsyncWitnessReceiverBody(writer, method, protocolDecl, interfaceName, receiverName,
+                paramTypes, returnType, hasReturn, csReturnType, isThrowing, nonEmptyParams));
+        if (!degraded && hasReturn)
+            RecordReceiverGetterConsumeDegrade(methodDescriptor, returnType);
+    }
+
+    private void EmitRealAsyncWitnessReceiverBody(CSharpWriter writer, MethodDecl method,
+        ProtocolDecl protocolDecl, string interfaceName, string receiverName, string paramTypes,
+        TypeSpec? returnType, bool hasReturn, string csReturnType, bool isThrowing,
+        List<ArgumentDecl> nonEmptyParams)
+    {
         var isSelfReturning = MethodEnvironment.IsSelfReturningMethod(method);
-        var pascalMethodName = ComputeReceiverPascalMethodName(method, protocolDecl, hasReturn: true, isSelfReturning);
+        var pascalMethodName = ComputeReceiverPascalMethodName(method, protocolDecl, hasReturn, isSelfReturning);
 
-        // Sibling-method fallback (the real-async twin of the sync receiver's path at ~L930): when this
-        // real-async method participates in a same-signature group across protocols, the Swift owner
-        // witness fans out across sibling vtables and may dispatch into whichever sibling proxy the C#
-        // impl populated — OR, once any owner-conforming proxy has primed the owner's process-wide
-        // vtable, the owner branch fires for a non-owner-only instance. Either way the owner receiver
-        // must resolve THIS instance's proxy across the recorded sibling interfaces, not just its own,
-        // or it FailFasts a perfectly live smaller-sibling impl. ComputeSiblingMethodFallbacks already
-        // groups async methods (includeAsyncEffect:true), so the entry exists for real-async pairs; it
-        // is empty for a solo group, leaving the single-resolve path byte-identical.
+        // Sibling-method fallback: when this method shares its async signature with another protocol's
+        // requirement, the Swift owner witness may dispatch into whichever sibling proxy the C#
+        // implementation populated, so resolve the implementation across the recorded sibling
+        // interfaces too. Empty for a solo group.
         var protoQNameForMethod = EveryProtocolEmitter.GetProtocolFallbackKey(protocolDecl);
         var methodSiblingMapKey = EveryProtocolEmitter.GetMethodSiblingMapKey(method);
         var siblingFallbacks = _emissionContext.GetSiblingMethodFallbacks(protoQNameForMethod, methodSiblingMapKey);
         bool useSiblingFallback = siblingFallbacks != null && siblingFallbacks.Count > 0;
 
-        writer.WriteLine("[global::System.Runtime.InteropServices.UnmanagedCallersOnly(CallConvs = new[] { typeof(global::System.Runtime.CompilerServices.CallConvCdecl) })]");
-        writer.WriteLine($"private static unsafe void {receiverName}({paramTypes})");
-        writer.WriteLine("{");
-        writer.Indent++;
-
-        // Shared resume-once guard + the success/error completion delegates. Each claims the guard
-        // before invoking its Swift @_cdecl resume symbol, so a success and an error (or a racing
-        // duplicate) can never both consume the same box. Built BEFORE the guarded body because the
-        // ResumeBoxError catch resumes through errorAction. Mirrors the forward Start thunk
-        // (ClosureEmitter.Async.cs) exactly.
-        writer.WriteLine("var __resumeGuard = new global::Swift.Runtime.AsyncResumeGuard();");
-        writer.WriteLine("var successAction = new global::System.Action<IntPtr, IntPtr>((box, resultPtr) =>");
-        writer.WriteLine("{");
-        writer.Indent++;
-        writer.WriteLine("if (!__resumeGuard.TryClaim()) return;");
-        writer.WriteLine("var fp = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)successFuncPtr;");
-        writer.WriteLine("fp(box, resultPtr);");
-        writer.Indent--;
-        writer.WriteLine("});");
-        if (isThrowing)
+        bool isStringReturn = hasReturn && IsStringTypeSpec(returnType!);
+        string? BuildReturnConversion(string varName)
+            => hasReturn && !isStringReturn
+                ? GetReceiverExistentialGetterConversion(varName, returnType!)
+                    ?? GetReceiverGetterConversion(varName, returnType!)
+                : null;
+        // The marshal step that turns the settled value into the buffer Swift reads: the synchronous
+        // receiver's return marshalling, applied on the pool once the task has a result.
+        void EmitStart(string startExpr)
         {
-            // Only the throwing path resumes-with-error: the Swift box carries a CheckedContinuation<T,
-            // Error> and the `_error` @_cdecl symbol. The non-throwing slot fills error-FP with a sentinel
-            // (never invoked), so no errorAction is built — RunAsyncNonThrowing FailFasts on a fault.
-            writer.WriteLine("var errorAction = new global::System.Action<IntPtr, IntPtr>((box, errPtr) =>");
+            if (!hasReturn)
+            {
+                writer.WriteLine($"__call.StartVoid({startExpr});");
+                return;
+            }
+            writer.WriteLine($"__call.Start({startExpr}, static result =>");
             writer.WriteLine("{");
             writer.Indent++;
-            writer.WriteLine("if (!__resumeGuard.TryClaim()) return;");
-            writer.WriteLine("var fp = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)errorFuncPtr;");
-            writer.WriteLine("fp(box, errPtr);");
+            var conversion = BuildReturnConversion("result");
+            if (isStringReturn)
+                writer.WriteLine("return MarshalStringToUtf8Slice(result);");
+            else if (conversion != null)
+            {
+                writer.WriteLine($"{ReceiverResultLocal(returnType)} swiftResult = {conversion};");
+                writer.WriteLine("return MarshalToSwiftBuffer(swiftResult);");
+            }
+            else
+                writer.WriteLine("return MarshalToSwiftBuffer(result);");
             writer.Indent--;
             writer.WriteLine("});");
         }
 
-        // The degraded exit for a consumer-owned carrier whose implementation was collected. This slot is
-        // the one reverse-dispatch shape with a genuine Swift error channel, so a `throws` requirement
-        // resumes the continuation box WITH the collected-implementation error — the consumer's Swift code
-        // sees an ordinary thrown error at the call site instead of a killed process. A non-throwing
-        // requirement has no channel, so it resumes successfully with the return type's identity value.
-        // `solo` picks the exit shape: the solo path runs the resume plumbing itself and returns, while the
-        // sibling path only binds __asyncFunc and falls through to the shared plumbing below.
+        // The degraded outcome for a consumer-owned carrier whose implementation was collected, as a
+        // task the call settles from like any other: the collected-implementation error on a throwing
+        // requirement, the return type's identity value (or nothing) otherwise.
         var degradedMember = EscapeForCSharpStringLiteral($"{protocolDecl.Name}.{method.Name}()");
-        ReceiverDegradation BuildRealAsyncDegradation(bool solo)
+        string? degradedTask;
+        if (isThrowing)
         {
-            string thunk;
-            if (isThrowing)
-            {
-                thunk = $"() => global::System.Threading.Tasks.Task.FromException<{csReturnType}>("
-                    + $"global::Swift.Runtime.ProxyDegradation.CollectedImplError(handle, \"{degradedMember}\"))";
-            }
-            else if (TryGetDegradedDefaultExpression(returnType, out _))
-            {
-                thunk = $"() => global::System.Threading.Tasks.Task.FromResult<{csReturnType}>(default({csReturnType}))";
-            }
-            else
-            {
-                return ReceiverDegradation.Unsatisfiable(returnType?.ToString() ?? "Swift.Void");
-            }
+            var error = $"global::Swift.Runtime.ProxyDegradation.CollectedImplError(handle, \"{degradedMember}\")";
+            degradedTask = hasReturn
+                ? $"global::System.Threading.Tasks.Task.FromException<{csReturnType}>({error})"
+                : $"global::System.Threading.Tasks.Task.FromException({error})";
+        }
+        else if (!hasReturn)
+            degradedTask = "global::System.Threading.Tasks.Task.CompletedTask";
+        else if (TryGetDegradedDefaultExpression(returnType, out var defaultExpr))
+            degradedTask = $"global::System.Threading.Tasks.Task.FromResult<{csReturnType}>({defaultExpr})";
+        else
+            degradedTask = null;
 
+        // The solo arm returns from the receiver; a sibling fan-out's terminal ends its if/else chain.
+        ReceiverDegradation BuildDegradation(bool solo)
+        {
+            if (degradedTask is null)
+                return ReceiverDegradation.Unsatisfiable(returnType?.ToString() ?? "Swift.Void");
             return ReceiverDegradation.Degrade(() =>
             {
-                if (!solo)
-                {
-                    writer.WriteLine($"__asyncFunc = {thunk};");
-                    return;
-                }
-                EmitRealAsyncWitnessRun(writer, isThrowing, csReturnType, thunk);
-                writer.WriteLine("return;");
+                EmitStart($"() => {degradedTask}");
+                if (solo)
+                    writer.WriteLine("return;");
             });
         }
 
+        writer.WriteLine("[global::System.Runtime.InteropServices.UnmanagedCallersOnly(CallConvs = new[] { typeof(global::System.Runtime.CompilerServices.CallConvCdecl) })]");
+        writer.WriteLine($"private static unsafe void {receiverName}({paramTypes})");
+        writer.WriteLine("{");
+        writer.Indent++;
+        // Built before the guarded body so every escape below settles the Swift call through it.
+        writer.WriteLine("var __call = new global::Swift.Runtime.ReverseAsyncWitnessCall(callState, resumeValue, resumeError, "
+            + $"\"{EscapeForCSharpStringLiteral($"{protocolDecl.Name}.{method.Name}")}\", throws: {(isThrowing ? "true" : "false")});");
         EmitUcoGuardOpen(writer);
         writer.WriteLine("var handle = *(IntPtr*)selfContainer;");
-        // Solo group: resolve the single impl from this interface. Sibling group: defer resolution until
-        // after the args are marshalled, then try the primary interface then each sibling interface (params
-        // must be read once before the per-interface lookups, since the matched impl is captured by the
-        // AsyncFunc). Either way an unresolvable impl splits on the carrier's lane — Swift-rooted FailFasts,
-        // consumer-owned resumes the Swift continuation with the degraded outcome above.
         if (!useSiblingFallback)
-            EmitResolveImplOrDegrade(writer, interfaceName, protocolDecl, $"{method.Name}()",
-                BuildRealAsyncDegradation(solo: true));
+            EmitResolveImplOrDegrade(writer, interfaceName, protocolDecl, $"{method.Name}()", BuildDegradation(solo: true));
 
-        // Marshal args synchronously — Swift's argument pointers are valid only for the duration of
-        // this synchronous call, so read them out to managed values BEFORE RunAsync spawns the Task.
-        // Each is a blittable primitive, so the simple materialize form applies (no closure/inout/
-        // string/ObjC arms). The values are then captured by the AsyncFunc closure.
+        // Read the arguments now: Swift's pointers are valid only for this synchronous call (the
+        // values they point at live in the suspended witness frame until the call settles).
         var argNames = new List<string>();
-        int argIndex = 0;
-        foreach (var param in nonEmptyParams)
+        for (int i = 0; i < nonEmptyParams.Count; i++)
         {
-            var paramTypeName = GetCSharpTypeName(param.SwiftTypeSpec, forAbiMarshalling: true);
-            var argName = $"arg{argIndex}";
-            writer.WriteLine($"var {argName} = {GetReceiverRawMaterialization(paramTypeName, $"rawArg{argIndex}", param.SwiftTypeSpec)};");
-            argNames.Add(argName);
-            argIndex++;
+            EmitReceiverArgumentRead(writer, nonEmptyParams[i].SwiftTypeSpec, $"rawArg{i}", $"rawParam{i}", $"param{i}");
+            argNames.Add($"param{i}");
         }
-        var argsString = string.Join(", ", argNames);
 
-        // The C# interface reshapes an async requirement to `Task<T> NameAsync(..., CancellationToken
-        // cancellationToken = default)`. When the SAME protocol also declares a sync namesake projecting
-        // to the same C# name (Swift `func foo() async` + `func fooAsync()`, AF05 ruling b), BOTH
-        // `NameAsync` overloads exist and a bare `impl.NameAsync(args)` binds the SYNC (exact-arity)
-        // overload — the wrong return type (CS0029: int vs Task<int>). Pass the trailing CancellationToken
-        // explicitly to bind the async overload; a Swift async reverse-dispatch carries no token, so
-        // `default` is the correct value. Harmless when no sync namesake exists — it just makes the
-        // always-present default-token argument explicit (same bound overload, same runtime behavior).
-        var asyncImplArgs = argsString.Length > 0
-            ? $"{argsString}, default(global::System.Threading.CancellationToken)"
-            : "default(global::System.Threading.CancellationToken)";
+        // The implementation's token: Swift task cancellation reaches it through the source registered
+        // in the witness's cancellation slot. A non-throwing requirement cannot report cancellation, so
+        // it gets CancellationToken.None.
+        writer.WriteLine("var __token = __call.RegisterCancellation(cancelSlot);");
+        var implArgs = string.Join(", ", argNames.Append("__token"));
 
-        // The AsyncFunc thunk handed to the helper. Solo: the inline lambda on the already-resolved
-        // `impl` (byte-identical to the pre-fan-out output). Sibling: a `__asyncFunc` local bound to
-        // whichever interface — primary first, then each recorded sibling — actually resolves a live
-        // impl for THIS handle, so a smaller-sibling proxy reached through the owner's primed vtable is
-        // still located. Each sibling interface may project this method under a different name (a
-        // same-named property forces a rename on one side), so the bound call uses that interface's own
-        // projected name.
-        string asyncFuncExpr;
         if (useSiblingFallback)
         {
-            writer.WriteLine($"global::System.Func<global::System.Threading.Tasks.Task<{csReturnType}>> __asyncFunc;");
+            // Each arm starts its own interface's member, so the task type is the one that member
+            // declares (a collection return is not the parameter projection of its type).
             writer.WriteLine($"if (Swift.Runtime.ProxyLifetimeTracker.ResolveImpl<{interfaceName}>(handle) is {{}} __impl_primary)");
             writer.WriteLine("{");
             writer.Indent++;
-            writer.WriteLine($"__asyncFunc = () => __impl_primary.{pascalMethodName}({asyncImplArgs});");
+            EmitStart($"() => __impl_primary.{pascalMethodName}({implArgs})");
             writer.Indent--;
             writer.WriteLine("}");
             int siblingIdx = 0;
             foreach (var sibling in siblingFallbacks!)
             {
                 var siblingIface = GetQualifiedInterfaceName(sibling.Proto);
-                var siblingPascalMethodName = ComputeReceiverPascalMethodName(method, sibling.Proto, hasReturn: true, isSelfReturning);
+                var siblingPascalMethodName = ComputeReceiverPascalMethodName(method, sibling.Proto, hasReturn, isSelfReturning);
                 writer.WriteLine($"else if (Swift.Runtime.ProxyLifetimeTracker.ResolveImpl<{siblingIface}>(handle) is {{}} __impl_s{siblingIdx})");
                 writer.WriteLine("{");
                 writer.Indent++;
-                writer.WriteLine($"__asyncFunc = () => __impl_s{siblingIdx}.{siblingPascalMethodName}({asyncImplArgs});");
+                EmitStart($"() => __impl_s{siblingIdx}.{siblingPascalMethodName}({implArgs})");
                 writer.Indent--;
                 writer.WriteLine("}");
                 siblingIdx++;
@@ -1748,73 +1710,20 @@ public partial class ProtocolProxyEmitter
             writer.WriteLine("else");
             writer.WriteLine("{");
             writer.Indent++;
-            // No primary or sibling proxy resolves for this handle. On a Swift-rooted carrier that is a
-            // lifetime violation and throws — which also supplies definite-assignment for __asyncFunc
-            // (every other branch assigns it); on a consumer-owned carrier the degraded thunk is bound
-            // instead and the shared resume plumbing below carries the outcome back to Swift.
-            EmitSiblingFanOutTerminal(writer, protocolDecl, $"{method.Name}()",
-                BuildRealAsyncDegradation(solo: false));
+            EmitSiblingFanOutTerminal(writer, protocolDecl, $"{method.Name}()", BuildDegradation(solo: false));
             writer.Indent--;
             writer.WriteLine("}");
-            asyncFuncExpr = "__asyncFunc";
         }
         else
         {
-            asyncFuncExpr = $"() => impl.{pascalMethodName}({asyncImplArgs})";
+            EmitStart($"() => impl.{pascalMethodName}({implArgs})");
         }
 
-        // Hand the impl's Task<T> to the shared async helper: it runs the Task on the pool and, on
-        // completion, resumes the box exactly once. The GCHandle is `default` (the box owns lifetime;
-        // nothing to free here — see AsyncClosureHelper remarks). Arity-0 state: the args are bound
-        // inside AsyncFunc, so the no-extra-arg overload is selected. Throwing → RunAsync (success
-        // marshals T → successFuncPtr; fault → errorFuncPtr). Non-throwing → RunAsyncNonThrowing
-        // (success → successFuncPtr; fault FailFasts, no Swift error channel).
-        EmitRealAsyncWitnessRun(writer, isThrowing, csReturnType, asyncFuncExpr);
-
-        // One UCO envelope (ResumeBoxError), body varies by effect — exactly the forward Start thunk
-        // shape. A synchronous escape (dead proxy already FailFasts; a faulting impl that throws before
-        // returning its Task) routes through the box on the throwing path and FailFasts on the
-        // non-throwing path, so the Swift task is never abandoned and the box is consumed exactly once.
-        var resumeErrorBody = isThrowing
-            ? "global::Swift.Runtime.AsyncClosureHelper.ReportError(__uco_ex, continuationBoxPtr, errorAction);"
-            : "global::Swift.Runtime.AsyncClosureHelper.FailFastNonThrowing(__uco_ex);";
         UcoGuardEmitter.EmitClose(writer, UcoGuardEmitter.UcoFaultPolicy.ResumeBoxError,
-            resumeErrorBody: new[] { resumeErrorBody });
+            resumeErrorBody: new[] { "__call.Fail(__uco_ex);" });
         writer.Indent--;
         writer.WriteLine("}");
         writer.WriteLine();
-    }
-
-    /// <summary>
-    /// Hands an <c>AsyncFunc</c> thunk to the shared async helper, which runs the Task on the pool and
-    /// resumes the Swift continuation box exactly once. Throwing → <c>RunAsync</c> (success marshals
-    /// <c>T</c> → <c>successFuncPtr</c>; fault → <c>errorFuncPtr</c>). Non-throwing → <c>RunAsyncNonThrowing</c>
-    /// (success → <c>successFuncPtr</c>; fault FailFasts, no Swift error channel). The <c>GCHandle</c> is
-    /// <c>default</c> — the box owns lifetime, so there is nothing to free here.
-    /// <para>Shared by the live exit and the consumer-owned degraded exit so both resume the box through
-    /// identical plumbing: the degraded call differs only in the thunk it hands over.</para>
-    /// </summary>
-    private static void EmitRealAsyncWitnessRun(CSharpWriter writer, bool isThrowing, string csReturnType,
-        string asyncFuncExpr)
-    {
-        if (isThrowing)
-        {
-            writer.WriteLine("global::Swift.Runtime.AsyncClosureHelper.RunAsync(");
-            writer.Indent++;
-            writer.WriteLine("default(global::System.Runtime.InteropServices.GCHandle),");
-            writer.WriteLine($"new global::Swift.Runtime.AsyncThrowingClosureState<{csReturnType}> {{ AsyncFunc = {asyncFuncExpr} }},");
-            writer.WriteLine("continuationBoxPtr, successAction, errorAction);");
-            writer.Indent--;
-        }
-        else
-        {
-            writer.WriteLine("global::Swift.Runtime.AsyncClosureHelper.RunAsyncNonThrowing(");
-            writer.Indent++;
-            writer.WriteLine("default(global::System.Runtime.InteropServices.GCHandle),");
-            writer.WriteLine($"new global::Swift.Runtime.AsyncClosureState<{csReturnType}> {{ AsyncFunc = {asyncFuncExpr} }},");
-            writer.WriteLine("continuationBoxPtr, successAction);");
-            writer.Indent--;
-        }
     }
 
     /// <summary>
@@ -3044,14 +2953,14 @@ public partial class ProtocolProxyEmitter
     /// Closes the <c>try</c> opened by <see cref="EmitUcoGuardOpen"/> for a <b>legacy blocking
     /// async</b> protocol-requirement receiver with a member-named FailFast (Finding 36). This is the
     /// close for the fallback path only — async requirements the real reverse-async witness predicate
-    /// rejects (<see cref="EveryProtocolEmitter.EmitsRealAsyncWitness"/>: non-primitive return,
-    /// arity &gt; 4, generic/Self). Same fail-closed policy as <see cref="EmitUcoGuardCloseFailFast"/>
+    /// rejects (<see cref="EveryProtocolEmitter.EmitsRealAsyncWitness"/>: an inout or non-copyable
+    /// parameter, or a typed error). Same fail-closed policy as <see cref="EmitUcoGuardCloseFailFast"/>
     /// — that fallback blocks on the synchronously-blocked reverse-dispatch slot (upstream Issue 1)
     /// and has no Swift error channel, so any escape is process-terminating — but it names
     /// <paramref name="member"/> and splits out <see cref="System.OperationCanceledException"/> so a
     /// cancellation token wired into the conformance produces an attributable diagnostic instead of an
-    /// anonymous Swift-library crash. Primitive-shaped async requirements use the real reverse-async
-    /// witness instead, which resumes the Swift continuation box with the error rather than FailFasting.
+    /// anonymous Swift-library crash. Every other async requirement uses the real reverse-async
+    /// witness instead, which resumes the Swift call with the error rather than FailFasting.
     /// </summary>
     private static void EmitUcoGuardCloseAsyncWitnessFailFast(CSharpWriter writer, string member)
     {
@@ -3147,7 +3056,7 @@ public partial class ProtocolProxyEmitter
     /// value, a hard terminal whose message names THIS lane and the consumer-side fix); the Swift-rooted
     /// arm throws the loud backstop, whose message names ITS own invariant.
     /// <para>The <c>else</c> is what lets a degraded exit be something other than a <c>return</c> — the
-    /// real-async slot binds a degraded task thunk and falls through to the shared resume plumbing, and the
+    /// real-async slot starts a degraded task in the arm and then leaves the if/else chain, and the
     /// unconditional <c>throw</c> that shape would otherwise inherit would make that unreachable. The
     /// <c>throw</c> token in the Swift-rooted arm still supplies a value-returning receiver's terminal
     /// control-flow exit, required because C#'s definite-return analysis (CS0161) is purely syntactic and

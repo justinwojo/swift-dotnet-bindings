@@ -2109,7 +2109,9 @@ internal static class ProtocolConformanceHelper
                 p.Name == "description" &&
                 !p.IsStatic &&
                 p.WasEmitted &&
-                p.Accessors.Any(a => a is GetAccessorDecl) &&
+                // An actor-isolated `description` binds only as Get{Name}Async, so there is no
+                // synchronous property for ToString to return.
+                p.Accessors.Any(a => a is GetAccessorDecl { Method.IsAsync: false }) &&
                 p.SwiftTypeSpec is NamedTypeSpec named &&
                 named.Name == "Swift.String");
 

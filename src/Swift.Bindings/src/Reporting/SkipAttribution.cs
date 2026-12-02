@@ -290,6 +290,10 @@ public static class SkipCauseClassifier
         Add(SkipReason.ProtocolProxyVtableEmpty, CauseOwner.Generator, RecoveryStage.Emit, AttributionConfidence.High);
         Add(SkipReason.ProtocolExtensionDefaultUnreachable, CauseOwner.Generator, RecoveryStage.Emit, AttributionConfidence.High);
         Add(SkipReason.ObjCOptionalRequirementNotDispatched, CauseOwner.Generator, RecoveryStage.Emit, AttributionConfidence.High);
+        Add(SkipReason.AsyncRequirementCalledSynchronously, CauseOwner.Generator, RecoveryStage.Emit, AttributionConfidence.High);
+        // Swift refuses a synchronous write from outside the actor; an awaited setter that hops onto
+        // the actor is a capability the generator does not have yet (as for ActorIsolatedConstructor).
+        Add(SkipReason.ActorIsolatedSetter, CauseOwner.Generator, RecoveryStage.Plan, AttributionConfidence.High);
 
         // The generator's own wrapper-eligibility traversal declined the @_cdecl property wrapper at
         // emission time, and the row carries the exact guard token that did it — owner and stage are

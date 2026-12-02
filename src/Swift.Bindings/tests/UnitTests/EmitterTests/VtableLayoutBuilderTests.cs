@@ -353,12 +353,12 @@ public class VtableLayoutBuilderTests
     }
 
     [Fact]
-    public void Build_RealAsyncWitnessMethod_AddsThreeTrailingSlotsOverSyncTwin()
+    public void Build_RealAsyncWitnessMethod_AddsFourTrailingSlotsOverSyncTwin()
     {
-        // A real-async reverse-dispatch witness (S13 Pillar C) keeps the same slot INDEX but a wider
-        // Start-thunk signature: +3 trailing pointer slots (continuation box, success FP, error FP) on
+        // A real-async reverse-dispatch witness keeps the same slot INDEX but a wider signature: +4
+        // trailing pointer slots (call state, resume-value FP, resume-error FP, cancellation slot) on
         // top of the value-param width. The sync twin of the identical shape carries only the value-param
-        // width — pinning that the +3 is real-async-specific, and that this width oracle (keyed on
+        // width — pinning that the +4 is real-async-specific, and that this width oracle (keyed on
         // EmitsRealAsyncWitness) is the SAME one the Swift `_vtable` struct field, the C# local delegate
         // field, and the receiver all read so the slot cannot skew across artifacts (Bug #21 class).
         var asyncProto = CreateProtocol("A");
@@ -371,17 +371,17 @@ public class VtableLayoutBuilderTests
         syncProto.Methods.Add(syncTwin);
         var syncWidth = Assert.Single(_builder.Build(syncProto).IncludedMethods).Width;
 
-        Assert.Equal(syncWidth + 3, asyncWidth);
+        Assert.Equal(syncWidth + EveryProtocolEmitter.RealAsyncWitnessTrailingSlots, asyncWidth);
         Assert.Equal(1, syncWidth);   // one Int32 value param → one pointer slot
-        Assert.Equal(4, asyncWidth);  // 1 value-param slot + 3 real-async trailing slots
+        Assert.Equal(5, asyncWidth);  // 1 value-param slot + 4 real-async trailing slots
     }
 
     [Fact]
     public void Build_RealAsyncWitnessMethod_WidthIsThrowingAgnostic()
     {
-        // The widened slot is +3 whether the requirement is `async` or `async throws`: the throwing box
-        // still hands back exactly (continuation box, success FP, error FP). The throwing effect selects
-        // the box variant per-site (CheckedContinuation<T, Error> vs <T, Never>), never the slot width.
+        // The widened slot is +4 whether the requirement is `async` or `async throws`: a non-throwing
+        // witness still passes the cancellation slot (the receiver leaves it empty). The throwing effect
+        // selects the continuation variant per site, never the slot width.
         var nonThrowing = CreateProtocol("N");
         nonThrowing.Methods.Add(RealAsyncMethod("compute", throws: false));
         var throwing = CreateProtocol("T");
@@ -499,7 +499,7 @@ public class VtableLayoutBuilderTests
 
     // A real-async-eligible witness: `func name(_ n: Int32) async [throws] -> Int32`. CSSignature[0] is
     // the Int32 return slot; [1] is one Int32 value param — the exact shape EmitsRealAsyncWitness accepts,
-    // so GetWidth widens it by +3.
+    // so GetWidth widens it by +4.
     private static MethodDecl RealAsyncMethod(string name, bool throws) => new MethodDecl
     {
         Name = name,

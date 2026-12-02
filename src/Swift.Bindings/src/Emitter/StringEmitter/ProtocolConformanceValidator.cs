@@ -27,7 +27,9 @@ public class ProtocolConformanceValidator
     /// <summary>
     /// Looks up a protocol by name in the module.
     /// Supports both simple names ("ImageDecoding") and module-qualified names ("ImagePipeline.ImageDecoding").
-    /// Prefers module-qualified matches to avoid ambiguity with same-name protocols.
+    /// Prefers module-qualified matches to avoid ambiguity with same-name protocols. A qualified
+    /// name also finds a protocol nested in one of the module's types; a simple name finds only a
+    /// top-level protocol.
     /// Returns null for cross-module protocols (e.g., Swift.Equatable).
     /// </summary>
     public ProtocolDecl? FindProtocol(string protocolName)
@@ -35,8 +37,10 @@ public class ProtocolConformanceValidator
         // If input contains a dot, it's likely module-qualified - try that first for precision
         if (protocolName.Contains('.'))
         {
-            // Try exact module-qualified match first (most precise)
-            var qualifiedResult = _moduleDecl.Protocols.FirstOrDefault(p =>
+            // Try exact module-qualified match first (most precise). A protocol nested in a type
+            // (`Module.Host.Observer`) is as much this module's as a top-level one, and only its
+            // qualified name identifies it.
+            var qualifiedResult = ModuleProtocols().FirstOrDefault(p =>
                 p.SwiftTypeName?.ModuleQualifiedName == protocolName);
             if (qualifiedResult != null)
                 return qualifiedResult;
@@ -48,7 +52,7 @@ public class ProtocolConformanceValidator
                 !_typeDatabase.TryGetTypeRecord(requested, out var record) ||
                 record.Kind != TypeRecordKind.Protocol)
                 return null;
-            var candidates = _moduleDecl.Protocols.Where(p =>
+            var candidates = ModuleProtocols().Where(p =>
                 p.SwiftTypeName is { } name &&
                 name.ModuleQualifiedName == record.SwiftTypeName.ModuleQualifiedName).ToList();
             if (candidates.Count == 1)
@@ -61,6 +65,14 @@ public class ProtocolConformanceValidator
         var result = _moduleDecl.Protocols.FirstOrDefault(p => p.Name == protocolName);
         return result;
     }
+
+    private List<ProtocolDecl>? _moduleProtocols;
+
+    // The module's top-level protocols, then the ones nested in its types at any depth.
+    private List<ProtocolDecl> ModuleProtocols() =>
+        _moduleProtocols ??= _moduleDecl.Protocols
+            .Concat(_moduleDecl.Types.SelectMany(SuppressedProxyPrecomputer.EnumerateNestedProtocols))
+            .ToList();
 
     /// <summary>
     /// Checks if a protocol has any members that would appear in its generated C# interface.
@@ -367,6 +379,11 @@ public class ProtocolConformanceValidator
             var concreteHasSetter = concreteProperty.Accessors.OfType<SetAccessorDecl>().Any();
             if ((protoHasGetter && !concreteHasGetter) || (protoHasSetter && !concreteHasSetter))
                 return Fail(BindingItemKind.Property, protoProperty.Name, "the conforming type's property is missing a required accessor");
+            // An actor-isolated property is read with an await from outside its actor, so the
+            // conforming type emits it only as the Get{Name}Async method, never as the synchronous
+            // property the interface declares.
+            if (protoHasGetter && concreteProperty.Accessors.OfType<GetAccessorDecl>().Any(g => g.Method.IsAsyncByIsolation))
+                return Fail(BindingItemKind.Property, protoProperty.Name, "the conforming type's property is isolated to an actor, so it emits only an async getter method and not the synchronous property the interface declares");
             // Setter-only closure: PropertyHandler strips the getter from a closure property whose
             // closure has no invoke thunk. If protocol requires getter, conformance can't be satisfied.
             if (protoHasGetter && MemberEmissionValidator.IsSetterOnlyClosureProperty(concreteProperty, _typeDatabase))

@@ -64,8 +64,8 @@ public sealed class ExposureReportLedgerTests
     {
         // Zero direct rows is also what a fixture that vanished from the emission looks like; only the
         // generation's plans can say the transition really went through its bridge.
-        const string StableTag = "$s20SwiftBindingsTestLib26GlobalActorStorageBoundaryC9stableTagSSvg";
-        const string StableDepth = "$s20SwiftBindingsTestLib26GlobalActorStorageBoundaryC11stableDepths5Int32Vvg";
+        const string ScenePathSelf = "$s20SwiftBindingsTestLib18BugReproBindTargetV9ScenePathV4selfACvg";
+        const string OptionalExistentialReturn = "$s20SwiftBindingsTestLib29DirectReturnLocalNameColliderV019optionalExistentialF011swiftResultAA0gH14CollisionShape_pSgs5Int32V_tF";
         var scan = new GeneratedSwiftCallScanResult
         {
             ScannedFileCount = 1,
@@ -82,10 +82,10 @@ public sealed class ExposureReportLedgerTests
             """;
 
         var errors = ExposureReportLedger.Evaluate(json, scan, "SwiftBindingsTestLib",
-            new HashSet<string>(StringComparer.Ordinal) { StableTag });
+            new HashSet<string>(StringComparer.Ordinal) { ScenePathSelf });
 
-        Assert.DoesNotContain(errors, e => e.Contains(StableTag, StringComparison.Ordinal) && e.Contains("not routed", StringComparison.Ordinal));
-        Assert.Contains(errors, e => e.Contains(StableDepth, StringComparison.Ordinal) && e.Contains("not routed", StringComparison.Ordinal));
+        Assert.DoesNotContain(errors, e => e.Contains(ScenePathSelf, StringComparison.Ordinal) && e.Contains("not routed", StringComparison.Ordinal));
+        Assert.Contains(errors, e => e.Contains(OptionalExistentialReturn, StringComparison.Ordinal) && e.Contains("not routed", StringComparison.Ordinal));
         // PendingRequestTask.Start returns an address-only Result the bridge carries, so it too must be bridged.
         Assert.Contains(errors, e => e.Contains("PendingRequestTask", StringComparison.Ordinal) && e.Contains("not routed", StringComparison.Ordinal));
         // The returned closure is invoked through a Cdecl thunk, so no raw function-pointer call is expected.

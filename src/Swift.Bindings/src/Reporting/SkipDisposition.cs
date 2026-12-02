@@ -179,6 +179,8 @@ public static class SkipDispositionClassifier
             [SkipReason.ProtocolProxyVtableEmpty] = SkipDisposition.KnownLimitation,
             [SkipReason.ProtocolExtensionDefaultUnreachable] = SkipDisposition.KnownLimitation,
             [SkipReason.ObjCOptionalRequirementNotDispatched] = SkipDisposition.KnownLimitation,
+            [SkipReason.AsyncRequirementCalledSynchronously] = SkipDisposition.KnownLimitation,
+            [SkipReason.ActorIsolatedSetter] = SkipDisposition.KnownLimitation,
 
             // An emitter fault is the one skip that is never defensible: the generator threw on a
             // shape it was supposed to lower. Containment keeps the rest of the module shippable, but
@@ -247,6 +249,8 @@ public static class SkipDispositionClassifier
         || reason == SkipReason.ProtocolExtensionDefaultUnreachable
         // Declared on the interface as a no-op default; only the reverse direction never fires.
         || reason == SkipReason.ObjCOptionalRequirementNotDispatched
+        // Declared and called; only the call blocks a Swift thread instead of suspending.
+        || reason == SkipReason.AsyncRequirementCalledSynchronously
         // The property is fully declared and, on most shapes, fully working — only the wrapper
         // strategy differs. Counting it as lost surface would report shipped (and usually
         // perfectly functional) API as missing.
@@ -447,6 +451,13 @@ public static class EveryProtocolSkipCause
 
     /// <summary>A sibling protocol requires a property whose name collides with this protocol's same-named method.</summary>
     public const string DroppedMemberKindConflict = "sibling-protocol member-kind conflict (property vs same-named method)";
+
+    /// <summary>
+    /// A protocol nested in a type shares its simple name with another protocol of the module. The
+    /// reverse-dispatch artifacts (the C# proxy class, the Swift vtable struct and its registration
+    /// entry point) are named by the simple name, so only a uniquely named nested protocol gets them.
+    /// </summary>
+    public const string DroppedNestedNameCollision = "nested protocol shares its simple name with another protocol of the module, which its reverse-dispatch proxy name would collide with";
 
     /// <summary>Dropped from EveryProtocol candidacy by a structural filter with no more-specific attribution.</summary>
     public const string DroppedCandidacyStructural = "dropped from EveryProtocol candidacy (structural)";

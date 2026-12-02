@@ -161,7 +161,7 @@ internal static class SuppressedProxyPrecomputer
     // nested protocols included). Deliberately does NOT yield <paramref name="type"/> itself — a
     // top-level protocol is already yielded by moduleDecl.Protocols, so recursing only its children
     // avoids re-deciding it.
-    private static IEnumerable<ProtocolDecl> EnumerateNestedProtocols(TypeDecl type)
+    internal static IEnumerable<ProtocolDecl> EnumerateNestedProtocols(TypeDecl type)
     {
         foreach (var nested in type.Types)
         {

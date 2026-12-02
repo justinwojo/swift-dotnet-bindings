@@ -199,6 +199,9 @@ public class SkipTriageBuilderTests
             nameof(SkipReason.ObjCOptionalRequirementNotDispatched),
             nameof(SkipReason.ProtocolProxyVtableEmpty),
             nameof(SkipReason.ProtocolWitnessNotDispatchable),
+            // Declared on the interface, and Swift calls every C# implementation of it; only that
+            // call blocks the Swift thread instead of suspending.
+            nameof(SkipReason.AsyncRequirementCalledSynchronously),
         ];
 
         var summary = SkipTriageBuilder.Build(MixedList());

@@ -230,12 +230,12 @@ public partial class ProtocolProxyEmitter
         var returnType = method.CSSignature.FirstOrDefault()?.SwiftTypeSpec;
         var hasReturn = returnType != null && !returnType.IsEmptyTuple;
 
-        // A real-async reverse-dispatch witness (S13 Pillar C) is a Start-thunk: slotCount already
-        // carries the +3 trailing pointers (continuation box, success FP, error FP) via
-        // VtableLayoutBuilder.GetWidth, and the delegate returns void (result/error flow back through
-        // the box asynchronously, not as the call's return). Both keyed on the SAME EmitsRealAsyncWitness
-        // verdict as the Swift struct field, so the @convention(c) ABI cannot drift.
-        bool realAsync = EveryProtocolEmitter.EmitsRealAsyncWitness(method);
+        // A real-async reverse-dispatch witness starts the call: slotCount already carries its
+        // trailing pointers (call state, resume functions, cancellation slot) via
+        // VtableLayoutBuilder.GetWidth, and the delegate returns void (the outcome flows back through
+        // the call state, not as the call's return). Keyed on the SAME EmitsRealAsyncWitness verdict as
+        // the Swift struct field, so the @convention(c) ABI cannot drift.
+        bool realAsync = EveryProtocolEmitter.EmitsRealAsyncWitness(method, _typeDatabase);
 
         // Parameters: IntPtr (vtable), IntPtr (self), IntPtr[] (method params)
         var paramTypes = "IntPtr, IntPtr" + string.Concat(Enumerable.Repeat(", IntPtr", slotCount));

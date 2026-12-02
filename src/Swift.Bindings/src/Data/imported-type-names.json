@@ -137,6 +137,7 @@
       "ProxyLifetimeTracker",
       "RelativePointer",
       "RetainedSelfPtr",
+      "ReverseAsyncWitnessCall",
       "RuntimeContract",
       "SafeHandlePin",
       "SbwKvoOptions",

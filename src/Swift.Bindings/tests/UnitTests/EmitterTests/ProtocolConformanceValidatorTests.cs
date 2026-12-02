@@ -24,6 +24,24 @@ public class ProtocolConformanceValidatorTests
         Assert.Same(local, validator.FindProtocol("P"));
     }
 
+    // A protocol nested in a type is the module's own: its qualified name must resolve, or every
+    // conformance to it skips the checks and keeps an interface the type may not implement.
+    [Fact]
+    public void FindProtocol_NestedProtocol_ResolvesByQualifiedNameOnly()
+    {
+        var module = CreateModuleDecl("TestModule");
+        var host = CreateClassDecl("Host", module);
+        var nested = CreateProtocolWithVoidMethod("Observer", "observe", module) with
+        {
+            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Host.Observer"),
+        };
+        host.Types.Add(nested);
+        module.Types.Add(host);
+        var validator = new ProtocolConformanceValidator(module, CreateTypeDatabase());
+        Assert.Same(nested, validator.FindProtocol("TestModule.Host.Observer"));
+        Assert.Null(validator.FindProtocol("Observer"));
+    }
+
     [Fact]
     public void ImplementedInterfaces_ForeignMarkerSurvivesUnrelatedLocalProtocol()
     {
@@ -1129,6 +1147,29 @@ public class ProtocolConformanceValidatorTests
         var validator = new ProtocolConformanceValidator(moduleDecl, typeDatabase);
 
         Assert.True(validator.CanFullyImplementProtocol(concreteType, protocolDecl));
+    }
+
+    // A property isolated to a global actor is read with an await from outside the actor, so the
+    // class emits only Get{Name}Async: it cannot keep an interface declaring the synchronous property.
+    [Fact]
+    public void CanFullyImplementProtocol_ActorIsolatedWitnessProperty_ReturnsFalse()
+    {
+        var typeDatabase = CreateTypeDatabase();
+        var moduleDecl = CreateModuleDecl("TestModule");
+
+        var protocolDecl = CreateProtocolWithInstanceProperty("HasCount", "count", moduleDecl);
+
+        var concreteType = CreateClassDecl("IsolatedCounter", moduleDecl);
+        var property = CreatePropertyDecl(
+            "count", new NamedTypeSpec("Swift.Int"), moduleDecl, hasGetter: true, hasSetter: false, accessorParent: concreteType);
+        var getter = property.Accessors.OfType<GetAccessorDecl>().Single().Method;
+        getter.IsAsync = true;
+        getter.IsAsyncByIsolation = true;
+        concreteType.Properties.Add(property);
+
+        var validator = new ProtocolConformanceValidator(moduleDecl, typeDatabase);
+
+        Assert.False(validator.CanFullyImplementProtocol(concreteType, protocolDecl));
     }
 
     private static ProtocolDecl CreateProtocolWithInstanceProperty(string protocolName, string propertyName, ModuleDecl moduleDecl)

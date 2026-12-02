@@ -111,9 +111,9 @@ public class CustomGlobalActorTests : TestBase
         AssertNotNull(instance, "CreateAsync must return a non-null instance");
 
         LogActorPointer("primary after CreateAsync", instance);
-        AssertEqual("hello", instance.Label.ToString(), "label was not preserved across the actor boundary");
+        AssertEqual("hello", await WithTimeout(instance.GetLabelAsync(), DefaultAsyncTimeout), "label was not preserved across the actor boundary");
         LogActorPointer("primary after Label", instance);
-        AssertEqual(7, instance.Count, "count was not preserved across the actor boundary");
+        AssertEqual(7, await WithTimeout(instance.GetCountAsync(), DefaultAsyncTimeout), "count was not preserved across the actor boundary");
         LogActorPointer("primary after Count, before GetDescribeAsync", instance);
 
         // The describe() method is itself actor-isolated → exposed as GetDescribeAsync.
@@ -136,7 +136,7 @@ public class CustomGlobalActorTests : TestBase
             GlobalActorIsolatedThrowingClass.CreateAsync(value: 42, negative: false),
             DefaultAsyncTimeout);
         AssertNotNull(instance, "Throwing async-factory should return a non-null instance on the success path");
-        AssertEqual(42, instance.Value, "value was not preserved across the actor boundary");
+        AssertEqual(42, await WithTimeout(instance.GetValueAsync(), DefaultAsyncTimeout), "value was not preserved across the actor boundary");
         instance.Dispose();
     }
 
@@ -255,10 +255,10 @@ public class CustomGlobalActorTests : TestBase
 
         AssertNotNull(instance, "Trimmed CreateAsync should return a non-null instance");
         LogActorPointer("trimmed after CreateAsync", instance);
-        AssertEqual("hello", instance.Label.ToString(),
+        AssertEqual("hello", await WithTimeout(instance.GetLabelAsync(), DefaultAsyncTimeout),
             "label was not preserved across the actor boundary on the trimmed overload");
         LogActorPointer("trimmed after Label", instance);
-        AssertEqual(7, instance.Depth,
+        AssertEqual(7, await WithTimeout(instance.GetDepthAsync(), DefaultAsyncTimeout),
             "depth should reflect the Swift-side default GlobalActorConfig().depth = 7 — " +
             "if this is 0 or another value, the trimmed overload isn't routing through the " +
             "default-arg-trimming Swift wrapper.");
@@ -291,8 +291,8 @@ public class CustomGlobalActorTests : TestBase
             DefaultAsyncTimeout);
         AssertNotNull(second, "second CreateAsync (in a continuation) must return a non-null instance");
 
-        AssertEqual("first", first.Label.ToString(), "first instance label corrupted across the await");
-        AssertEqual("second", second.Label.ToString(), "second instance label corrupted across the await");
+        AssertEqual("first", await WithTimeout(first.GetLabelAsync(), DefaultAsyncTimeout), "first instance label corrupted across the await");
+        AssertEqual("second", await WithTimeout(second.GetLabelAsync(), DefaultAsyncTimeout), "second instance label corrupted across the await");
 
         first.Dispose();
         second.Dispose();
@@ -328,14 +328,17 @@ public class CustomGlobalActorTests : TestBase
             "indicates the marker-protocol conformance metadata is no longer resolving and the " +
             "method is being tombstoned by a CanEmitMethod failure.");
 
-        // label / count — stored properties whose getters are implicitly actor-isolated.
-        // The emitter projects them as plain `string Label` / `int Count` (the getter
-        // body is a direct memory read, not an actor hop), so PascalCase property
-        // lookup is sufficient.
-        var label = type.GetProperty("Label", BindingFlags.Public | BindingFlags.Instance);
-        var count = type.GetProperty("Count", BindingFlags.Public | BindingFlags.Instance);
-        AssertNotNull(label, "GlobalActorIsolatedClass.label getter must survive emission.");
-        AssertNotNull(count, "GlobalActorIsolatedClass.count getter must survive emission.");
+        // label / count — stored properties isolated to the global actor. Reading them from
+        // another module is an `await` in Swift, so they bind as GetLabelAsync / GetCountAsync,
+        // which read on the actor's executor, and never as a synchronous property that would read
+        // the storage directly while the actor may be writing it.
+        AssertNotNull(type.GetMethod("GetLabelAsync", BindingFlags.Public | BindingFlags.Instance),
+            "GlobalActorIsolatedClass.label must bind as an async getter.");
+        AssertNotNull(type.GetMethod("GetCountAsync", BindingFlags.Public | BindingFlags.Instance),
+            "GlobalActorIsolatedClass.count must bind as an async getter.");
+        AssertTrue(type.GetProperty("Label", BindingFlags.Public | BindingFlags.Instance) is null
+            && type.GetProperty("Count", BindingFlags.Public | BindingFlags.Instance) is null,
+            "an actor-isolated property must not also bind as a synchronous property.");
     }
 
     /// <summary>
@@ -433,22 +436,16 @@ public class CustomGlobalActorTests : TestBase
             "if this returns the wrong value, the optional existential param marshalled incorrectly.");
     }
     /// <summary>
-    /// The storage boundary of a custom-global-actor class, read synchronously from C#.
+    /// The storage boundary of a custom-global-actor class, read from C#.
     ///
     /// Every stored shape on this type is global-actor isolated in the module's exported
-    /// interface, so a nonisolated synchronous read of any of them is refused inside a
-    /// separately-compiled wrapper — immutability and the Sendability of the property's type do
-    /// not move that line. The accessors therefore stay on Swift's own symbols. What this test
-    /// pins is that they stay <i>bound</i>: the failure mode of getting the eligibility decision
-    /// wrong here is not an accessor that misbehaves but one that disappears, because a wrapper
-    /// that cannot compile is withdrawn along with the whole accessor group it belongs to.
-    ///
-    /// The immutable half (<c>stableTag</c>, <c>stableDepth</c>) and the getter-only-from-outside
-    /// half (<c>privatelySet</c>) are covered together on purpose: the last reads identically to a
-    /// `let` from another module, so a narrowing based on the absence of a public setter would
-    /// admit it and lose it.
+    /// interface, so another module reads any of them only with an `await` — immutability and
+    /// the Sendability of the property's type do not move that line. Each binds as an async
+    /// getter that reads on the actor's executor. The immutable half (<c>stableTag</c>,
+    /// <c>stableDepth</c>) and the getter-only-from-outside half (<c>privatelySet</c>) are covered
+    /// together on purpose: the last reads identically to a `let` from another module.
     /// </summary>
-    public async Task TestGlobalActorStorageBoundary_StoredAccessorsStayReadable()
+    public async Task TestGlobalActorStorageBoundary_StoredAccessorsReadOnTheActor()
     {
         using var instance = await WithTimeout(
             GlobalActorStorageBoundary.CreateAsync("tagged", 7),
@@ -456,40 +453,69 @@ public class CustomGlobalActorTests : TestBase
 
         AssertNotNull(instance, "CreateAsync must return a non-null instance");
 
-        AssertEqual("tagged", instance.StableTag.ToString(),
+        AssertEqual("tagged", await WithTimeout(instance.GetStableTagAsync(), DefaultAsyncTimeout),
             "immutable stored String did not survive the initializer");
-        AssertEqual(7, instance.StableDepth,
+        AssertEqual(7, await WithTimeout(instance.GetStableDepthAsync(), DefaultAsyncTimeout),
             "immutable stored Int32 did not survive the initializer");
-        AssertEqual(41, instance.PrivatelySet,
+        AssertEqual(41, await WithTimeout(instance.GetPrivatelySetAsync(), DefaultAsyncTimeout),
             "externally-get-only stored property should report its Swift-side initial value");
     }
 
     /// <summary>
-    /// The mutable and computed halves of the same boundary. Writing through the setter and
-    /// reading the computed property back is what separates a live accessor pair from two
-    /// independently-correct-looking constants: <c>doubledCount</c> is derived Swift-side from
-    /// <c>mutableCount</c>, so it can only answer 42 if the write actually landed on the
-    /// instance's own storage.
+    /// The mutable and computed halves of the same boundary. Swift lets only code isolated to the
+    /// actor write <c>mutableCount</c>, so the binding has no setter for it (reported as
+    /// <c>ActorIsolatedSetter</c>); the isolated method is the way C# moves state, and both
+    /// getters must observe its write.
     /// </summary>
-    public async Task TestGlobalActorStorageBoundary_MutableAndComputedAccessorsRoundTrip()
+    public async Task TestGlobalActorStorageBoundary_MutableAndComputedGettersObserveIsolatedWrites()
     {
         using var instance = await WithTimeout(
             GlobalActorStorageBoundary.CreateAsync(),
             DefaultAsyncTimeout);
 
-        AssertEqual("boundary", instance.StableTag.ToString(), "default stableTag was not applied");
-        AssertEqual(3, instance.StableDepth, "default stableDepth was not applied");
-        AssertEqual(0, instance.MutableCount, "mutable stored property should start at its Swift-side initial value");
-        AssertEqual(0, instance.DoubledCount, "computed property should agree with the initial stored value");
+        AssertEqual("boundary", await WithTimeout(instance.GetStableTagAsync(), DefaultAsyncTimeout), "default stableTag was not applied");
+        AssertEqual(3, await WithTimeout(instance.GetStableDepthAsync(), DefaultAsyncTimeout), "default stableDepth was not applied");
+        AssertEqual(0, await WithTimeout(instance.GetMutableCountAsync(), DefaultAsyncTimeout), "mutable stored property should start at its Swift-side initial value");
+        AssertEqual(0, await WithTimeout(instance.GetDoubledCountAsync(), DefaultAsyncTimeout), "computed property should agree with the initial stored value");
+        AssertTrue(typeof(GlobalActorStorageBoundary).GetProperty("MutableCount") is null,
+            "an actor-isolated property must not bind a synchronous setter");
 
-        instance.MutableCount = 21;
-        AssertEqual(21, instance.MutableCount, "setter did not land on the instance's own storage");
-        AssertEqual(42, instance.DoubledCount, "computed property should observe the value the setter wrote");
-
-        // The method on this type is actor-isolated and therefore async; it mutates the
-        // externally-get-only property, which is the only way C# can move that value at all.
         await WithTimeout(instance.BumpPrivatelySetAsync(), DefaultAsyncTimeout);
-        AssertEqual(42, instance.PrivatelySet,
-            "the async mutating method's write should be visible through the synchronous getter");
+        AssertEqual(42, await WithTimeout(instance.GetPrivatelySetAsync(), DefaultAsyncTimeout),
+            "the isolated method's write should be visible through the async getter");
+    }
+
+    /// <summary>
+    /// A class on the global actor that satisfies a protocol's isolated property requirement with
+    /// its own isolated property. The property binds only as <c>GetIsolatedReportCountAsync</c>, so the
+    /// class must not declare the interface whose synchronous property it cannot implement.
+    /// </summary>
+    public async Task TestGlobalActorCountReporter_IsolatedWitnessBindsAsyncWithoutTheInterface()
+    {
+        using var reporter = await WithTimeout(GlobalActorCountReporter.CreateAsync(), DefaultAsyncTimeout);
+
+        AssertEqual(5, await WithTimeout(reporter.GetIsolatedReportCountAsync(), DefaultAsyncTimeout),
+            "the isolated property should read on the actor through its async getter");
+        AssertFalse(typeof(IGlobalActorCountReporting).IsAssignableFrom(typeof(GlobalActorCountReporter)),
+            "the class cannot implement the interface's synchronous property, so it must not declare it");
+    }
+
+    /// <summary>
+    /// The nested-protocol form of the case above, plus an isolated <c>description</c>: the class
+    /// reads both on the actor, declares neither the nested interface nor a <c>ToString</c>
+    /// override that would read <c>description</c> synchronously.
+    /// </summary>
+    public async Task TestGlobalActorDepthReporter_NestedRequirementAndDescriptionBindAsync()
+    {
+        using var reporter = await WithTimeout(GlobalActorDepthReporter.CreateAsync(), DefaultAsyncTimeout);
+
+        AssertEqual(9, await WithTimeout(reporter.GetReportedDepthAsync(), DefaultAsyncTimeout),
+            "the isolated property should read on the actor through its async getter");
+        AssertEqual("depth reporter", await WithTimeout(reporter.GetDescriptionAsync(), DefaultAsyncTimeout),
+            "the isolated description should read on the actor through its async getter");
+        AssertFalse(typeof(GlobalActorReportingHost.IDepthReporting).IsAssignableFrom(typeof(GlobalActorDepthReporter)),
+            "the class cannot implement the nested interface's synchronous property, so it must not declare it");
+        AssertTrue(typeof(GlobalActorDepthReporter).GetMethod(nameof(ToString), global::System.Type.EmptyTypes)?.DeclaringType != typeof(GlobalActorDepthReporter),
+            "no ToString override may read the isolated description synchronously");
     }
 }

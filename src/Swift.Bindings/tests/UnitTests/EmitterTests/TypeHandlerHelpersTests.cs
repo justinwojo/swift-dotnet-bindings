@@ -1902,6 +1902,22 @@ public class TypeHandlerHelpersTests
         Assert.False(ToStringHelper.TryGetDescriptionPropertyName(classDecl, null, out _));
     }
 
+    // An actor-isolated `description` binds only as GetDescriptionAsync, so a ToString override
+    // returning `Description` would name a member the type does not have.
+    [Fact]
+    public void TryGetDescriptionPropertyName_ActorIsolatedDescription_ReturnsFalse()
+    {
+        var moduleDecl = CreateModuleDecl("TestModule");
+        var classDecl = CreateClassDecl("Loader", moduleDecl);
+        var prop = CreateDescriptionProperty(moduleDecl);
+        var getter = prop.Accessors.OfType<GetAccessorDecl>().Single().Method;
+        getter.IsAsync = true;
+        getter.IsAsyncByIsolation = true;
+        classDecl.Properties.Add(prop);
+
+        Assert.False(ToStringHelper.TryGetDescriptionPropertyName(classDecl, null, out _));
+    }
+
     [Fact]
     public void TryGetDescriptionPropertyName_WrongType_ReturnsFalse()
     {

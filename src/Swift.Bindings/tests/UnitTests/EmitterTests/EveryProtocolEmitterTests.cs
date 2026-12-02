@@ -244,24 +244,29 @@ public partial class EveryProtocolEmitterTests
     }
 
     [Fact]
-    public void EmitProtocolExtension_AsyncMethod_PureSwiftBase_OmitsAsyncModifier()
+    public void EmitProtocolExtension_AsyncMethod_PureSwiftBase_SuspendsOnlyWhereTheWitnessCanCarryTheCall()
     {
-        // Pure-Swift protocol conformances (EveryProtocol base, not EveryObjCProtocol)
-        // satisfy async requirements with sync witnesses: in Swift, sync trivially
-        // satisfies async ("never suspends"). Emitting `async` on the witness is not
-        // just unnecessary — it breaks any sibling/child protocol whose SYNC requirement
-        // was being member-inherited from this conformance, e.g. a sync `modified(for:)` requirement
-        // inheriting from an async protocol sibling.
+        // A requirement the real reverse-async witness carries keeps its `async` effect: the
+        // witness suspends on a continuation the C# task resumes.
         var protocolDecl = CreateSimpleProtocol("AsyncProvider");
-        var method = CreateMethodDecl("fetchValue", throws: true);
-        method.IsAsync = true;
-        protocolDecl.Methods.Add(method);
+        var fetch = CreateMethodDecl("fetchValue", throws: true);
+        fetch.IsAsync = true;
+        protocolDecl.Methods.Add(fetch);
+
+        // One it cannot carry (a typed error: the continuation resumes with an error rebuilt from
+        // the C# fault, never the declared type) keeps the synchronous witness. On the pure-Swift
+        // EveryProtocol base a sync witness satisfies an async requirement ("never suspends"), so
+        // it compiles without `async`.
+        var adjust = Mutate(RealAsyncEligible("adjust", arity: 1, throws: true),
+            m => m.ThrownErrorType = new NamedTypeSpec("TestModule.WidgetError"));
+        protocolDecl.Methods.Add(adjust);
 
         var output = EmitProtocolExtension(protocolDecl);
 
-        // Sync witness for an async requirement is valid Swift on the EveryProtocol base.
-        Assert.Contains("public func fetchValue() throws", output);
-        Assert.DoesNotContain("public func fetchValue() async", output);
+        Assert.Contains("public func fetchValue() async throws", output);
+        var adjustLine = Assert.Single(output.Split('\n'), l => l.Contains("public func adjust("));
+        Assert.DoesNotContain("async", adjustLine);
+        Assert.Contains("throws", adjustLine);
     }
 
     [Fact]
@@ -1077,77 +1082,93 @@ public partial class EveryProtocolEmitterTests
 
     #region S13 Pillar C — real-async reverse-dispatch witness
 
-    // -- The classifier oracle EmitsRealAsyncWitness is method-shape-ONLY: it consults nothing but the
-    //    method's own signature, so every emission site (Swift `_vtable` field, VtableLayoutBuilder.GetWidth,
-    //    the C# local delegate field, the receiver, and this extension's witness body) reaches the IDENTICAL
-    //    verdict and cannot drift the slot's width or effect. These boundary rows pin the accept/reject edge. --
+    // -- EmitsRealAsyncWitness decides every emission site's verdict (the Swift `_vtable` field,
+    //    VtableLayoutBuilder.GetWidth, the C# delegate field, the receiver and the witness body), so they
+    //    cannot drift on the slot's width or effect. These rows pin the accept/reject edge. --
 
     public static IEnumerable<object[]> RealAsyncWitnessCases()
     {
-        // Accepts: the narrow supported shape — async instance requirement, blittable-primitive return,
-        // blittable-primitive non-inout value params, arity ≤ 4, throwing OR non-throwing.
+        // Accepts: any async instance requirement whose arguments survive the suspension, whatever
+        // the value types, return lane or arity.
         yield return Row(RealAsyncEligible(arity: 1), true, "async, Int32 -> Int32, arity 1");
         yield return Row(RealAsyncEligible(arity: 0), true, "async, () -> Int32 (no value params)");
-        yield return Row(RealAsyncEligible(arity: 4), true, "async, arity 4 (at the cap)");
-        yield return Row(RealAsyncEligible(arity: 1, throws: true), true, "async throws is still real-async");
+        yield return Row(RealAsyncEligible(arity: 5), true, "async, arity 5 (no arity cap)");
+        yield return Row(RealAsyncEligible(arity: 1, throws: true), true, "async throws");
+        yield return Row(Mutate(RealAsyncEligible(), m => m.CSSignature[0].SwiftTypeSpec = TupleTypeSpec.Empty),
+            true, "Void (empty-tuple) return");
+        yield return Row(Mutate(RealAsyncEligible(), m => m.CSSignature[0].SwiftTypeSpec = new NamedTypeSpec("Swift.String")),
+            true, "String return");
+        yield return Row(Mutate(RealAsyncEligible(), m => m.CSSignature[0].SwiftTypeSpec = new NamedTypeSpec("TestModule.Widget")),
+            true, "non-primitive return");
+        yield return Row(Mutate(RealAsyncEligible(), m => m.CSSignature[1].SwiftTypeSpec = new NamedTypeSpec("TestModule.Widget")),
+            true, "non-primitive value param");
 
-        // Rejects: every shape that takes a different emit path or escapes the supported corner.
-        yield return Row(Mutate(RealAsyncEligible(), m => m.IsAsync = false), false, "not async → legacy sync witness");
+        // Rejects: shapes that take another emit path, or that a suspended call cannot carry.
+        yield return Row(Mutate(RealAsyncEligible(), m => m.IsAsync = false), false, "not async → synchronous witness");
         yield return Row(Mutate(RealAsyncEligible(), m => m.IsConstructor = true), false, "constructor");
         yield return Row(Mutate(RealAsyncEligible(), m => m.MethodType = MethodType.Static), false, "static");
         yield return Row(Mutate(RealAsyncEligible(), m => m.IsObjCOptional = true), false, "@objc optional");
-        yield return Row(RealAsyncEligible(arity: 5), false, "arity 5 (over the cap)");
-        yield return Row(Mutate(RealAsyncEligible(), m => m.CSSignature[1].IsInOut = true), false, "inout value param");
-        yield return Row(Mutate(RealAsyncEligible(), m => m.CSSignature[0].SwiftTypeSpec = TupleTypeSpec.Empty),
-            false, "Void (empty-tuple) return");
-        yield return Row(Mutate(RealAsyncEligible(), m => m.CSSignature[0].SwiftTypeSpec = new NamedTypeSpec("TestModule.Widget")),
-            false, "non-primitive return");
-        yield return Row(Mutate(RealAsyncEligible(), m => m.CSSignature[1].SwiftTypeSpec = new NamedTypeSpec("TestModule.Widget")),
-            false, "non-primitive value param");
+        yield return Row(Mutate(RealAsyncEligible(), m => m.CSSignature[1].IsInOut = true), false, "inout value param (no write-back after suspension)");
+        yield return Row(Mutate(RealAsyncEligible(throws: true), m => m.ThrownErrorType = new NamedTypeSpec("TestModule.WidgetError")),
+            false, "typed throws (an error rebuilt from a C# exception is not the declared type)");
         yield return Row(RealAsyncWithClosureParam(), false, "closure param (dedicated closure emit path)");
-        yield return Row(Mutate(RealAsyncEligible(), m => m.CSSignature[1].SwiftTypeSpec =
-                new ProtocolListTypeSpec(new[] { new NamedTypeSpec("ObjectiveC.NSObjectProtocol") })),
-            false, "protocol existential param — no @objc-existential arm needed; the primitive whitelist subsumes it");
+        yield return Row(Mutate(RealAsyncEligible(), m => m.IsAsyncByIsolation = true), false,
+            "synchronous requirement isolated to a global actor (async in C# only; its witness must stay synchronous)");
     }
 
     [Theory]
     [MemberData(nameof(RealAsyncWitnessCases))]
     public void EmitsRealAsyncWitness_ClassifiesMethodShapeAtTheBoundary(MethodDecl method, bool expected, string because)
     {
-        Assert.Equal(expected, EveryProtocolEmitter.EmitsRealAsyncWitness(method));
+        Assert.Equal(expected, EveryProtocolEmitter.EmitsRealAsyncWitness(method, _typeDatabase));
         _ = because; // documents the row; asserted via the xUnit display name
     }
 
     [Fact]
-    public void EmitProtocolConformance_RealAsyncSoloMethod_EmitsContinuationHandoffSingleBranch()
+    public void GetBlockingAsyncWitnessReason_NamesTheReasonForEveryBlockingShape()
     {
-        // A solo (no same-signature sibling) NON-throwing real-async requirement emits a genuine
-        // continuation handoff — withCheckedContinuation over CheckedContinuation<T, Never> — and keeps the
-        // byte-identical single force-unwrap of THIS protocol's own widened slot (no fan-out scaffolding).
+        Assert.Null(EveryProtocolEmitter.GetBlockingAsyncWitnessReason(RealAsyncEligible(), _typeDatabase));
+        Assert.Null(EveryProtocolEmitter.GetBlockingAsyncWitnessReason(Mutate(RealAsyncEligible(), m => m.IsAsync = false), _typeDatabase));
+        // No reverse-dispatch witness at all: reported by the vtable rows, not as a blocking witness.
+        Assert.Null(EveryProtocolEmitter.GetBlockingAsyncWitnessReason(RealAsyncWithClosureParam(), _typeDatabase));
+        // Declared synchronous: Swift calls it synchronously by its own declaration.
+        Assert.Null(EveryProtocolEmitter.GetBlockingAsyncWitnessReason(Mutate(RealAsyncEligible(), m => m.IsAsyncByIsolation = true), _typeDatabase));
+
+        Assert.Contains("inout", EveryProtocolEmitter.GetBlockingAsyncWitnessReason(
+            Mutate(RealAsyncEligible(), m => m.CSSignature[1].IsInOut = true), _typeDatabase));
+        Assert.Contains("typed error", EveryProtocolEmitter.GetBlockingAsyncWitnessReason(
+            Mutate(RealAsyncEligible(throws: true), m => m.ThrownErrorType = new NamedTypeSpec("TestModule.WidgetError")), _typeDatabase));
+    }
+
+    [Fact]
+    public void EmitProtocolConformance_RealAsyncSoloMethod_SuspendsOnAContinuationCSharpResumes()
+    {
+        // A non-throwing requirement suspends on withCheckedContinuation and hands C# the call state
+        // and the two resume entries; it has no cancellation handler (it cannot report cancellation).
         var solo = CreateProtocolWithRealAsyncMethod("AsyncSolo", "compute");
         var plans = _emitter.ComputeMethodEmissionPlans(new[] { solo });
 
         var output = EmitFullConformanceWithMethodPlans(solo, plans);
 
         Assert.Contains("public func compute(", output);
-        Assert.Contains("async -> Swift.Int32", output);                  // non-throwing effect clause
+        Assert.Contains("async -> Swift.Int32", output);
         Assert.Contains("withCheckedContinuation", output);
         Assert.Contains("_Concurrency.CheckedContinuation<Swift.Int32, Swift.Never>", output);
-        // Widened slot: the trailing continuation box + success/error FPs handed to the C# vtable thunk (+3).
-        Assert.Contains("__boxPtr", output);
-        Assert.Contains("__successFP", output);
-        Assert.Contains("__errorFP", output);
-        // Solo → single force-unwrap, never the sibling fan-out.
+        Assert.DoesNotContain("withTaskCancellationHandler", output);
+        // The non-throwing witness has no error to resume with and no cancellation to forward.
+        Assert.Contains("__callPtr, __resumeValueFP, nil, nil)", output);
+        Assert.DoesNotContain("__call.resumeError", output);
+        Assert.DoesNotContain("__call.noteCancellationBeforeStart()", output);
+        Assert.Contains("defer { __call.finish() }", output);
+        Assert.DoesNotContain("GetResult", output);
         Assert.DoesNotContain("else if", output);
-        Assert.DoesNotContain("no sibling vtable populated for method compute", output);
     }
 
     [Fact]
-    public void EmitProtocolConformance_RealAsyncThrowingSoloMethod_UsesThrowingContinuation()
+    public void EmitProtocolConformance_RealAsyncThrowingSoloMethod_MapsErrorsAndForwardsCancellation()
     {
-        // The throwing variant carries a real Swift error channel: withCheckedThrowingContinuation over
-        // CheckedContinuation<T, Error>, and the witness is itself `async throws`. The slot width is
-        // unchanged (+3, throwing-agnostic); only the box/continuation variant differs.
+        // The throwing variant resumes with a bridge error carrying the C# message, with
+        // CancellationError when C# reports cancellation, and forwards Swift task cancellation.
         var solo = CreateProtocolWithRealAsyncMethod("AsyncThrowingSolo", "compute", throws: true);
         var plans = _emitter.ComputeMethodEmissionPlans(new[] { solo });
 
@@ -1156,39 +1177,66 @@ public partial class EveryProtocolEmitterTests
         Assert.Contains("async throws -> Swift.Int32", output);
         Assert.Contains("withCheckedThrowingContinuation", output);
         Assert.Contains("CheckedContinuation<Swift.Int32, Swift.Error>", output);
+        Assert.Contains("_Concurrency.withTaskCancellationHandler", output);
+        Assert.Contains("__call.requestCancel()", output);
+        Assert.Contains("SwiftBindingsBridgeError(Swift.String(cString: __message))", output);
+        Assert.Contains("_Concurrency.CancellationError()", output);
+        Assert.Contains("__callPtr, __resumeValueFP, __resumeErrorFP, Swift.UnsafeRawPointer(__call.cancelSlot))", output);
+        // A task cancelled before the call reaches C# as an already-cancelled token.
+        Assert.True(output.IndexOf("__call.noteCancellationBeforeStart()", StringComparison.Ordinal)
+            < output.IndexOf("Swift.Unmanaged.passRetained(__call)", StringComparison.Ordinal));
         Assert.DoesNotContain("else if", output);
+    }
+
+    [Fact]
+    public void EmitProtocolConformance_RealAsyncWitness_PassesNoArgumentForAnEmptyTupleParameter()
+    {
+        // `func compute(_ a0: Int32, _ marker: ()) async -> Int32`: the vtable field has no slot for
+        // the empty tuple, so the call passes only the Int32.
+        var proto = CreateSimpleProtocol("AsyncMarkerParam");
+        var method = RealAsyncEligible("compute", arity: 1);
+        method.CSSignature.Add(new ArgumentDecl
+        {
+            Name = "marker",
+            PrivateName = "marker",
+            SwiftTypeSpec = TupleTypeSpec.Empty,
+            IsInOut = false,
+            IsGeneric = false,
+            ParentDecl = null,
+            ModuleDecl = null
+        });
+        proto.Methods.Add(method);
+        var plans = _emitter.ComputeMethodEmissionPlans(new[] { proto });
+
+        var output = EmitFullConformanceWithMethodPlans(proto, plans);
+
+        Assert.Contains("&selfProto, &a0Copy, __callPtr", output);
+        Assert.DoesNotContain("markerCopy", output);
     }
 
     [Fact]
     public void EmitProtocolConformance_RealAsyncSiblingGroup_OwnerFansOutAcrossSiblingWidenedSlots()
     {
-        // The Codex-High regression: two class-bound protocols declare the SAME real-async signature, so
-        // they form one owner group whose witness is a continuation handoff. The lex-min owner's body must
-        // FAN OUT across both siblings' widened vtable slots (dispatch through the first non-nil one,
-        // fatalError if none) — exactly the sync witness's fan-out, on the +3 widened slot — so a C# impl
-        // conforming to only the non-owner peer lands on ITS populated slot instead of the owner's nil
-        // global vtable (which the solo force-unwrap would SIGSEGV on).
+        // Two class-bound protocols declare the SAME async signature, so they form one owner group. The
+        // lex-min owner's witness fans out across both siblings' widened slots (the first filled one,
+        // fatalError if none), as the synchronous witness does, so a C# impl conforming to only the
+        // non-owner peer lands on ITS slot instead of the owner's nil global vtable.
         var owner = CreateProtocolWithRealAsyncMethod("AsyncFanOwner", "compute");
         var peer = CreateProtocolWithRealAsyncMethod("AsyncFanPeer", "compute");
         var plans = _emitter.ComputeMethodEmissionPlans(new[] { owner, peer });
 
-        // Owner selection is lex-min and order-independent, and the group carries both siblings.
         var plan = Assert.Single(new HashSet<EveryProtocolEmitter.MethodEmissionPlan>(plans.Values));
         Assert.Equal("AsyncFanOwner", plan.Owner.Name);
         Assert.Equal(2, plan.Siblings.Count);
 
         var ownerOutput = EmitFullConformanceWithMethodPlans(owner, plans);
 
-        // Still a real continuation handoff...
         Assert.Contains("withCheckedContinuation", ownerOutput);
-        // ...but now a nil-checked branch per sibling widened slot + a fatalError tail.
         Assert.Contains("else if", ownerOutput);
         Assert.Contains("let fn = ", ownerOutput);
-        Assert.Contains("__boxPtr, __successFP, __errorFP", ownerOutput); // +3 widened dispatch per branch
+        Assert.Contains("__callPtr, __resumeValueFP, nil, nil)", ownerOutput);
         Assert.Contains("no sibling vtable populated for method compute", ownerOutput);
 
-        // The non-owner peer conforms via an empty extension; Swift cross-extension resolution routes its
-        // requirement into the owner's fanned-out body.
         var peerOutput = EmitFullConformanceWithMethodPlans(peer, plans);
         Assert.Contains("extension EveryProtocol: TestModule.AsyncFanPeer", peerOutput);
         Assert.DoesNotContain("public func compute(", peerOutput);

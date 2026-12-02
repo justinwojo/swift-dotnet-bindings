@@ -183,6 +183,7 @@ namespace BindingsGeneration
             context.GetEmissionContext().Marshaling?.Existential.SetCompositionCollector(conductor.CompositionInterfaces);
             {
                 ReportModuleLevelOperators(moduleDecl, env.TypeDatabase);
+                ReportActorIsolatedSetters(moduleDecl);
 
                 // Emit top-level methods
                 if (moduleDecl.Methods.Any())
@@ -544,6 +545,41 @@ namespace BindingsGeneration
         /// discarded these declarations and nothing reported them. A member the validation pipeline
         /// declines for its own reason (internal, SPI, unavailable) keeps that reason.
         /// </summary>
+        /// <summary>
+        /// Records the setter of every actor-isolated instance property as skipped. The parser lifts
+        /// such a property's getter to async (it binds as <c>Get{Name}Async</c>), and the async
+        /// property path declares no setter: Swift lets only code isolated to the actor write the
+        /// storage. Without this row the setter would vanish from the report as well as the binding.
+        /// </summary>
+        private static void ReportActorIsolatedSetters(ModuleDecl moduleDecl)
+        {
+            foreach (var type in moduleDecl.Types)
+                ReportActorIsolatedSetters(type);
+        }
+
+        private static void ReportActorIsolatedSetters(TypeDecl type)
+        {
+            if (type.IsModuleInternal || (type.SwiftTypeName is { } name && ReportCollector.IsTypeSkipped(name)))
+                return;
+
+            foreach (var property in type.Properties)
+            {
+                if (property.IsStatic || property.IsModuleInternal)
+                    continue;
+                var liftedGetter = property.Accessors.OfType<GetAccessorDecl>().Any(g => g.Method.IsAsyncByIsolation);
+                var setter = property.Accessors.OfType<SetAccessorDecl>().FirstOrDefault();
+                if (!liftedGetter || setter is null || setter.Method.IsModuleInternal)
+                    continue;
+                ReportCollector.RecordMemberSkipped(property, SkipReason.ActorIsolatedSetter,
+                    $"'{property.Name}' is isolated to {(type is ClassDecl { IsActor: true } ? "its actor" : "a global actor")}: " +
+                    "only code isolated to the actor can call the setter, so it has no binding (the getter, where it binds, is an async method).",
+                    AccessorKind.Setter);
+            }
+
+            foreach (var nested in type.Types)
+                ReportActorIsolatedSetters(nested);
+        }
+
         private static void ReportModuleLevelOperators(ModuleDecl moduleDecl, ITypeDatabase typeDatabase)
         {
             if (moduleDecl.Operators.Count == 0)
@@ -1722,14 +1758,54 @@ namespace BindingsGeneration
         }
 
         /// <summary>
+        /// The protocols the EveryProtocol carrier may conform to: the module's top-level protocols and
+        /// the protocols nested in its types (<c>Outer.Delegate</c>), so a C# class implementing a
+        /// nested protocol is dispatched from Swift like one implementing a top-level protocol. The
+        /// carrier's per-protocol artifacts (the Swift vtable struct, the conformance bookkeeping, the
+        /// C# proxy) are named by the protocol's simple name, so a nested protocol whose simple name
+        /// another protocol of the module shares stays out; it keeps the suppressed-proxy treatment it
+        /// had before nested protocols were candidates.
+        /// </summary>
+        internal static List<ProtocolDecl> CollectEveryProtocolCandidates(ModuleDecl moduleDecl, out List<ProtocolDecl> collidingNested)
+        {
+            collidingNested = new List<ProtocolDecl>();
+            var topLevel = moduleDecl.Protocols;
+            var nested = moduleDecl.Types
+                .SelectMany(SuppressedProxyPrecomputer.EnumerateNestedProtocols)
+                .ToList();
+            if (nested.Count == 0)
+                return topLevel.ToList();
+
+            var nameCounts = topLevel.Concat(nested)
+                .GroupBy(p => p.Name, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+            var candidates = topLevel.ToList();
+            foreach (var p in nested)
+            {
+                if (nameCounts[p.Name] == 1)
+                    candidates.Add(p);
+                else
+                    collidingNested.Add(p);
+            }
+            return candidates;
+        }
+
+        /// <summary>
         /// Emits the EveryProtocol class and protocol conformances for Swift side.
         /// This enables C# code to implement Swift protocols by providing vtable callbacks.
         /// </summary>
         private void EmitEveryProtocolConformances(SwiftWriter swiftWriter, ModuleDecl moduleDecl, ITypeDatabase typeDatabase, ModuleEmissionContext? emissionCtx = null)
         {
             // Skip if there are no protocols to conform to
-            var protocols = moduleDecl.Protocols;
-            if (protocols == null || !protocols.Any())
+            var protocols = CollectEveryProtocolCandidates(moduleDecl, out var collidingNested);
+            foreach (var p in collidingNested)
+            {
+                if (emissionCtx == null || p.IsModuleInternal || p.HasSelfRequirement || p.AssociatedTypes.Count > 0)
+                    continue;
+                emissionCtx.RecordConformanceDecision(
+                    p.SwiftTypeName?.ModuleQualifiedName ?? p.Name, emitted: false, EveryProtocolSkipCause.DroppedNestedNameCollision);
+            }
+            if (protocols.Count == 0)
                 return;
 
             // Check if any protocols are suitable for EveryProtocol conformance
@@ -2157,6 +2233,14 @@ namespace BindingsGeneration
                 droppedCandidates.Add(dropped.Name);
                 if (dropped.SwiftTypeName != null)
                     droppedCandidates.Add(dropped.SwiftTypeName.ModuleQualifiedName);
+            }
+            // A nested protocol kept out for its simple name is dropped as well, so a protocol that
+            // inherits it gets no conformance either. Only its qualified name is seeded: the simple
+            // name belongs to the protocol it collides with, whose conformance stands.
+            foreach (var colliding in collidingNested)
+            {
+                if (colliding.SwiftTypeName != null)
+                    droppedCandidates.Add(colliding.SwiftTypeName.ModuleQualifiedName);
             }
 
             // Pre-scan: identify protocols that will be skipped by structural gates.

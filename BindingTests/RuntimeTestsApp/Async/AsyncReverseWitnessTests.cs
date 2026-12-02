@@ -23,8 +23,8 @@ namespace RuntimeTestsApp.Async;
 ///   • ERROR — a C# impl that throws resumes the Swift continuation WITH the error (the legacy
 ///     sync slot had no Swift error channel and could only FailFast the process); the error
 ///     surfaces back in C# as a <see cref="SwiftException"/>.
-///   • CANCELLATION — an <see cref="OperationCanceledException"/> from the C# impl routes through
-///     the same resume-with-error path rather than terminating the process.
+///   • CANCELLATION — an <see cref="OperationCanceledException"/> from the C# impl resumes Swift
+///     with <c>CancellationError</c> rather than terminating the process.
 ///
 /// One code path, no per-runtime branch — runs on Mono (simulator), CoreCLR (macOS) and
 /// NativeAOT (device).
@@ -95,9 +95,10 @@ public class AsyncReverseWitnessTests : TestBase
     }
 
     /// <summary>
-    /// Cancellation path: an <see cref="OperationCanceledException"/> from the C# impl routes
-    /// through the same resume-with-error channel (it does not FailFast the process), surfacing
-    /// back in C# as a <see cref="SwiftException"/>.
+    /// Cancellation path: an <see cref="OperationCanceledException"/> from the C# impl resumes the
+    /// Swift continuation with <c>CancellationError</c> (it does not FailFast the process). The Swift
+    /// driver rethrows it, and the forward async bridge turns a <c>CancellationError</c> into a
+    /// cancelled task.
     /// </summary>
     public async Task TestReverseAsyncWitnessPropagatesCancellation()
     {
@@ -112,13 +113,11 @@ public class AsyncReverseWitnessTests : TestBase
             await WithTimeout(
                 Functions.CallAsyncReverseComputeAsync(impl, 9),
                 DefaultAsyncTimeout);
-            throw new AssertionException("Expected SwiftException but no exception was thrown");
+            throw new AssertionException("Expected OperationCanceledException but no exception was thrown");
         }
-        catch (SwiftException ex)
+        catch (OperationCanceledException ex)
         {
-            if (!ex.Message.Contains("reverse-cancelled"))
-                throw new AssertionException($"Expected 'reverse-cancelled' in message, got: {ex.Message}");
-            TestLogger.Info($"AsyncReverseWitness.CancelPath threw SwiftException: {ex.Message}");
+            TestLogger.Info($"AsyncReverseWitness.CancelPath cancelled the forward task: {ex.GetType().Name}");
         }
     }
 

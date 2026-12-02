@@ -1724,7 +1724,17 @@ public partial class ProtocolProxyEmitter
             var reasonSuffix = dispatchReason != null
                 ? $": {dispatchReason}. Use"
                 : ". Use";
-            WriteForwardStubObsolete(writer, method, $"This member cannot be called on protocol-typed values{reasonSuffix} a concrete type instead (SB0003).");
+            // An async requirement whose shape keeps it off the real asynchronous witness is called on
+            // a C# implementation synchronously; say so where the implementer reads the member.
+            var blockingReason = EveryProtocolEmitter.GetBlockingAsyncWitnessReason(method, _typeDatabase);
+            var blockingSuffix = "";
+            if (blockingReason != null)
+            {
+                ReportCollector.RecordMemberDegraded(
+                    method, protocolDecl, SkipReason.AsyncRequirementCalledSynchronously, blockingReason);
+                blockingSuffix = $" Swift calls a C# implementation of this requirement synchronously, blocking its thread until the task completes, because {blockingReason}; an exception or cancellation from that implementation ends the process.";
+            }
+            WriteForwardStubObsolete(writer, method, $"This member cannot be called on protocol-typed values{reasonSuffix} a concrete type instead (SB0003).{blockingSuffix}");
         }
 
         // Mirror the Swift forwarder's merged availability — see EmitPropertyImplementation.

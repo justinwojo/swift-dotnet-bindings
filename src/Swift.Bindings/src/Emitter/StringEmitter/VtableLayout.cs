@@ -131,10 +131,12 @@ internal sealed record VtableLayout(
 internal sealed class VtableLayoutBuilder
 {
     private readonly ClosureHandler _closureHandler;
+    private readonly ITypeDatabase _typeDatabase;
 
     public VtableLayoutBuilder(ITypeDatabase typeDatabase)
     {
         _closureHandler = new ClosureHandler(typeDatabase);
+        _typeDatabase = typeDatabase;
     }
 
     /// <summary>Computes the ordered slot model for <paramref name="protocol"/>.</summary>
@@ -335,12 +337,12 @@ internal sealed class VtableLayoutBuilder
                 continue;
             width += EveryProtocolEmitter.CountVtableSlots(p.SwiftTypeSpec, _closureHandler);
         }
-        // A real-async reverse-dispatch witness (S13 Pillar C) keeps the same slot INDEX but a wider
-        // Start-thunk signature: +3 trailing pointer slots (continuation box, success FP, error FP).
-        // This MUST match the +3 in EveryProtocolEmitter.EmitMethodVtableField (Swift struct field) and
-        // the C# local delegate field, all keyed on the SAME EmitsRealAsyncWitness verdict.
-        if (EveryProtocolEmitter.EmitsRealAsyncWitness(method))
-            width += 3;
+        // A real-async reverse-dispatch witness keeps the same slot INDEX but a wider start signature:
+        // trailing pointer slots for the call state, the two resume functions and the cancellation
+        // slot. EveryProtocolEmitter.EmitMethodVtableField (Swift struct field) and the C# local
+        // delegate field read the same constant on the SAME EmitsRealAsyncWitness verdict.
+        if (EveryProtocolEmitter.EmitsRealAsyncWitness(method, _typeDatabase))
+            width += EveryProtocolEmitter.RealAsyncWitnessTrailingSlots;
         return width;
     }
 }

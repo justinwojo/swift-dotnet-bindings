@@ -191,18 +191,17 @@ public final class PipelineLikeNonisolatedInit: Sendable {
 // MARK: - Stored properties on a globally-isolated parent
 
 // Swift makes a stored `let` of a Sendable type implicitly nonisolated only inside the module
-// that declares it. The generated `@_cdecl` wrapper is a separate module that imports this one,
-// so a nonisolated synchronous read of ANY stored property here — `let` included — is refused
-// there, at every strict-concurrency level and in both language modes. Immutability, and the
-// Sendability of the property's type, do not move that line.
+// that declares it. From any other module, the generated wrapper included, reading ANY stored
+// property here — `let` included — takes an `await`, at every strict-concurrency level and in
+// both language modes. Immutability, and the Sendability of the property's type, do not move
+// that line.
 //
-// So every stored shape below is expected to bind through the direct route, and none of them is
-// expected to grow a wrapper. The type exists to hold that in place: the failure mode of getting
-// it wrong is not a wrapper that misbehaves but a member that disappears, because a wrapper that
-// cannot compile is withdrawn along with the accessor group it belongs to. `stableTag` and
-// `stableDepth` cover the immutable half; `mutableCount`, `doubledCount` and `privatelySet` cover
-// the mutable, computed and getter-only-from-outside halves — the last being the shape that reads
-// identically to a `let` from another module and would hide an inference-based narrowing.
+// So every getter below binds as an async method that reads on the actor's executor, never as a
+// direct synchronous call to Swift's own accessor, which would race the actor's writes. Only
+// isolated code can write `mutableCount`, so its setter has no binding and is reported.
+// `stableTag` and `stableDepth` cover the immutable half; `mutableCount`, `doubledCount` and
+// `privatelySet` cover the mutable, computed and getter-only-from-outside halves — the last being
+// the shape that reads identically to a `let` from another module.
 @BindingsTestGlobalActor
 public class GlobalActorStorageBoundary {
     public let stableTag: String
@@ -220,4 +219,38 @@ public class GlobalActorStorageBoundary {
     public func bumpPrivatelySet() {
         privatelySet += 1
     }
+}
+
+// A protocol whose property requirement is isolated to the global actor, and a class on that actor
+// that satisfies it with its own isolated property. The class reads the property only through an
+// async getter, so it cannot keep a C# interface that declares the synchronous property: the
+// conformance is dropped and reported, and the class still binds with the async getter.
+public protocol GlobalActorCountReporting {
+    @BindingsTestGlobalActor var isolatedReportCount: Int32 { get }
+}
+
+@BindingsTestGlobalActor
+public final class GlobalActorCountReporter: GlobalActorCountReporting {
+    public var isolatedReportCount: Int32 { 5 }
+
+    public init() {}
+}
+
+// The same shape with the protocol nested in a type, which the conformance check finds only by
+// its qualified name. The class's `description` is isolated too, so it binds only as an async
+// getter, and the class gets no ToString override that reads it synchronously.
+public final class GlobalActorReportingHost {
+    public protocol DepthReporting {
+        @BindingsTestGlobalActor var reportedDepth: Int32 { get }
+    }
+
+    public init() {}
+}
+
+@BindingsTestGlobalActor
+public final class GlobalActorDepthReporter: GlobalActorReportingHost.DepthReporting {
+    public var reportedDepth: Int32 { 9 }
+    public var description: String { "depth reporter" }
+
+    public init() {}
 }

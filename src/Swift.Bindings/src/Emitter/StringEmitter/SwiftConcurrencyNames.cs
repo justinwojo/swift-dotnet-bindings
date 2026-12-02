@@ -37,4 +37,10 @@ internal static class SwiftConcurrencyNames
 
     /// <summary>Qualified <c>withCheckedThrowingContinuation</c>.</summary>
     internal const string WithCheckedThrowingContinuation = "_Concurrency.withCheckedThrowingContinuation";
+
+    /// <summary>Qualified <c>withTaskCancellationHandler</c>.</summary>
+    internal const string WithTaskCancellationHandler = "_Concurrency.withTaskCancellationHandler";
+
+    /// <summary>Qualified <c>CancellationError</c>.</summary>
+    internal const string CancellationError = "_Concurrency.CancellationError";
 }

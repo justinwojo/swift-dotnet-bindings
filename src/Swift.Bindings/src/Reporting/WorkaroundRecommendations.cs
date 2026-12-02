@@ -126,6 +126,10 @@ public static class WorkaroundRecommendations
             "The member IS declared and works for every C# implementation that implements it. Only an implementation that leaves it to the interface loses Swift's protocol-extension default: a void callback then does nothing, and a value-returning member makes the proxy refuse the implementation (NotSupportedException) when it is handed to Swift. Details names the shape that kept the default out of reach — implement the member in C# (reproducing the Swift default where needed), or reshape the protocol so the forwarding type can be built (no subscripts, operators, static or generic requirements, associated types or @objc). The one exception is a member whose Details say its witness never reaches C#: Swift cannot call that member on any C# implementation, implemented or not, so implementing it only gets the implementation past the proxy, and the remedy is to replace the closure in its signature with a protocol-typed delegate object.",
         SkipReason.ObjCOptionalRequirementNotDispatched =>
             "The member IS declared on the interface, as a default member that does nothing, so a C# implementation may omit it — but Swift never calls a C# implementation of an @objc optional requirement, and a call through the interface on a Swift-vended value runs that default rather than Swift's member. Where the callback matters, add a non-optional Swift requirement (or a Swift class that forwards the optional callback to one) and implement that in C#.",
+        SkipReason.ActorIsolatedSetter =>
+            "Swift lets only code isolated to the actor write this property, so the binding cannot write it. Where the getter binds, it is the async method Get{Name}Async, which awaits the read on the actor. Add an isolated Swift method that sets the property, which binds as an async method.",
+        SkipReason.AsyncRequirementCalledSynchronously =>
+            "The member IS declared and a C# implementation of it is called, but synchronously: Swift blocks the calling thread until the implementation's Task completes, so an implementation that needs that thread (the main actor, for one) deadlocks, and an exception or cancellation from it ends the process. Details names the shape that keeps the requirement off the asynchronous witness — drop the typed error clause, return the value instead of mutating an inout parameter, or take a copyable parameter, and the requirement suspends and resumes from the task's outcome like every other async requirement.",
         SkipReason.ProtocolProxyVtableEmpty =>
             "The interface still emits, but implementing it in C# has no effect: not one requirement is reverse-dispatchable, so no callback table is registered with Swift (SB0010). This is a statement about the reverse direction only — whether a Swift-vended value can be consumed through the interface is governed by each member's own markers, independently of this row. Details lists each requirement and why its slot could not be filled — make at least one of them dispatchable (most often by replacing a closure parameter with a protocol-typed delegate object, or a method-level generic with a concrete signature) and the interface becomes implementable for that member. Where the Swift API cannot change, take the callback through a concrete Swift class instead of a protocol conformance.",
         SkipReason.PropertyWrapperDeclinedDirectPInvoke =>
@@ -249,6 +253,10 @@ public static class WorkaroundRecommendations
             "Swift's protocol-extension default cannot run for a C# implementation that omits the member — void: no-op, value: refused when wrapped",
         SkipReason.ObjCOptionalRequirementNotDispatched =>
             "@objc optional requirement — Swift never calls a C# implementation of it",
+        SkipReason.ActorIsolatedSetter =>
+            "setter of an actor-isolated property — only code isolated to the actor can write it",
+        SkipReason.AsyncRequirementCalledSynchronously =>
+            "async requirement — Swift calls a C# implementation of it synchronously, blocking its thread",
         SkipReason.ProtocolProxyVtableEmpty =>
             "no protocol requirement is reverse-dispatchable — implementing the interface in C# has no effect",
         SkipReason.PropertyWrapperDeclinedDirectPInvoke =>

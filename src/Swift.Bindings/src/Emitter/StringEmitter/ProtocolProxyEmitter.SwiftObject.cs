@@ -339,7 +339,15 @@ public partial class ProtocolProxyEmitter
                     var allocSize = nativeSize == 0 ? 1 : nativeSize;
                     var nativePtr = (IntPtr)NativeMemory.AllocZeroed((nuint)allocSize);
                     var nativeSpan = new Span<byte>((void*)nativePtr, allocSize);
-                    swiftObj.MarshalToSwift(ref nativeSpan);
+                    try
+                    {
+                        swiftObj.MarshalToSwift(ref nativeSpan);
+                    }
+                    catch
+                    {
+                        NativeMemory.Free((void*)nativePtr);
+                        throw;
+                    }
                     return nativePtr;
                 }
                 // A simple enum crossing by case identity: its C# constant is not its in-memory

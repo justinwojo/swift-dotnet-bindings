@@ -1335,7 +1335,7 @@ public partial class EveryProtocolEmitter
                 // A sync method, and an async method whose shape falls back to the blocking sync witness,
                 // both keep the async-OMITTED key so they still share one owner + empty-extension peer.
                 // The C# fan-out distinction lives in ComputeSiblingMethodFallbacks (includeAsyncEffect:true).
-                var key = $"{carrier}{CarrierKeySeparator}{GetSwiftMethodFullSignature(method, includeAsyncEffect: EmitsRealAsyncWitness(method))}";
+                var key = $"{carrier}{CarrierKeySeparator}{GetSwiftMethodFullSignature(method, includeAsyncEffect: EmitsRealAsyncWitness(method, _typeDatabase))}";
                 if (!groups.TryGetValue(key, out var list))
                 {
                     list = new List<(ProtocolDecl, MethodDecl, int)>();
@@ -1355,7 +1355,7 @@ public partial class EveryProtocolEmitter
             {
                 var carrier = GetCarrierClassName(p);
                 foreach (var (method, _) in EnumerateProtocolMethodsForDispatch(p))
-                    filteredKeys.Add($"{carrier}{CarrierKeySeparator}{GetSwiftMethodFullSignature(method, includeAsyncEffect: EmitsRealAsyncWitness(method))}");
+                    filteredKeys.Add($"{carrier}{CarrierKeySeparator}{GetSwiftMethodFullSignature(method, includeAsyncEffect: EmitsRealAsyncWitness(method, _typeDatabase))}");
             }
         }
 
@@ -1599,33 +1599,17 @@ public partial class EveryProtocolEmitter
         var vtableInstanceName = GetVtableInstanceName(protocolDecl);
         var closureHandler = new ClosureHandler(_typeDatabase);
 
-        // Real-async reverse-dispatch witnesses (S13 Pillar C) suspend on withCheckedThrowingContinuation
-        // and hand the continuation to C# through the widened Start-thunk slot; the resume path reuses the
-        // forward async-closure continuation box (keyed per (module, return-type, throwing) triple) verbatim.
-        // That box is a file-scope class + its success/error @_cdecl symbols, which CANNOT nest inside the
-        // `extension {` method body — so emit them HERE, before the conformance comment / @available /
-        // `extension` lines (a `@available` emitted at 1225 would otherwise bind to the box, not the
-        // extension). EmitAsyncClosureBoxIfNeeded dedups across protocols and shares the box with any
-        // forward closure of the same return type; the witness body (EmitRealAsyncWitnessImplementation)
-        // references the SAME box symbols via ClosureEmitter.GetAsyncClosureBoxSymbols.
-        var realAsyncBoxCtx = _emissionContext ?? ModuleEmissionContext.CreateImplicitFallback();
-        bool emittedRealAsyncPreamble = false;
+        // Real-async reverse-dispatch witnesses suspend on a checked continuation and hand C# a per-call
+        // state object (one file-scope class per module, see EmitReverseAsyncCallStateIfNeeded) that
+        // C# resumes when the implementation's Task settles. A class cannot nest in the `extension {`
+        // method body, so emit it HERE, before the conformance comment / @available / `extension`
+        // lines (an `@available` emitted below would otherwise bind to the class, not the extension).
         foreach (var realAsyncMethod in protocolDecl.Methods)
         {
-            if (!EmitsRealAsyncWitness(realAsyncMethod))
+            if (!EmitsRealAsyncWitness(realAsyncMethod, _typeDatabase))
                 continue;
-            if (!emittedRealAsyncPreamble)
-            {
-                ClosureEmitter.EmitAsyncClosureBridgePreambleIfNeeded(writer, realAsyncBoxCtx);
-                emittedRealAsyncPreamble = true;
-            }
-            var realAsyncReturnType = GetSwiftTypeName(realAsyncMethod.CSSignature.FirstOrDefault()?.SwiftTypeSpec);
-            var realAsyncModule = realAsyncMethod.ModuleDecl?.Name ?? _moduleName;
-            // Throwing vs non-throwing box: a throwing requirement boxes CheckedContinuation<T, Error>
-            // (emits paired _success/_error @_cdecl symbols); a non-throwing requirement boxes
-            // CheckedContinuation<T, Never> (emits _success only, no error channel). The witness body and
-            // the C# receiver read method.Throws to match, so the box must be keyed on it too.
-            ClosureEmitter.EmitAsyncClosureBoxIfNeeded(writer, realAsyncModule, realAsyncReturnType, realAsyncBoxCtx, isThrowing: realAsyncMethod.Throws);
+            EmitReverseAsyncCallStateIfNeeded(writer, realAsyncMethod.ModuleDecl?.Name ?? _moduleName);
+            break;
         }
 
         var availAnnotations = WrapperEmitterHelpers.MergeAvailabilityFromAncestors(
@@ -1869,12 +1853,12 @@ public partial class EveryProtocolEmitter
             // plan lookup below resolves. `fullSignature` (async-OMITTED) stays the key for the
             // nonThrowingOverrides lookup, which is tracked async-blind by design (a non-throwing method
             // satisfies a throwing requirement regardless of effect).
-            var witnessGroupKey = GetSwiftMethodFullSignature(method, includeAsyncEffect: EmitsRealAsyncWitness(method));
+            var witnessGroupKey = GetSwiftMethodFullSignature(method, includeAsyncEffect: EmitsRealAsyncWitness(method, _typeDatabase));
             // The declared witness shape: the group key with variadic parameters spelled `E...`.
             // `f(_: E...)` and `f(_: [E])` are distinct requirements that share a vtable slot, a C#
             // member, and a plan (all variadic-blind), yet each needs its own `func` declaration.
             var witnessDeclarationKey = GetSwiftMethodFullSignature(method,
-                includeAsyncEffect: EmitsRealAsyncWitness(method), includeVariadic: true);
+                includeAsyncEffect: EmitsRealAsyncWitness(method, _typeDatabase), includeVariadic: true);
             if (isNewMethod)
                 slotGroupKeys[methodKey] = witnessGroupKey;
             // A later requirement on an already-allocated slot with the SAME group key can only be a
@@ -2047,7 +2031,7 @@ public partial class EveryProtocolEmitter
                 // thread-BLOCKING sync witness. Subordinate to every structural guard above
                 // (closure / generic / Self / mixed-generic / inout), which EmitsRealAsyncWitness also
                 // rejects, so a method only reaches here once it is the plain value-marshalled shape.
-                else if (EmitsRealAsyncWitness(method))
+                else if (EmitsRealAsyncWitness(method, _typeDatabase))
                 {
                     EmitRealAsyncWitnessImplementation(writer, method, protocolDecl, vtableInstanceName, idx, methodPlan, methodAvail);
                 }
@@ -3095,18 +3079,20 @@ public partial class EveryProtocolEmitter
         var returnType = method.CSSignature.FirstOrDefault()?.SwiftTypeSpec;
         var hasReturn = returnType != null && !returnType.IsEmptyTuple;
 
-        // Real-async reverse-dispatch witness (S13 Pillar C): the slot is a Start-thunk, not a
-        // value-returning call. It carries THREE extra trailing pointers — the Swift continuation box,
-        // and the success/error @_cdecl resume function pointers — and returns Void (the result and any
-        // error flow back asynchronously through the box, never as the slot's return). Width here MUST
-        // match VtableLayoutBuilder.GetWidth (+3) and the C# local delegate field, both keyed on the
-        // SAME EmitsRealAsyncWitness verdict, so the @convention(c) ABI cannot drift.
-        bool realAsync = EmitsRealAsyncWitness(method);
+        // Real-async reverse-dispatch witness: the slot starts the call rather than returning its
+        // value. It carries trailing pointers for the retained call state, the resume-with-value and
+        // resume-with-error functions and the cancellation slot, and returns Void (the outcome flows
+        // back through the call state). The count is RealAsyncWitnessTrailingSlots, which
+        // VtableLayoutBuilder.GetWidth and the C# local delegate field read on the same verdict.
+        bool realAsync = EmitsRealAsyncWitness(method, _typeDatabase);
         if (realAsync)
         {
-            slotTypes.Add("Swift.UnsafeRawPointer"); // continuation box
-            slotTypes.Add("Swift.UnsafeRawPointer"); // success FP
-            slotTypes.Add("Swift.UnsafeRawPointer"); // error FP
+            // Call state and resume-with-value always; the error entry and the cancellation slot
+            // are nil from a non-throwing witness.
+            slotTypes.Add("Swift.UnsafeRawPointer");
+            slotTypes.Add("Swift.UnsafeRawPointer");
+            for (int t = 2; t < RealAsyncWitnessTrailingSlots; t++)
+                slotTypes.Add("Swift.UnsafeRawPointer?");
         }
 
         // Fail closed on any drift from the layout oracle: the two fixed leading slots (vtable handle +
@@ -4654,6 +4640,84 @@ public partial class EveryProtocolEmitter
         writer.WriteLine();
     }
 
+    /// <summary>
+    /// Builds the argument hand-off of a method witness that dispatches to C#: the local copies or
+    /// bridged references each argument is passed through (<paramref name="argPassList"/>), the
+    /// matching pointer expressions for the vtable call (<paramref name="argRefList"/>), and the
+    /// expression each <c>inout</c> parameter is written back from (<paramref name="argWritebackSources"/>).
+    /// Shared by the synchronous witness and the real-async witness, which hand arguments to the C#
+    /// receiver identically: the receiver reads every argument before it returns.
+    /// </summary>
+    private void BuildWitnessArgumentPassing(MethodDecl method, IReadOnlyList<string> internalNames,
+        List<string> argPassList, List<string> argRefList, List<string> argWritebackSources)
+    {
+        for (int i = 0; i < internalNames.Count; i++)
+        {
+            var paramName = internalNames[i];
+            var param = method.CSSignature[i + 1]; // +1 to skip return type
+            var escapedParam = NameProvider.EscapeSwiftKeyword(paramName);
+            // Debug and empty-tuple parameters have no vtable slot (EmitMethodVtableField skips
+            // them), so they pass nothing; an inout `()` writes back the value it already holds.
+            if (DefaultParameterOverloadEmitter.IsDebugParameter(param) || param.SwiftTypeSpec.IsEmptyTuple)
+            {
+                argWritebackSources.Add(escapedParam);
+                continue;
+            }
+            bool isObjCBridgeable = IsObjCBridgeableParam(param.SwiftTypeSpec);
+            if (isObjCBridgeable)
+            {
+                // Bridge Swift value type → ObjC object, pass pointer to the opaque reference.
+                // C# MarshalFromSwift<IntPtr> reads the 8-byte pointer, then GetNSObject<T> resolves it.
+                argPassList.Add($"let __{paramName}Bridged = {escapedParam} as Swift.AnyObject");
+                argPassList.Add($"var {paramName}Ref = Swift.Unmanaged.passUnretained(__{paramName}Bridged).toOpaque()");
+                argRefList.Add($"&{paramName}Ref");
+                argWritebackSources.Add($"{paramName}Copy");
+            }
+            else if (GetOptionalObjCBridgeableValueInnerName(param.SwiftTypeSpec) is not null)
+            {
+                // Optional ObjC-bridgeable VALUE param (URL?): pass a single optional ObjC POINTER word
+                // (nil = 0x0), borrowing (+0) the bridged NSObject — the Optional.map wrapper of the
+                // non-optional arm above so .none passes a nil (0x0) word. The C# receiver reads a bare
+                // IntPtr and +0-bridges the live NSObject. `__{p}Bridged` (Optional<AnyObject>) holds it alive
+                // across the call; `{p}Ref` (Optional<UnsafeMutableRawPointer>) is the nil-optimized word.
+                // The plain `&{p}Copy` else arm would pass the multi-word Optional<URL> bytes → receiver
+                // misreads one word → layout mismatch.
+                argPassList.Add($"let __{paramName}Bridged = {escapedParam}.map {{ $0 as Swift.AnyObject }}");
+                argPassList.Add($"var {paramName}Ref = __{paramName}Bridged.map {{ Swift.Unmanaged.passUnretained($0).toOpaque() }}");
+                argRefList.Add($"&{paramName}Ref");
+                argWritebackSources.Add($"{paramName}Ref");
+            }
+            else if (IsObjCBridgedContainerInput(param.SwiftTypeSpec)
+                && TryBuildObjCPointerInput(param.SwiftTypeSpec, paramName, escapedParam, out var containerLines))
+            {
+                // A container of Objective-C-bridgeable elements crosses as the collection it bridges
+                // to, lent at +0 for the call; see TryBuildObjCPointerInput. An `inout` one never gets here
+                // (MethodHasInOutParamWithoutWriteBack traps it), so the write-back source is unused.
+                argPassList.AddRange(containerLines);
+                argRefList.Add($"&{paramName}Ref");
+                argWritebackSources.Add($"{paramName}Ref");
+            }
+            else if (RequiresExplicitValuePointer(param.SwiftTypeSpec))
+            {
+                // `&array` / `&string` passed to an UnsafeRawPointer vtable parameter triggers
+                // Swift's implicit array/string-to-pointer conversion, handing the C# receiver a
+                // pointer to the element buffer / UTF-8 bytes instead of the value. Route through
+                // an explicitly-typed pointer so the receiver reads the value. See
+                // RequiresExplicitValuePointer.
+                var ptrName = $"{paramName}CopyPtr";
+                argPassList.AddRange(BuildValueStorageSetup(ptrName, GetSwiftTypeName(param.SwiftTypeSpec), escapedParam));
+                argRefList.Add($"Swift.UnsafeRawPointer({ptrName})");
+                argWritebackSources.Add($"{ptrName}.pointee");
+            }
+            else
+            {
+                argPassList.Add($"var {paramName}Copy = {escapedParam}");
+                argRefList.Add($"&{paramName}Copy");
+                argWritebackSources.Add($"{paramName}Copy");
+            }
+        }
+    }
+
     private void EmitMethodImplementation(SwiftWriter writer, MethodDecl method, ProtocolDecl protocolDecl,
         string vtableInstanceName, int index, bool? effectiveThrows = null,
         MethodEmissionPlan? plan = null, IReadOnlyList<AvailabilityAnnotation>? extensionAvailability = null)
@@ -4736,64 +4800,7 @@ public partial class EveryProtocolEmitter
         var argPassList = new List<string>();
         var argRefList = new List<string>();
         var argWritebackSources = new List<string>(); // parallel to internalNames: inout writeback RHS
-        for (int i = 0; i < internalNames.Count; i++)
-        {
-            var paramName = internalNames[i];
-            var param = method.CSSignature[i + 1]; // +1 to skip return type
-            var escapedParam = NameProvider.EscapeSwiftKeyword(paramName);
-            bool isObjCBridgeable = IsObjCBridgeableParam(param.SwiftTypeSpec);
-            if (isObjCBridgeable)
-            {
-                // Bridge Swift value type → ObjC object, pass pointer to the opaque reference.
-                // C# MarshalFromSwift<IntPtr> reads the 8-byte pointer, then GetNSObject<T> resolves it.
-                argPassList.Add($"let __{paramName}Bridged = {escapedParam} as Swift.AnyObject");
-                argPassList.Add($"var {paramName}Ref = Swift.Unmanaged.passUnretained(__{paramName}Bridged).toOpaque()");
-                argRefList.Add($"&{paramName}Ref");
-                argWritebackSources.Add($"{paramName}Copy");
-            }
-            else if (GetOptionalObjCBridgeableValueInnerName(param.SwiftTypeSpec) is not null)
-            {
-                // Optional ObjC-bridgeable VALUE param (URL?): pass a single optional ObjC POINTER word
-                // (nil = 0x0), borrowing (+0) the bridged NSObject — the Optional.map wrapper of the
-                // non-optional arm above so .none passes a nil (0x0) word. The C# receiver reads a bare
-                // IntPtr and +0-bridges the live NSObject. `__{p}Bridged` (Optional<AnyObject>) holds it alive
-                // across the call; `{p}Ref` (Optional<UnsafeMutableRawPointer>) is the nil-optimized word.
-                // The plain `&{p}Copy` else arm would pass the multi-word Optional<URL> bytes → receiver
-                // misreads one word → layout mismatch.
-                argPassList.Add($"let __{paramName}Bridged = {escapedParam}.map {{ $0 as Swift.AnyObject }}");
-                argPassList.Add($"var {paramName}Ref = __{paramName}Bridged.map {{ Swift.Unmanaged.passUnretained($0).toOpaque() }}");
-                argRefList.Add($"&{paramName}Ref");
-                argWritebackSources.Add($"{paramName}Ref");
-            }
-            else if (IsObjCBridgedContainerInput(param.SwiftTypeSpec)
-                && TryBuildObjCPointerInput(param.SwiftTypeSpec, paramName, escapedParam, out var containerLines))
-            {
-                // A container of Objective-C-bridgeable elements crosses as the collection it bridges
-                // to, lent at +0 for the call; see TryBuildObjCPointerInput. An `inout` one never gets here
-                // (MethodHasInOutParamWithoutWriteBack traps it), so the write-back source is unused.
-                argPassList.AddRange(containerLines);
-                argRefList.Add($"&{paramName}Ref");
-                argWritebackSources.Add($"{paramName}Ref");
-            }
-            else if (RequiresExplicitValuePointer(param.SwiftTypeSpec))
-            {
-                // `&array` / `&string` passed to an UnsafeRawPointer vtable parameter triggers
-                // Swift's implicit array/string-to-pointer conversion, handing the C# receiver a
-                // pointer to the element buffer / UTF-8 bytes instead of the value. Route through
-                // an explicitly-typed pointer so the receiver reads the value. See
-                // RequiresExplicitValuePointer.
-                var ptrName = $"{paramName}CopyPtr";
-                argPassList.AddRange(BuildValueStorageSetup(ptrName, GetSwiftTypeName(param.SwiftTypeSpec), escapedParam));
-                argRefList.Add($"Swift.UnsafeRawPointer({ptrName})");
-                argWritebackSources.Add($"{ptrName}.pointee");
-            }
-            else
-            {
-                argPassList.Add($"var {paramName}Copy = {escapedParam}");
-                argRefList.Add($"&{paramName}Copy");
-                argWritebackSources.Add($"{paramName}Copy");
-            }
-        }
+        BuildWitnessArgumentPassing(method, internalNames, argPassList, argRefList, argWritebackSources);
         var argRefs = argRefList.Count > 0 ? ", " + string.Join(", ", argRefList) : "";
 
         var argPassCode = argPassList.Count > 0 ? string.Join("\n        ", argPassList) + "\n        " : "";
@@ -4982,6 +4989,20 @@ public partial class EveryProtocolEmitter
         if (!hasReturn)
             return;
 
+        EmitMethodResultRead(writer, isStringMethodReturn, isObjCBridgeableReturn, isObjCBridgeableContainerReturn,
+            returnTypeNameForMetatype, optBridgeableValueInner);
+    }
+
+    /// <summary>
+    /// Emits the statements that turn the buffer a C# receiver returned (<c>resultPtr</c>, in scope)
+    /// into the witness's return value and free the buffer: a UTF-8 slice for <c>String</c>, a +1
+    /// Objective-C reference for a bridged value or container, a one-word optional Objective-C
+    /// pointer for an optional bridged value, and otherwise the value moved out of the buffer.
+    /// Shared by the sibling fan-out witness and the real-async witness's resume path.
+    /// </summary>
+    private void EmitMethodResultRead(SwiftWriter writer, bool isStringMethodReturn, bool isObjCBridgeableReturn,
+        bool isObjCBridgeableContainerReturn, string returnTypeNameForMetatype, string? optBridgeableValueInner)
+    {
         if (isStringMethodReturn)
         {
             writer.WriteLines("""
@@ -5020,23 +5041,20 @@ public partial class EveryProtocolEmitter
     }
 
     /// <summary>
-    /// Emits the S13 Pillar C real-async reverse-dispatch witness body for a primitive-shaped
-    /// <c>async throws</c> requirement — the genuine continuation handoff that REPLACES the legacy
-    /// thread-blocking sync witness (<see cref="EmitMethodImplementation"/> + the C# receiver's
-    /// <c>.GetAwaiter().GetResult()</c>). It emits a real <c>func m(...) async throws -&gt; T</c> that
-    /// suspends on <c>withCheckedThrowingContinuation</c>, retains the continuation in the shared box,
-    /// and hands the box pointer + the success/error resume function pointers to C# through the widened
-    /// Start-thunk vtable slot — the exact inverse of the forward async-closure handoff. The C# receiver
-    /// (<c>EmitRealAsyncWitnessReceiver</c>) kicks the impl's <c>Task</c> off and resumes the box later
-    /// via those function pointers, so this Swift thread suspends instead of blocking.
-    /// <para>The continuation box (class + success/error <c>@_cdecl</c>) is the SAME per-(module, T,
-    /// throwing) box the forward async-closure path emits — declared at file scope by the box pre-pass in
-    /// <see cref="EmitProtocolExtension"/>, since a class/<c>@_cdecl</c> cannot nest in the extension
-    /// method body — so this body only references its symbols via
-    /// <see cref="ClosureEmitter.GetAsyncClosureBoxSymbols"/>. <see cref="EmitsRealAsyncWitness"/> gates
-    /// this to the plain value-marshalled primitive shape (non-inout blittable-primitive params + return,
-    /// no closures/generics/Self), so there are no ObjC-bridge / value-pointer / inout-writeback arms to
-    /// reproduce here.</para>
+    /// Emits the real-async reverse-dispatch witness for an <c>async</c> requirement a C# class
+    /// implements. The witness is a genuine <c>func m(...) async [throws] -&gt; T</c>: it creates a
+    /// per-call state object, suspends on a checked continuation, and calls the widened vtable slot
+    /// with the same argument hand-off as the synchronous witness plus the retained call state, the
+    /// two resume functions and the cancellation slot. The C# receiver reads the arguments, starts
+    /// the implementation's <c>Task</c> and returns, so no Swift thread waits on C#; when the task
+    /// settles C# resumes the call exactly once — with the result buffer, which the witness reads
+    /// exactly as the synchronous witness reads a returned buffer, or with an error message (a null
+    /// message meaning cancellation).
+    /// <para>For a throwing requirement the suspension sits inside <c>withTaskCancellationHandler</c>:
+    /// cancelling the Swift task cancels the token the C# implementation received, through the
+    /// source the receiver registered in the call state's cancellation slot. The call still settles
+    /// from whatever the implementation's task does, so cancellation never resumes the continuation
+    /// on its own and a late completion cannot resume it twice.</para>
     /// </summary>
     private void EmitRealAsyncWitnessImplementation(SwiftWriter writer, MethodDecl method,
         ProtocolDecl protocolDecl, string vtableInstanceName, int index, MethodEmissionPlan? plan = null,
@@ -5044,117 +5062,139 @@ public partial class EveryProtocolEmitter
     {
         var protocolName = protocolDecl.SwiftTypeName.ModuleQualifiedName;
         var fieldName = GetMethodVtableFieldName(method, index);
-
-        // EmitsRealAsyncWitness guarantees a single blittable-primitive scalar return (no Void variant
-        // in Phase 1/2), so returnType is non-null and renders to a concrete Swift primitive name.
-        var returnType = method.CSSignature.FirstOrDefault()?.SwiftTypeSpec;
-        var returnTypeName = GetSwiftTypeName(returnType!);
-
-        // Same (module, T, throwing) triple the box pre-pass emitted the box under — so these symbol
-        // names resolve to the file-scope box class + its success (and, when throwing, error) @_cdecl
-        // functions. A non-throwing requirement boxes CheckedContinuation<T, Never> and emits NO _error
-        // symbol, so its witness suspends on withCheckedContinuation and passes a sentinel error FP.
-        var isThrowing = method.Throws;
         var moduleName = method.ModuleDecl?.Name ?? _moduleName;
-        var (boxClassName, symbolRoot) = ClosureEmitter.GetAsyncClosureBoxSymbols(moduleName, returnTypeName, isThrowing);
+        var callClassName = GetReverseAsyncCallClassName(moduleName);
 
-        // Build the labeled parameter list and the matching `&copy` argument refs. Each param is a
-        // non-inout blittable primitive (EmitsRealAsyncWitness), so the only arg form is `var copy`
-        // passed by `&copy` — identical to EmitMethodImplementation's value-param else-branch, minus
-        // the ObjC-bridge / explicit-value-pointer / inout-writeback cases it can never reach.
         var parameters = new List<string>();
-        var argCopyLines = new List<string>();
-        var argRefList = new List<string>();
         var internalNames = BuildSwiftParameterNames(method);
         for (int i = 1; i < method.CSSignature.Count; i++)
         {
             var param = method.CSSignature[i];
-            if (DefaultParameterOverloadEmitter.IsDebugParameter(param) || param.SwiftTypeSpec.IsEmptyTuple)
-                continue;
             var paramTypeName = SwiftTypeNameHelper.RenderParameterTypeForDeclaration(param.SwiftTypeSpec, GetSwiftTypeNameForDeclaration);
             var externalLabel = GetSwiftParameterLabel(param, i);
             var internalName = internalNames[i - 1];
-            var escaped = NameProvider.EscapeSwiftKeyword(internalName);
             if (externalLabel == "_")
                 parameters.Add($"_ {internalName}: {paramTypeName}");
             else if (externalLabel == internalName)
                 parameters.Add($"{internalName}: {paramTypeName}");
             else
                 parameters.Add($"{externalLabel} {internalName}: {paramTypeName}");
-            argCopyLines.Add($"var {internalName}Copy = {escaped}");
-            argRefList.Add($"&{internalName}Copy");
         }
         var parametersString = string.Join(", ", parameters);
-        var argRefs = argRefList.Count > 0 ? ", " + string.Join(", ", argRefList) : "";
 
-        // Effect clause + continuation kind track method.Throws: a throwing requirement suspends on
-        // withCheckedThrowingContinuation (CheckedContinuation<T, Error>) and is itself `async throws`;
-        // a non-throwing one suspends on withCheckedContinuation (CheckedContinuation<T, Never>) and is
-        // plain `async`. The vtable slot's trailing error-FP stays in the ABI either way (the slot width
-        // is throwing-agnostic, +3) — the non-throwing witness fills it with a never-dereferenced
-        // sentinel, since its box emits no _error symbol.
+        var argPassList = new List<string>();
+        var argRefList = new List<string>();
+        BuildWitnessArgumentPassing(method, internalNames, argPassList, argRefList, new List<string>());
+        var argRefs = argRefList.Count > 0 ? ", " + string.Join(", ", argRefList) : "";
+        // A non-throwing witness passes no error entry and no cancellation slot: it has no error to
+        // resume with, and C# hands such an implementation CancellationToken.None. That holds also for
+        // a throwing requirement whose witness a non-throwing sibling owns (Swift accepts the
+        // non-throwing witness for both, and cannot overload on `throws`).
+        var trailingArgs = method.Throws
+            ? ", __callPtr, __resumeValueFP, __resumeErrorFP, Swift.UnsafeRawPointer(__call.cancelSlot)"
+            : ", __callPtr, __resumeValueFP, nil, nil";
+
+        var returnType = method.CSSignature.FirstOrDefault()?.SwiftTypeSpec;
+        var hasReturn = returnType != null && !returnType.IsEmptyTuple;
+        var returnTypeName = hasReturn ? GetSwiftTypeNameForDeclaration(returnType!) : "Swift.Void";
+        var returnTypeNameForMetatype = hasReturn ? GetSwiftTypeNameForMetatype(returnType!) : "Swift.Void";
+        bool isStringMethodReturn = hasReturn && returnType is NamedTypeSpec retNts && retNts.Name == "Swift.String";
+        bool isObjCBridgeableReturn = hasReturn && !isStringMethodReturn && IsObjCBridgeableParam(returnType!);
+        bool isObjCBridgeableContainerReturn = hasReturn && !isStringMethodReturn && !isObjCBridgeableReturn
+            && CdeclParamMapper.IsObjCBridgeableContainer(returnType!, _typeDatabase);
+        var optBridgeableValueInner = hasReturn ? GetOptionalObjCPointerReturnInnerName(returnType) : null;
+
+        var isThrowing = method.Throws;
         var effectClause = isThrowing ? "async throws" : "async";
+        var returnDecl = hasReturn ? $" -> {returnTypeName}" : "";
         var continuationFn = isThrowing ? SwiftConcurrencyNames.WithCheckedThrowingContinuation : SwiftConcurrencyNames.WithCheckedContinuation;
         var continuationErr = isThrowing ? "Swift.Error" : "Swift.Never";
-        var awaitExpr = isThrowing ? "return try await" : "return await";
 
-        // Resolve dispatch branches — mirror EmitMethodImplementation / EmitMethodFanOutBody. A solo
-        // group (no same-signature siblings) keeps the byte-identical single force-unwrap of THIS
-        // protocol's own widened slot. A real sibling group (two+ protocols declaring the same
-        // real-async signature) fans out across each sibling's per-protocol widened vtable slot,
-        // dispatching through the FIRST one whose function pointer is non-nil — so a C# impl conforming
-        // to only a non-owner sibling lands on ITS populated vtable instead of the owner's nil global
-        // vtable, which the force-unwrap would otherwise SIGSEGV on (exactly the Bug #2 crash class the
-        // sync witness already fans out to avoid). HasFilteredPeers forces the nil-check fan-out even
-        // for a single emitted branch. Only the OWNER reaches this body (gated on plan.Owner upstream),
-        // so `protocolDecl`/`protocolName` is the owner — `self` is boxed as the owner protocol type for
-        // every branch, matching EmitMethodFanOutBody (the C# receiver reads only word 0 of the
-        // existential, never the witness table, so the box type is behaviorally immaterial).
+        // Solo group: this protocol's own slot. Sibling group (two or more protocols declaring the same
+        // async signature): the first sibling slot that is filled, as the synchronous witness fans out.
         IReadOnlyList<(ProtocolDecl Proto, int Index)> branches = plan?.Siblings.Count > 1
             ? plan.Siblings
             : new[] { (protocolDecl, index) };
         bool forceSafeFanOut = plan?.HasFilteredPeers == true;
 
-        writer.WriteLine($"public func {NameProvider.ParserNameToSwift(method)}({parametersString}) {effectClause} -> {returnTypeName} {{");
+        writer.WriteLine($"public func {NameProvider.ParserNameToSwift(method)}({parametersString}) {effectClause}{returnDecl} {{");
         writer.Indent++;
         WrapperEmitterHelpers.EmitRuntimeSupportFloorGuard(writer, extensionAvailability, $"{method.ParentDecl?.Name}.{method.Name}");
-
-        // Suspend and hand the continuation to C#. The continuation closure is non-escaping and
-        // non-@Sendable, so capturing `self` (the EveryProtocol instance) and the primitive args is
-        // fine; everything inside it is synchronous and local. The C# receiver reads word 0 of
-        // `&selfProto` (the class reference) to look the proxy up — identical to the sync witness — and
-        // returns immediately after spawning the impl's Task; the box resumes `__cont` exactly once.
-        writer.WriteLine($"{awaitExpr} {continuationFn} {{ (__cont: {SwiftConcurrencyNames.CheckedContinuation}<{returnTypeName}, {continuationErr}>) in");
-        writer.Indent++;
-        writer.WriteLine($"var selfProto: {protocolName} = self");
-        foreach (var line in argCopyLines)
-            writer.WriteLine(line);
-        writer.WriteLine($"let __box = {boxClassName}(__cont)");
-        writer.WriteLine("let __boxPtr = Swift.Unmanaged.passRetained(__box).toOpaque()");
-        writer.WriteLine($"let __successFP = Swift.unsafeBitCast({symbolRoot}_success as @convention(c) (Swift.UnsafeMutableRawPointer, Swift.UnsafeMutableRawPointer) -> Swift.Void, to: Swift.UnsafeRawPointer.self)");
-        if (isThrowing)
-            writer.WriteLine($"let __errorFP = Swift.unsafeBitCast({symbolRoot}_error as @convention(c) (Swift.UnsafeMutableRawPointer, Swift.UnsafePointer<Swift.CChar>) -> Swift.Void, to: Swift.UnsafeRawPointer.self)");
+        if (!(plan?.Siblings.Count > 1) && plan?.HasFilteredPeers != true)
+            EmitDefaultedMethodPrologue(writer, method, protocolDecl, internalNames, allowBoxed: true);
         else
-            // Non-throwing box has no _error symbol; the slot's error-FP is never invoked (the C#
-            // receiver FailFasts on a fault instead of resuming-with-error), so a non-null sentinel
-            // keeps the ABI uniform without referencing a missing symbol.
-            writer.WriteLine("let __errorFP = Swift.UnsafeRawPointer(bitPattern: 1)!");
+            NoteSharedDefaultsWitness(method);
 
-        // The box + resume FPs + arg copies above are handle-INDEPENDENT (built once); only the vtable
-        // instance/field differ per branch, so the dispatch is the sole per-branch fragment.
-        if (branches.Count == 1 && !forceSafeFanOut)
+        // The call state outlives the suspension: C# holds a retained reference until it resumes the
+        // call, and the witness releases the cancellation source C# registered once the call is over.
+        writer.WriteLine($"let __call = {callClassName}()");
+        writer.WriteLine("defer { __call.finish() }");
+        if (isThrowing)
         {
-            // Solo group: byte-identical single force-unwrap of this protocol's own widened slot.
-            writer.WriteLine($"{vtableInstanceName}.{fieldName}!({vtableInstanceName}.csVTHandle, &selfProto{argRefs}, __boxPtr, __successFP, __errorFP)");
+            writer.WriteLine($"return try await {SwiftConcurrencyNames.WithTaskCancellationHandler} {{");
+            writer.Indent++;
+            writer.WriteLine($"try await {continuationFn} {{ (__cont: {SwiftConcurrencyNames.CheckedContinuation}<{returnTypeName}, {continuationErr}>) in");
         }
         else
         {
-            // Sibling fan-out: dispatch through the first sibling whose widened slot is non-nil. Each
-            // branch reads func_{name}_{Index} off that sibling's per-protocol global vtable. The
-            // branch list was filtered to layout-included slots (ProtocolVtableMembers.IncludesMethod)
-            // when the plan was built, so no branch references a missing member. A box retained but
-            // never handed off (no branch fires) leaks, but fatalError
-            // terminates — matching EmitMethodFanOutBody's unrecoverable-invariant fallback.
+            writer.WriteLine($"return await {continuationFn} {{ (__cont: {SwiftConcurrencyNames.CheckedContinuation}<{returnTypeName}, {continuationErr}>) in");
+        }
+        writer.Indent++;
+
+        // Resume paths, installed before C# can see the call. The value path reads the buffer C#
+        // filled exactly as the synchronous witness reads its returned buffer.
+        if (hasReturn)
+        {
+            writer.WriteLine("__call.resumeValue = { (__resultPtr: Swift.UnsafeRawPointer?) in");
+            writer.Indent++;
+            writer.WriteLine($"func __read(_ resultPtr: Swift.UnsafeRawPointer) -> {returnTypeName} {{");
+            writer.Indent++;
+            EmitMethodResultRead(writer, isStringMethodReturn, isObjCBridgeableReturn, isObjCBridgeableContainerReturn,
+                returnTypeNameForMetatype, optBridgeableValueInner);
+            writer.Indent--;
+            writer.WriteLine("}");
+            writer.WriteLine("__cont.resume(returning: __read(__resultPtr!))");
+            writer.Indent--;
+            writer.WriteLine("}");
+        }
+        else
+        {
+            writer.WriteLine("__call.resumeValue = { (_: Swift.UnsafeRawPointer?) in __cont.resume(returning: ()) }");
+        }
+        if (isThrowing)
+        {
+            writer.WriteLine("__call.resumeError = { (__message: Swift.UnsafePointer<Swift.CChar>?) in");
+            writer.Indent++;
+            writer.WriteLine("if let __message {");
+            writer.WriteLine("    __cont.resume(throwing: SwiftBindingsBridgeError(Swift.String(cString: __message)))");
+            writer.WriteLine("} else {");
+            writer.WriteLine($"    __cont.resume(throwing: {SwiftConcurrencyNames.CancellationError}())");
+            writer.WriteLine("}");
+            writer.Indent--;
+            writer.WriteLine("}");
+        }
+
+        foreach (var line in argPassList)
+            writer.WriteLine(line);
+        writer.WriteLine($"let __resumeValueFP = Swift.unsafeBitCast({callClassName}.resumeValueEntry, to: Swift.UnsafeRawPointer.self)");
+        if (isThrowing)
+        {
+            writer.WriteLine($"let __resumeErrorFP = Swift.unsafeBitCast({callClassName}.resumeErrorEntry, to: Swift.UnsafeRawPointer.self)");
+            // A task cancelled before this point already ran the cancellation handler; C# then hands
+            // the implementation a token that is cancelled before it starts.
+            writer.WriteLine("__call.noteCancellationBeforeStart()");
+        }
+        writer.WriteLine("let __callPtr = Swift.UnsafeRawPointer(Swift.Unmanaged.passRetained(__call).toOpaque())");
+
+        if (branches.Count == 1 && !forceSafeFanOut)
+        {
+            writer.WriteLine($"var selfProto: {protocolName} = self");
+            writer.WriteLine($"{vtableInstanceName}.{fieldName}!({vtableInstanceName}.csVTHandle, &selfProto{argRefs}{trailingArgs})");
+        }
+        else
+        {
+            // Box `self` as the OWNER's protocol type for every branch, as the synchronous fan-out
+            // does: the C# receiver reads only word 0 of the existential, the instance it looks up.
             for (int i = 0; i < branches.Count; i++)
             {
                 var (branchProto, branchIndex) = branches[i];
@@ -5164,7 +5204,8 @@ public partial class EveryProtocolEmitter
                 var guard = BuildBranchGuardPrefix(branchProto, extensionAvailability);
                 writer.WriteLine($"{clause} {guard}let fn = {branchVtable}.{branchField} {{");
                 writer.Indent++;
-                writer.WriteLine($"fn({branchVtable}.csVTHandle, &selfProto{argRefs}, __boxPtr, __successFP, __errorFP)");
+                writer.WriteLine($"var selfProto: {protocolName} = self");
+                writer.WriteLine($"fn({branchVtable}.csVTHandle, &selfProto{argRefs}{trailingArgs})");
                 writer.Indent--;
                 writer.Write("} ");
             }
@@ -5174,12 +5215,145 @@ public partial class EveryProtocolEmitter
             writer.Indent--;
             writer.WriteLine("}");
         }
+        // The receiver registered its token source (throwing requirements only) before returning.
+        writer.WriteLine("__call.adoptCancellation()");
         writer.Indent--;
         writer.WriteLine("}");
+        if (isThrowing)
+        {
+            writer.Indent--;
+            writer.WriteLine("} onCancel: {");
+            writer.WriteLine("    __call.requestCancel()");
+            writer.WriteLine("}");
+        }
 
         writer.Indent--;
         writer.WriteLine("}");
         writer.WriteLine();
+    }
+
+    /// <summary>The file-scope call-state class of the real-async witnesses of <paramref name="moduleName"/>.</summary>
+    internal static string GetReverseAsyncCallClassName(string moduleName)
+        => "_SBW_" + moduleName.Replace('.', '_').Replace('-', '_').Replace(' ', '_') + "_ReverseAsyncCall";
+
+    /// <summary>
+    /// Emits, once per module, the per-call state class every real-async reverse-dispatch witness
+    /// shares, together with the bridge error type the error path resumes with.
+    /// <para>The class carries the two resume closures the witness installs, the four-word
+    /// cancellation slot (the source handle, cancel function and release function the C# receiver
+    /// fills, and the already-cancelled word the witness sets before the call), and the bookkeeping
+    /// that keeps cancellation and completion apart: a cancel requested before the call starts
+    /// reaches C# as an already-cancelled token, one requested while the receiver runs is
+    /// delivered when the witness adopts the source, a cancel after
+    /// the call finished is dropped, and the source is released exactly once, after the call is
+    /// over. The two <c>@convention(c)</c> entries consume the reference C# was handed, so each call
+    /// is resumed through exactly one of them, exactly once (C# claims the settlement first).</para>
+    /// </summary>
+    private void EmitReverseAsyncCallStateIfNeeded(SwiftWriter writer, string moduleName)
+    {
+        var ctx = _emissionContext ?? ModuleEmissionContext.CreateImplicitFallback();
+        ClosureEmitter.EmitAsyncClosureBridgePreambleIfNeeded(writer, ctx);
+        var className = GetReverseAsyncCallClassName(moduleName);
+        if (!ctx.TryAddAsyncClosureSwiftWrapperKey("reverse-async-call|" + className))
+            return;
+
+        writer.WriteLines($$"""
+            // Per-call state of an async protocol requirement implemented in C#. The witness installs
+            // the resume closures, hands C# a retained reference, and suspends; C# resumes the call
+            // through resumeValueEntry or resumeErrorEntry exactly once. Throwing requirements also
+            // forward Swift task cancellation to the C# implementation's token through cancelSlot.
+            private final class {{className}}: @unchecked Swift.Sendable {
+                typealias SourceFunction = @convention(c) (Swift.UnsafeMutableRawPointer) -> Swift.Void
+                var resumeValue: ((Swift.UnsafeRawPointer?) -> Swift.Void)? = nil
+                var resumeError: ((Swift.UnsafePointer<Swift.CChar>?) -> Swift.Void)? = nil
+                // [source handle, cancel function, release function], written by the C# receiver, then a
+                // word the witness sets before the call when the task was already cancelled.
+                let cancelSlot: Swift.UnsafeMutablePointer<Swift.UnsafeMutableRawPointer?>
+                private let lock = Foundation.NSLock()
+                private var source: (handle: Swift.UnsafeMutableRawPointer, cancel: SourceFunction, release: SourceFunction)? = nil
+                private var adopted = false
+                private var cancelRequested = false
+                private var finished = false
+
+                init() {
+                    cancelSlot = Swift.UnsafeMutablePointer<Swift.UnsafeMutableRawPointer?>.allocate(capacity: 4)
+                    cancelSlot.initialize(repeating: nil, count: 4)
+                }
+
+                deinit {
+                    cancelSlot.deinitialize(count: 4)
+                    cancelSlot.deallocate()
+                }
+
+                static let resumeValueEntry: @convention(c) (Swift.UnsafeMutableRawPointer, Swift.UnsafeRawPointer?) -> Swift.Void = { call, result in
+                    let state = Swift.Unmanaged<{{className}}>.fromOpaque(call).takeRetainedValue()
+                    let resume = state.resumeValue
+                    state.resumeValue = nil
+                    state.resumeError = nil
+                    resume?(result)
+                }
+
+                static let resumeErrorEntry: @convention(c) (Swift.UnsafeMutableRawPointer, Swift.UnsafePointer<Swift.CChar>?) -> Swift.Void = { call, message in
+                    let state = Swift.Unmanaged<{{className}}>.fromOpaque(call).takeRetainedValue()
+                    let resume = state.resumeError
+                    state.resumeValue = nil
+                    state.resumeError = nil
+                    resume?(message)
+                }
+
+                // Reads the source the receiver registered; called with the lock held.
+                private func adoptLocked() {
+                    guard !adopted else { return }
+                    adopted = true
+                    guard let handle = cancelSlot[0], let cancel = cancelSlot[1], let release = cancelSlot[2] else { return }
+                    source = (handle, Swift.unsafeBitCast(cancel, to: SourceFunction.self), Swift.unsafeBitCast(release, to: SourceFunction.self))
+                }
+
+                // Before the receiver runs: a cancel that already arrived makes C# cancel the source
+                // before the implementation starts.
+                func noteCancellationBeforeStart() {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    if cancelRequested {
+                        cancelSlot[3] = Swift.UnsafeMutableRawPointer(bitPattern: 1)
+                    }
+                }
+
+                // After the receiver returned: a cancel that arrived first is delivered now.
+                func adoptCancellation() {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    adoptLocked()
+                    if cancelRequested && !finished, let source {
+                        source.cancel(source.handle)
+                    }
+                }
+
+                // From the witness's cancellation handler, on any thread.
+                func requestCancel() {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    cancelRequested = true
+                    if adopted && !finished, let source {
+                        source.cancel(source.handle)
+                    }
+                }
+
+                // When the witness returns or throws: no cancel reaches the source after this.
+                func finish() {
+                    lock.lock()
+                    adoptLocked()
+                    finished = true
+                    let released = source
+                    source = nil
+                    lock.unlock()
+                    if let released {
+                        released.release(released.handle)
+                    }
+                }
+            }
+
+            """);
     }
 
     /// <summary>
@@ -7064,89 +7238,92 @@ public partial class EveryProtocolEmitter
     }
 
     /// <summary>
-    /// THE single classifier oracle for whether an <c>async</c> protocol requirement is satisfied by a
-    /// REAL asynchronous reverse-dispatch witness (Swift suspends on <c>withCheckedThrowingContinuation</c>
-    /// and hands the continuation to C# through the widened vtable slot) rather than the legacy
-    /// thread-BLOCKING sync witness (<c>impl.FooAsync(...).GetAwaiter().GetResult()</c>, S13 Pillar C).
+    /// THE single classifier oracle for whether an <c>async</c> protocol requirement a C# class
+    /// implements is satisfied by a REAL asynchronous reverse-dispatch witness: the Swift witness
+    /// suspends on a checked continuation and hands C# a per-call state object it resumes when the
+    /// implementation's <c>Task</c> settles (the runtime's <c>ReverseAsyncWitnessCall</c>),
+    /// instead of a synchronous witness whose C# receiver blocks on <c>.GetAwaiter().GetResult()</c>.
     ///
-    /// <para>Method-shape-ONLY by construction: it consults nothing but the method's own signature, so
-    /// every site that must agree on the slot's width and effect — <see cref="VtableLayoutBuilder.GetWidth"/>
-    /// (which has no access to <c>_useObjCBase</c>), <see cref="EmitMethodVtableField"/>, the C# local
-    /// delegate field, the receiver, and this extension's witness body — reaches the IDENTICAL verdict and
-    /// cannot drift the slot's parameter count or return effect (the Bug #21 SIGSEGV class). A real-async
-    /// slot keeps the SAME index (one function pointer) but a WIDER signature: +3 trailing pointers
-    /// (continuation box, success FP, error FP) and a <c>Void</c> return — the suspend/resume handoff
-    /// reuses the forward async-closure box machinery verbatim (<see cref="ClosureEmitter"/>).</para>
+    /// <para>Every site that must agree on the slot's width and effect —
+    /// <see cref="VtableLayoutBuilder.GetWidth"/>, <see cref="EmitMethodVtableField"/>, the C# local
+    /// delegate field, the receiver, and this extension's witness body — asks this predicate, so none
+    /// can drift the slot's parameter count or return effect (the Bug #21 SIGSEGV class). A real-async
+    /// slot keeps the SAME index but a WIDER signature: the sync slot's arguments, then
+    /// <see cref="RealAsyncWitnessTrailingSlots"/> trailing pointers (call state, resume-with-value
+    /// function, resume-with-error function, cancellation slot), and a <c>Void</c> return.</para>
     ///
-    /// <para>The supported shape is deliberately narrow: an <c>async</c> instance requirement
-    /// returning a blittable primitive scalar, with blittable-primitive value params only, bounded arity,
-    /// and none of the shapes that take a different emit path (closures, method-level generics, Self-typed
-    /// params, inout, constructors, statics, @objc-optional). Anything outside the shape returns
-    /// <see langword="false"/> and keeps the legacy blocking sync witness — a clean fallback, never a
-    /// half-real witness. The blittable-primitive gate is what lets the box marshal the result through
-    /// <c>resultPtr.load(as: T.self)</c> / <c>SwiftMarshal.MarshalToSwift</c> without a value-witness copy.</para>
+    /// <para>The witness marshals arguments and the result exactly as the synchronous witness does
+    /// (the C# receiver reads every argument before it returns, while the Swift frame that owns them
+    /// is suspended), so any value shape the synchronous witness carries qualifies. What does not:
+    /// a typed-throws clause (the error resumed from a C# fault cannot be the declared error type);
+    /// an <c>inout</c> parameter (its write-back would have to land after the call suspended, in
+    /// storage the caller owns for the duration of the call only); a non-copyable parameter (a
+    /// continuation body cannot consume it); and the shapes that take another emit path
+    /// (closures, method-level generics, <c>Self</c>, constructors, statics, <c>@objc optional</c>).
+    /// Those keep the synchronous witness, and their interface member says so.</para>
     ///
-    /// <para>Both <c>async throws</c> and non-throwing <c>async</c> requirements qualify; the throwing
-    /// effect is NOT part of this predicate. Each emission site reads <see cref="MethodDecl.Throws"/> to
-    /// pick the variant: a throwing witness boxes a <c>CheckedContinuation&lt;T, Error&gt;</c> and resumes
-    /// with the error on a C# fault; a non-throwing witness boxes a <c>CheckedContinuation&lt;T, Never&gt;</c>
-    /// (no Swift error channel) and FailFasts on a C# fault — mirroring the forward async-closure throwing
-    /// vs. non-throwing box exactly. The two are genuinely distinct emitted shapes, gated on
-    /// <see cref="MethodDecl.Throws"/> per-site, not a flag on one path.</para>
+    /// <para>Both <c>async throws</c> and plain <c>async</c> requirements qualify; each site reads
+    /// <see cref="MethodDecl.Throws"/> to pick the variant. A throwing witness resumes with an error on
+    /// a C# fault and forwards Swift task cancellation to the implementation's token; a non-throwing
+    /// one has no error channel, so a C# fault ends the process with the member named.</para>
     /// </summary>
-    public static bool EmitsRealAsyncWitness(MethodDecl method)
+    public static bool EmitsRealAsyncWitness(MethodDecl method, ITypeDatabase typeDatabase)
     {
-        if (!method.IsAsync)
+        // A synchronous requirement isolated to a global actor is async only in C#
+        // (IsAsyncByIsolation); its witness must stay synchronous to satisfy it.
+        if (!method.IsAsync || method.IsAsyncByIsolation)
             return false;
-        // The continuation resumes with an error rebuilt from the C# fault, which cannot be the
-        // requirement's declared error type; the blocking witness keeps the typed clause instead.
         if (method.HasTypedThrows)
             return false;
         if (method.IsConstructor || method.MethodType == MethodType.Static || method.IsObjCOptional)
             return false;
-        // Shapes that take a dedicated, non-vtable-value emit path — exactly the predicates
-        // ClassifyMethod uses to exclude or specially route a slot. A real-async witness is the
-        // plain value-marshalled reverse-dispatch shape, so it must reject all of them.
-        // ClassifyMethod's remaining arms (@objc-existential positions, mixed-generic protocols)
-        // are deliberately absent here: they can only appear in a signature that already fails
-        // the blittable-primitive-scalar whitelist below (an existential or generic-dependent
-        // type is never a blittable primitive), so this predicate rejects those methods without
-        // naming the arms — and a rejection here just keeps the legacy blocking witness.
         if (HasClosureInMethodSignature(method))
             return false;
         if (HasOnlyMethodLevelGenerics(method) || HasMethodLevelGenericInSignature(method))
             return false;
         if (HasSelfTypeParamInSignature(method))
             return false;
-
-        // Return: a single blittable primitive scalar. The Swift box resumes via
-        // `resultPtr.load(as: T.self)` and C# fills the buffer via SwiftMarshal.MarshalToSwift<T>,
-        // both of which require a BitwiseCopyable fixed-layout scalar (Phase 1 omits the Void variant).
-        var returnType = method.CSSignature.FirstOrDefault()?.SwiftTypeSpec;
-        if (returnType is null || returnType.IsEmptyTuple)
-            return false;
-        if (returnType is not NamedTypeSpec retNts || !CdeclParamMapper.IsBlittablePrimitiveSwiftType(retNts.Name))
-            return false;
-
-        // Params: blittable primitive scalars only, no inout, bounded arity. Each is passed to the
-        // widened slot as a value pointer (&copy) exactly as the sync witness passes a value param.
-        var valueParams = method.CSSignature.Skip(1)
-            .Where(p => !DefaultParameterOverloadEmitter.IsDebugParameter(p) && !p.SwiftTypeSpec.IsEmptyTuple)
-            .ToList();
-        if (valueParams.Count > RealAsyncWitnessMaxArity)
-            return false;
-        foreach (var p in valueParams)
+        foreach (var p in method.CSSignature.Skip(1))
         {
+            if (DefaultParameterOverloadEmitter.IsDebugParameter(p) || p.SwiftTypeSpec.IsEmptyTuple)
+                continue;
             if (p.IsInOut)
                 return false;
-            if (p.SwiftTypeSpec is not NamedTypeSpec pNts || !CdeclParamMapper.IsBlittablePrimitiveSwiftType(pNts.Name))
+            if (WrapperValidation.IsNonCopyableType(p.SwiftTypeSpec, typeDatabase, method.ModuleDecl))
                 return false;
         }
         return true;
     }
 
-    /// <summary>Upper bound on the value-param arity a real-async reverse-dispatch witness supports.</summary>
-    private const int RealAsyncWitnessMaxArity = 4;
+    /// <summary>
+    /// Why an <c>async</c> requirement keeps the synchronous reverse-dispatch witness, or <c>null</c>
+    /// when it gets the real one (or is not async). The text completes "Swift calls a C#
+    /// implementation of this requirement synchronously because …" in the interface member's
+    /// marker and the report row.
+    /// </summary>
+    public static string? GetBlockingAsyncWitnessReason(MethodDecl method, ITypeDatabase typeDatabase)
+    {
+        if (!method.IsAsync || method.IsAsyncByIsolation || EmitsRealAsyncWitness(method, typeDatabase))
+            return null;
+        if (method.IsConstructor || method.MethodType == MethodType.Static || method.IsObjCOptional)
+            return null;
+        if (HasClosureInMethodSignature(method) || HasOnlyMethodLevelGenerics(method)
+            || HasMethodLevelGenericInSignature(method) || HasSelfTypeParamInSignature(method))
+            return null; // no reverse-dispatch witness at all; reported by the vtable rows
+        if (method.HasTypedThrows)
+            return "it declares a typed error, which an error rebuilt from a C# exception cannot be";
+        if (method.CSSignature.Skip(1).Any(p => p.IsInOut))
+            return "it takes an inout parameter, whose write-back cannot land after the call suspends";
+        return "it takes a non-copyable parameter, which a suspended call cannot hold";
+    }
+
+    /// <summary>
+    /// Pointer slots a real-async witness appends to the synchronous slot's arguments: the retained
+    /// per-call state, the resume-with-value and resume-with-error functions, and the four-word
+    /// cancellation slot the C# receiver registers its token source in. A non-throwing witness
+    /// passes nil for the last two.
+    /// </summary>
+    internal const int RealAsyncWitnessTrailingSlots = 4;
 
     private static string GetSubscriptKey(SubscriptDecl subscript, int index)
     {
@@ -7289,6 +7466,7 @@ public partial class EveryProtocolEmitter
     {
         "selfProto", "resultPtr", "resultObjPtr", "slice", "buffer", "str", "__result", "fn",
         "__cont", "__box", "__boxPtr", "__successFP", "__errorFP",
+        "__call", "__callPtr", "__resumeValueFP", "__resumeErrorFP", "__read", "__resultPtr", "__message",
         "fnPtrSlot", "ctxPtrSlot", "_fnPtr", "_cdecl", "_bytes",
     };
 

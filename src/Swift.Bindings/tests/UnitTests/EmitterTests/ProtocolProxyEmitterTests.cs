@@ -2881,11 +2881,9 @@ public class ProtocolProxyEmitterTests
     {
         // The LEGACY blocking reverse-dispatch receiver — the fallback for async requirements the
         // real reverse-async witness predicate (EveryProtocolEmitter.EmitsRealAsyncWitness) rejects.
-        // A primitive-returning, low-arity async method now takes the real-async witness instead (it
-        // hands the continuation back to Swift, no blocking); to exercise THIS legacy path the fixture
-        // must be a shape the predicate rejects. Arity > RealAsyncWitnessMaxArity (5 value params > 4)
-        // is the cleanest such shape that KEEPS a blittable-primitive (Int32) return, so the legacy
-        // value-marshalling arm (`return MarshalToSwiftBuffer(result);`) still fires.
+        // An inout parameter is such a shape (its write-back cannot land after a suspension) and keeps
+        // a blittable-primitive (Int32) return, so the legacy value-marshalling arm
+        // (`return MarshalToSwiftBuffer(result);`) still fires.
         //
         // On the legacy path the async requirement is satisfied through the sync-ABI witness slot: the
         // C# impl returns Task<T> while the Swift witness reads the unwrapped T. The receiver must block
@@ -2902,12 +2900,9 @@ public class ProtocolProxyEmitterTests
             IsConstructor = false,
             Throws = false,
             IsAsync = true,
-            // [0] = Int32 return; [1..5] = five Int32 value params → arity 5 > RealAsyncWitnessMaxArity (4),
-            // so EmitsRealAsyncWitness rejects it and the legacy blocking receiver is emitted.
-            CSSignature = new List<ArgumentDecl>
-            {
-                Int32Arg(), Int32Arg(), Int32Arg(), Int32Arg(), Int32Arg(), Int32Arg()
-            },
+            // [0] = Int32 return; [1] = an inout Int32, so EmitsRealAsyncWitness rejects it and the
+            // legacy blocking receiver is emitted.
+            CSSignature = new List<ArgumentDecl> { Int32Arg(), Int32Arg(), Int32InOutArg() },
             GenericParameters = new List<GenericArgumentDecl>(),
             ParentDecl = null,
             ModuleDecl = null,
@@ -2934,8 +2929,8 @@ public class ProtocolProxyEmitterTests
         // Async methods carry a trailing `CancellationToken cancellationToken = default`, so:
         //   • async `fetch(_:_:_:_:_:) async -> Int32` → `Task<int> FetchAsync(int×5, CancellationToken)`
         //   • sync  `fetchAsync(_:_:_:_:_:) -> Int32`   → `int FetchAsync(int×5)`
-        // are two DISTINCT overloads (ruling b keeps both). The async one is arity 5 (> the real
-        // reverse-async-witness max), so it lands on the LEGACY blocking receiver, which forwards
+        // are two DISTINCT overloads (ruling b keeps both). Both take one inout parameter, which keeps
+        // the async one off the real reverse-async witness and on the LEGACY blocking receiver, which forwards
         // `impl.FetchAsync(args).GetAwaiter().GetResult()`. A BARE arg list binds the sync
         // `int FetchAsync(int×5)` overload (exact arity) whose return is not awaitable → `.GetAwaiter()`
         // is a CS1061 in the generated proxy. The receiver must pass the trailing token explicitly so the
@@ -2943,7 +2938,7 @@ public class ProtocolProxyEmitterTests
         // `.GetAwaiter()` with no token, binding the wrong overload (the proxy then fails to compile).
         RegisterSwiftInt32();
         var protocolDecl = CreateSimpleProtocol("AsyncBlockingOverload");
-        // Async requirement: Int32 return + 5 Int32 params → arity 5 keeps it off the real-async witness.
+        // Async requirement: Int32 return + 4 Int32 params + an inout Int32, which keeps it off the real-async witness.
         protocolDecl.Methods.Add(new MethodDecl
         {
             Name = "fetch",
@@ -2952,7 +2947,7 @@ public class ProtocolProxyEmitterTests
             IsConstructor = false,
             Throws = false,
             IsAsync = true,
-            CSSignature = new List<ArgumentDecl> { Int32Arg(), Int32Arg(), Int32Arg(), Int32Arg(), Int32Arg(), Int32Arg() },
+            CSSignature = new List<ArgumentDecl> { Int32Arg(), Int32Arg(), Int32Arg(), Int32Arg(), Int32Arg(), Int32InOutArg() },
             GenericParameters = new List<GenericArgumentDecl>(),
             ParentDecl = null,
             ModuleDecl = null,
@@ -2967,7 +2962,7 @@ public class ProtocolProxyEmitterTests
             IsConstructor = false,
             Throws = false,
             IsAsync = false,
-            CSSignature = new List<ArgumentDecl> { Int32Arg(), Int32Arg(), Int32Arg(), Int32Arg(), Int32Arg(), Int32Arg() },
+            CSSignature = new List<ArgumentDecl> { Int32Arg(), Int32Arg(), Int32Arg(), Int32Arg(), Int32Arg(), Int32InOutArg() },
             GenericParameters = new List<GenericArgumentDecl>(),
             ParentDecl = null,
             ModuleDecl = null,
@@ -2993,10 +2988,9 @@ public class ProtocolProxyEmitterTests
         // member-named (loud, attributable) and split the cancellation case out, while a SIBLING sync
         // receiver in the same proxy keeps the anonymous plain FailFast. This pins the `method.IsAsync`
         // close selection so a refactor can't silently regress either receiver onto the other's policy.
-        // The async fixture uses arity 5 (> RealAsyncWitnessMaxArity) so EmitsRealAsyncWitness rejects it
-        // and it lands on the legacy blocking receiver (a primitive low-arity async method would instead
-        // take the real reverse-async witness, which carries faults back through the Swift box, not a
-        // FailFast).
+        // The async fixture takes an inout parameter, so EmitsRealAsyncWitness rejects it and it lands on
+        // the legacy blocking receiver (an async method without one takes the real reverse-async witness,
+        // which carries faults back to Swift, not a FailFast).
         RegisterSwiftInt32();
         var protocolDecl = CreateSimpleProtocol("TestProtocol");
         protocolDecl.Methods.Add(new MethodDecl
@@ -3007,12 +3001,9 @@ public class ProtocolProxyEmitterTests
             IsConstructor = false,
             Throws = false,
             IsAsync = true,
-            // [0] = Int32 return; [1..5] = five Int32 value params → arity 5 > 4 keeps it off the
-            // real-async witness and on the legacy blocking receiver under test here.
-            CSSignature = new List<ArgumentDecl>
-            {
-                Int32Arg(), Int32Arg(), Int32Arg(), Int32Arg(), Int32Arg(), Int32Arg()
-            },
+            // [0] = Int32 return; [1] = an inout Int32, which keeps it off the real-async witness and
+            // on the legacy blocking receiver under test here.
+            CSSignature = new List<ArgumentDecl> { Int32Arg(), Int32InOutArg() },
             GenericParameters = new List<GenericArgumentDecl>(),
             ParentDecl = null,
             ModuleDecl = null,
@@ -3063,145 +3054,92 @@ public class ProtocolProxyEmitterTests
     }
 
     [Fact]
-    public void EmitProxyClass_RealAsyncWitnessReceiver_NonThrowing_HandsOffContinuationWithoutBlocking()
+    public void EmitProxyClass_RealAsyncWitnessReceiver_NonThrowing_StartsTheTaskWithoutBlocking()
     {
-        // S13 Pillar C: a primitive-returning, low-arity NON-throwing async requirement satisfies the
-        // real reverse-async witness predicate (EveryProtocolEmitter.EmitsRealAsyncWitness), so the
-        // receiver is the widened continuation-handoff slot, NOT the legacy blocking one. It must:
-        //   • be the widened `void` slot taking the trailing (continuationBoxPtr, successFuncPtr,
-        //     errorFuncPtr) — +3 over the sync slot — so the C# delegate ABI matches Swift's vtable field;
-        //   • hand the impl's Task<T> to RunAsyncNonThrowing (no error channel) rather than block it;
-        //   • NEVER `.GetAwaiter().GetResult()` (the whole point is to suspend, not block);
-        //   • build a successAction guarded by AsyncResumeGuard but NO errorAction (non-throwing box).
+        // A non-throwing async requirement takes the real reverse-async witness, so the receiver is the
+        // widened `void` slot taking the call state, the two resume entries and the cancellation slot,
+        // and it starts the implementation's task instead of blocking on it. A non-throwing requirement
+        // cannot report cancellation, so the call is created with `throws: false`.
         RegisterSwiftInt32();
         var protocolDecl = CreateSimpleProtocol("TestProtocol");
-        protocolDecl.Methods.Add(new MethodDecl
-        {
-            Name = "fetchValue",
-            MangledName = "$sfetchValue",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            Throws = false,
-            IsAsync = true,
-            // [0] = Int32 return; [1] = one Int32 value param → arity 1 ≤ 4, blittable primitive
-            // throughout, so EmitsRealAsyncWitness accepts it and the real-async receiver is emitted.
-            CSSignature = new List<ArgumentDecl> { Int32Arg(), Int32Arg() },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null,
-            IsSynthesizedAccessor = false
-        });
+        protocolDecl.Methods.Add(RealAsyncFetchValue(throws: false));
         var output = EmitProxyClass(protocolDecl);
 
-        // The real-async receiver returns `void` (the result flows back asynchronously through the box),
-        // unlike the legacy blocking receiver which returns IntPtr.
         var body = ExtractMethodBody(output, "private static unsafe void Receive_fetchValue_0(");
         Assert.DoesNotContain("private static IntPtr Receive_fetchValue_0(", output);
-        // Widened slot: the trailing continuation-box + success/error function pointers (+3).
-        Assert.Contains("IntPtr continuationBoxPtr", body);
-        Assert.Contains("IntPtr successFuncPtr", body);
-        Assert.Contains("IntPtr errorFuncPtr", body);
-        // Continuation handoff, not a synchronous block.
-        Assert.Contains("RunAsyncNonThrowing(", body);
-        Assert.Contains("AsyncClosureState<int>", body);
+        Assert.Contains("IntPtr callState", body);
+        Assert.Contains("IntPtr resumeValue", body);
+        Assert.Contains("IntPtr resumeError", body);
+        Assert.Contains("IntPtr cancelSlot", body);
+        Assert.Contains("new global::Swift.Runtime.ReverseAsyncWitnessCall(callState, resumeValue, resumeError, \"TestProtocol.fetchValue\", throws: false)", body);
+        Assert.Contains("__call.RegisterCancellation(cancelSlot)", body);
+        Assert.Contains("__call.Start(() => impl.FetchValueAsync(", body);
+        Assert.Contains("__token)", body);
         Assert.DoesNotContain(".GetAwaiter().GetResult()", body);
-        // Resume-once guard + success completion; non-throwing box has no error channel.
-        Assert.Contains("AsyncResumeGuard", body);
-        Assert.Contains("successAction", body);
-        Assert.DoesNotContain("errorAction", body);
-        Assert.DoesNotContain("AsyncThrowingClosureState", body);
-        // Non-throwing fault policy: a synchronous escape FailFasts (no Swift error channel to resume).
-        Assert.Contains("FailFastNonThrowing", body);
+        // A receiver-side fault resumes the call (the runtime decides how), never an anonymous FailFast.
+        Assert.Contains("__call.Fail(__uco_ex);", body);
     }
 
     [Fact]
-    public void EmitProxyClass_RealAsyncWitnessReceiver_Throwing_ResumesBoxWithError()
+    public void EmitProxyClass_RealAsyncWitnessReceiver_Throwing_HandsTheTokenToTheImplementation()
     {
-        // S13 Pillar C: a primitive-returning, low-arity THROWING async requirement also takes the real
-        // reverse-async witness (throwing is NOT part of the predicate), but the throwing variant carries
-        // a real Swift error channel: the box is a CheckedContinuation<T, Error>, so the receiver builds
-        // an errorAction and resumes-with-error on a C# fault via RunAsync (not RunAsyncNonThrowing) and
-        // the ReportError fault policy. Still never blocks the Task.
         RegisterSwiftInt32();
         var protocolDecl = CreateSimpleProtocol("TestProtocol");
-        protocolDecl.Methods.Add(new MethodDecl
-        {
-            Name = "fetchValue",
-            MangledName = "$sfetchValue",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            Throws = true,
-            IsAsync = true,
-            CSSignature = new List<ArgumentDecl> { Int32Arg(), Int32Arg() },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null,
-            IsSynthesizedAccessor = false
-        });
+        protocolDecl.Methods.Add(RealAsyncFetchValue(throws: true));
         var output = EmitProxyClass(protocolDecl);
 
         var body = ExtractMethodBody(output, "private static unsafe void Receive_fetchValue_0(");
-        Assert.Contains("IntPtr continuationBoxPtr", body);
-        // Throwing handoff: RunAsync + the throwing closure state + an error channel.
-        Assert.Contains("RunAsync(", body);
-        Assert.Contains("AsyncThrowingClosureState<int>", body);
-        Assert.DoesNotContain("RunAsyncNonThrowing(", body);
+        Assert.Contains("throws: true", body);
+        Assert.Contains("var __token = __call.RegisterCancellation(cancelSlot);", body);
+        Assert.Contains("impl.FetchValueAsync(param0, __token)", body);
         Assert.DoesNotContain(".GetAwaiter().GetResult()", body);
-        Assert.Contains("errorAction", body);
-        // Throwing fault policy resumes the box WITH the error rather than FailFasting.
-        Assert.Contains("ReportError", body);
-        Assert.DoesNotContain("FailFastNonThrowing", body);
+        Assert.DoesNotContain("default(global::System.Threading.CancellationToken)", body);
     }
 
     [Fact]
     public void EmitProxyClass_RealAsyncWitnessReceiver_SiblingGroup_ResolvesImplAcrossSiblingInterfaces()
     {
-        // M-new-1 (Grok r2): the Swift owner witness fan-out across sibling vtables is unit-pinned
-        // (EveryProtocolEmitterTests) and runtime-covered (AsyncSiblingMethodDispatchTests), but the C#
-        // *receiver* sibling-resolution had no emitter-unit pin — a regression that broke the C# side
-        // while leaving the Swift fan-out intact would pass unit tests and only surface at BindingTests
-        // regen/runtime. When a real-async requirement participates in a same-signature sibling group,
-        // the owner receiver must bind `__asyncFunc` by resolving THIS handle's live impl across the
-        // primary interface THEN each recorded sibling interface (ProxyLifetimeTracker.ResolveImpl<T>) —
-        // never single-resolve-then-block — so a smaller-sibling proxy reached through the owner's primed
-        // process-wide vtable is still located instead of FailFasting a live impl.
+        // When a real-async requirement participates in a same-signature sibling group, the owner
+        // receiver resolves THIS handle's live impl across the primary interface THEN each recorded
+        // sibling interface and starts that interface's member, so a smaller-sibling proxy reached
+        // through the owner's process-wide vtable is still located instead of failing a live impl.
+        // Each arm starts its own member, so no arm names the task type: a collection return's task
+        // type is the interface's, not the parameter projection of the Swift type.
         RegisterSwiftInt32();
         var protocolDecl = CreateSimpleProtocol("OwnerAsyncProto");
-        var method = new MethodDecl
-        {
-            Name = "fetchValue",
-            MangledName = "$sfetchValue",
-            MethodType = MethodType.Instance,
-            IsConstructor = false,
-            Throws = false,
-            IsAsync = true,
-            // Real-async eligible: [0] Int32 return, [1] one Int32 value param (arity 1 ≤ 4, blittable).
-            CSSignature = new List<ArgumentDecl> { Int32Arg(), Int32Arg() },
-            GenericParameters = new List<GenericArgumentDecl>(),
-            ParentDecl = null,
-            ModuleDecl = null,
-            IsSynthesizedAccessor = false
-        };
+        var method = RealAsyncFetchValue(throws: false);
         protocolDecl.Methods.Add(method);
         var output = EmitProxyClassWithMethodSibling(protocolDecl, method);
 
         var body = ExtractMethodBody(output, "private static unsafe void Receive_fetchValue_0(");
-        // Still the widened continuation-handoff slot (+3), never the legacy blocking receiver.
-        Assert.Contains("IntPtr continuationBoxPtr", body);
+        Assert.Contains("IntPtr callState", body);
         Assert.DoesNotContain(".GetAwaiter().GetResult()", body);
-        // Sibling path: an `__asyncFunc` local bound by resolving the live impl across the primary THEN
-        // the recorded sibling interface — NOT the solo single-resolve `() => impl.<Name>(...)` form.
         Assert.Contains("Swift.Runtime.ProxyLifetimeTracker.ResolveImpl<", body);
         Assert.Contains("__impl_primary", body);
         Assert.Contains("__impl_s0", body);
-        Assert.Contains("SiblingFallbackProto", body); // the recorded sibling interface is resolved by name
-        Assert.Contains("__asyncFunc = () => __impl_primary.", body);
-        Assert.Contains("__asyncFunc = () => __impl_s0.", body);
-        // All-miss terminal is the loud sibling FailFast (also supplies __asyncFunc definite assignment),
-        // and the continuation is still handed off non-blocking (non-throwing → RunAsyncNonThrowing).
+        Assert.Contains("SiblingFallbackProto", body);
+        Assert.Contains("__call.Start(() => __impl_primary.", body);
+        Assert.Contains("__call.Start(() => __impl_s0.", body);
+        Assert.DoesNotContain("__start", body);
         Assert.Contains("across the primary proxy and all sibling proxies", body);
-        Assert.Contains("RunAsyncNonThrowing(", body);
+        Assert.Contains("__call.Start(", body);
     }
+
+    // `func fetchValue(_: Int32) async [throws] -> Int32`: takes the real reverse-async witness.
+    private static MethodDecl RealAsyncFetchValue(bool throws) => new()
+    {
+        Name = "fetchValue",
+        MangledName = "$sfetchValue",
+        MethodType = MethodType.Instance,
+        IsConstructor = false,
+        Throws = throws,
+        IsAsync = true,
+        CSSignature = new List<ArgumentDecl> { Int32Arg(), Int32Arg() },
+        GenericParameters = new List<GenericArgumentDecl>(),
+        ParentDecl = null,
+        ModuleDecl = null,
+        IsSynthesizedAccessor = false
+    };
 
     [Fact]
     public void EmitProxyClass_ThrowingVoidMethod_EmitsErrorOutCheck()
@@ -7187,6 +7125,23 @@ public class ProtocolProxyEmitterTests
         ParentDecl = null,
         ModuleDecl = null
     };
+
+    // An `inout Swift.Int32` parameter. An async requirement taking one keeps the synchronous
+    // (blocking) reverse-dispatch witness, since its write-back cannot land after the call suspends.
+    private static ArgumentDecl Int32InOutArg()
+    {
+        var spec = new NamedTypeSpec("Swift.Int32") { IsInOut = true };
+        return new ArgumentDecl
+        {
+            Name = string.Empty,
+            PrivateName = string.Empty,
+            SwiftTypeSpec = spec,
+            IsInOut = true,
+            IsGeneric = false,
+            ParentDecl = null,
+            ModuleDecl = null
+        };
+    }
 
     /// <summary>
     /// Registers Swift.Int → nint in the test TypeDatabase.

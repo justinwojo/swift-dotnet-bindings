@@ -136,6 +136,38 @@ public class ActorMetadataParserTests
         Assert.Equal("_Concurrency.UnownedSerialExecutor", typeSpec.Name);
     }
 
+    [Theory]
+    [InlineData(true, false, true)]   // an actor's instance property: read on the actor, so async
+    [InlineData(true, true, false)]   // an actor's static property is not isolated to an instance
+    [InlineData(false, false, false)] // a plain class's property stays synchronous
+    public void ParseModule_ActorInstanceProperty_GetterIsAsyncByIsolation(bool isActor, bool isStatic, bool expectAsync)
+    {
+        // Reading an actor-isolated property from another module is an `await` in Swift, exactly like
+        // calling an isolated method, so its getter is lifted to async (and its setter, which outside
+        // code cannot call at all, stays synchronous for the async-property path to drop). A direct
+        // synchronous read would race the actor's own writes.
+        var int32 = CreateNode(kind: "TypeNominal", name: "Int32", moduleName: "Swift", mangledName: "$ss5Int32V")
+            with { PrintedName = "Swift.Int32" };
+        var getter = CreateNode(kind: "Accessor", declKind: "Accessor", name: "_",
+            mangledName: "$s10TestModule7StepperC5countSivg", children: [int32]) with { AccessorKind = "get", @static = isStatic };
+        var setter = CreateNode(kind: "Accessor", declKind: "Accessor", name: "_",
+            mangledName: "$s10TestModule7StepperC5countSivs", children: [CreateNode(kind: "TypeNominal", name: "Void", moduleName: "Swift") with { PrintedName = "()" }, int32])
+            with { AccessorKind = "set", @static = isStatic };
+        var count = CreateNode(kind: "Var", declKind: "Var", name: "count",
+            mangledName: "$s10TestModule7StepperC5countSivp", children: [int32]) with { Accessors = [getter, setter], @static = isStatic };
+        var typeNode = CreateNode(kind: "TypeDecl", declKind: "Class", name: "Stepper",
+            mangledName: "$s10TestModule7StepperCN", children: new[] { count });
+        if (isActor)
+            typeNode.Conformances = new[] { CreateConformanceNode("Actor", "$sScA") };
+
+        var cls = ParseClass(typeNode);
+        var property = Assert.Single(cls.Properties, p => p.Name == "count");
+        var get = Assert.Single(property.Accessors.OfType<GetAccessorDecl>());
+        Assert.Equal(expectAsync, get.Method.IsAsync);
+        Assert.Equal(expectAsync, get.Method.IsAsyncByIsolation);
+        Assert.All(property.Accessors.OfType<SetAccessorDecl>(), set => Assert.False(set.Method.IsAsync));
+    }
+
     #region Test Helpers
 
     private static Node CreateConformanceNode(string protocolName, string mangledName) =>
