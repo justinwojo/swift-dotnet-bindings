@@ -86,6 +86,12 @@ internal static class EquatableConformanceHelper
         return true;
     }
 
+    /// <summary>
+    /// Whether <paramref name="protocol"/> is, or transitively refines, <paramref name="targetModuleQualifiedName"/>.
+    /// </summary>
+    public static bool ProtocolRefines(SwiftTypeName protocol, string targetModuleQualifiedName, ITypeDatabase? typeDatabase)
+        => TransitivelyConformsTo(protocol, targetModuleQualifiedName, typeDatabase, new HashSet<string>());
+
     private static bool ParameterGuaranteesProtocol(
         GenericArgumentDecl param,
         ITypeDatabase? typeDatabase,

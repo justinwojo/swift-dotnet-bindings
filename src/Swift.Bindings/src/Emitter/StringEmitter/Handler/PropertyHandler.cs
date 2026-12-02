@@ -538,7 +538,8 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
                     && MethodValidationGates.HasAccessorOwnUnsupportedProtocolConstraints(accessorEnv))
                 {
                     _logger.LogWarning($"PropertyHandler: Skipping property {propertyDecl.Name} because accessor {accessor.Method.Name} has unsupported protocol constraints.");
-                    SkipProperty(SkipReason.GenericProtocolConstraint, $"Accessor '{accessor.Method.Name}' has constraints on protocols with associated types or self requirements.");
+                    SkipProperty(SkipReason.GenericProtocolConstraint, MethodValidationGates.DescribeUnsupportedProtocolConstraints(
+                        accessor.Method, accessorEnv.TypeDatabase, $"Accessor '{accessor.Method.Name}'", excludeParentBaseline: true));
                     return;
                 }
 

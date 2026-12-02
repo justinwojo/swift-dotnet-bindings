@@ -980,9 +980,10 @@ namespace BindingsGeneration
                 else if (owningCandidate)
                 {
                     // Auto-wrap fallback only when we actually emit a proxy class for the protocol.
-                    // Stdlib/external protocols (e.g. Swift.Encodable) project to publicType "object"
-                    // and have no generated {Protocol}Proxy class — emitting `new EncodableProxy(...)`
-                    // would produce CS0246. Same for protocols without TypeRecords.
+                    // Protocols with no generated {Protocol}Proxy class — those projecting to publicType
+                    // "object", the runtime's coding markers (ISwiftEncodable/ISwiftDecodable), and
+                    // protocols without TypeRecords — get no wrap fallback: `new EncodableProxy(...)`
+                    // would produce CS0246.
                     string? proxyClassName = null;
                     if (publicType != "object" &&
                         _env.ExistentialHandler.AllProtocolsHaveTypeRecords(protocolList) &&

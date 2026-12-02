@@ -91,6 +91,28 @@ public class ExistentialUnionReturnProjectionParityTests
     }
 
     /// <summary>
+    /// A pure-read <c>any Encodable</c> keeps the owning <c>object</c> carrier on the same position gate:
+    /// the position-blind factory names the runtime marker interface, which has no class to carry a
+    /// Swift-vended value, so a signature taken from the factory left the body nothing to construct and
+    /// the member shipped as an SB0006 throw stub.
+    /// </summary>
+    [SkippableFact]
+    [Trait("Category", GeneratedBindingsOutputRequirement.TraitCategory)]
+    public void CodingExistentialReturn_IsTheOwningObjectCarrier()
+    {
+        var generated = LoadGeneratedBindingsOrSkip();
+
+        const string signature = "public static object CodingMakeEncodable(";
+        Assert.Contains(signature, generated);
+        Assert.DoesNotContain("global::Swift.ISwiftEncodable CodingMakeEncodable(", generated);
+        var body = ExtractMethodBody(generated, signature);
+        Assert.False(string.IsNullOrEmpty(body), "Could not find the CodingMakeEncodable body.");
+        Assert.DoesNotContain("NotSupportedException", body!);
+        Assert.Contains("ExistentialContainer1", body!);
+        AssertNoAttributeBefore(generated, signature, "SB0006");
+    }
+
+    /// <summary>
     /// Asserts that the C# member whose signature line contains <paramref name="signature"/> is NOT
     /// preceded by a <c>[return: ...OriginalSwiftType(...)]</c> degradation marker. Walks back over the
     /// contiguous run of attribute/blank lines attached to the member (the only place the marker can sit)
@@ -109,6 +131,20 @@ public class ExistentialUnionReturnProjectionParityTests
             if (trimmed.Length == 0) continue;          // skip blank lines between attributes
             if (!trimmed.StartsWith("[")) break;        // reached non-attribute code — done walking back
             Assert.DoesNotContain("OriginalSwiftType", trimmed);
+        }
+    }
+
+    private static void AssertNoAttributeBefore(string generated, string signature, string attributeText)
+    {
+        var sigIndex = generated.IndexOf(signature, StringComparison.Ordinal);
+        Assert.True(sigIndex >= 0, $"Signature not found in generated bindings: {signature}");
+        var lines = generated.Substring(0, sigIndex).Split('\n');
+        for (int i = lines.Length - 1; i >= 0; i--)
+        {
+            var trimmed = lines[i].Trim();
+            if (trimmed.Length == 0) continue;
+            if (!trimmed.StartsWith("[")) break;
+            Assert.DoesNotContain(attributeText, trimmed);
         }
     }
 

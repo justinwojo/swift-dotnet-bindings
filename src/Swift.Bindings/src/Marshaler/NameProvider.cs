@@ -1389,6 +1389,8 @@ public static class NameProvider
         "ContiguousBytes", // ISwiftContiguousBytes (Data.cs)
         "Encoder",        // ISwiftEncoder (ISwiftEncoder.cs)
         "Decoder",        // ISwiftDecoder (ISwiftEncoder.cs)
+        "Encodable",      // ISwiftEncodable (SwiftSet.cs) — members-free marker a coding conformer declares
+        "Decodable",      // ISwiftDecodable (SwiftSet.cs)
     };
 
     /// <summary>

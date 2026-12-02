@@ -7,10 +7,6 @@
       "count": 1
     },
     {
-      "key": "ConformanceNotFullyImplementable",
-      "count": 4
-    },
-    {
       "key": "ConformanceProtocolNotInTypeDatabase",
       "count": 5
     },
@@ -70,7 +66,7 @@
     },
     {
       "key": "KnownLimitation",
-      "count": 47
+      "count": 43
     },
     {
       "key": "Recovered",

@@ -707,6 +707,31 @@ public class ProtocolConformanceValidator
             // (e.g., AnyDifferentiable). If these don't match, C# will reject the conformance.
             var paramsCompatible = AreMethodParamsCompatible(protoMethod, concreteMethod, protocolDecl, conformingTypeName);
 
+            // Swift takes a method as a requirement's witness only under the requirement's full name:
+            // the same argument labels, and inout in the same places. The lookup's key is label-blind,
+            // so a lone same-typed method with other labels (`scale(times:)` against `scale(by:)`) can
+            // come back; in Swift it is an overload, and the requirement is witnessed by its
+            // protocol-extension default. Without a default there is no witness on this type at all.
+            if (!HasRequirementFullName(protoMethod, concreteMethod))
+            {
+                if (_extensionDefaultsIndex == null
+                    || !_extensionDefaultsIndex.HasMethodDefault(qualifiedName, ProtocolExtensionEmitter.BuildMethodKey(protoMethod), conformanceNames ??= GetQualifiedConformanceNames(concreteType)))
+                    return Fail(BindingItemKind.Method, protoMethod.Name, $"no witness: the conforming type's '{ProtocolExtensionEmitter.AbiLabelKey(concreteMethod)}' differs from the requirement's '{ProtocolExtensionEmitter.AbiLabelKey(protoMethod)}' by its argument labels, so in Swift it is an overload, and no protocol-extension default provides the requirement");
+                // The default interface member covers the requirement unless the overload, emitted
+                // under the interface member's name and signature, would implement it implicitly. Then
+                // the type implements the member explicitly and reaches Swift's default itself.
+                if (concreteEmittedName != interfaceMethodName || witnessIsSyncForAsync || !returnCompatible || !paramsCompatible)
+                    continue;
+                if (TryBuildRequirementBridge(protoMethod, concreteMethod, concreteType, protocolDecl,
+                        interfaceMethodName, interfaceReturnType, concreteEmittedName, witnessIsSyncForAsync, out var forward,
+                        forwardToSwiftWitness: true))
+                {
+                    bridges?.Add(forward);
+                    continue;
+                }
+                return Fail(BindingItemKind.Method, protoMethod.Name, $"the conforming type's '{ProtocolExtensionEmitter.AbiLabelKey(concreteMethod)}' is an overload of the requirement '{ProtocolExtensionEmitter.AbiLabelKey(protoMethod)}' (its argument labels differ), its C# member '{concreteEmittedName}' would implement the interface member in place of the requirement's protocol-extension default, and the default cannot be reached through the protocol's existential to implement the member explicitly");
+            }
+
             if (concreteEmittedName == interfaceMethodName && !witnessIsSyncForAsync)
             {
                 if (!returnCompatible)
@@ -1634,6 +1659,15 @@ public class ProtocolConformanceValidator
     }
 
     /// <summary>
+    /// Whether <paramref name="method"/> carries <paramref name="requirement"/>'s full Swift name — its
+    /// argument labels in their positions — and inout in the same places, which Swift requires of a
+    /// witness. A same-typed method that differs is an overload.
+    /// </summary>
+    private static bool HasRequirementFullName(MethodDecl requirement, MethodDecl method)
+        => string.Equals(ProtocolExtensionEmitter.AbiLabelKey(requirement), ProtocolExtensionEmitter.AbiLabelKey(method), StringComparison.Ordinal)
+            && requirement.CSSignature.Skip(1).Select(a => a.IsInOut).SequenceEqual(method.CSSignature.Skip(1).Select(a => a.IsInOut));
+
+    /// <summary>
     /// Builds the explicit interface implementation that lets <paramref name="witness"/>, emitted under
     /// <paramref name="witnessEmittedName"/>, implement <paramref name="requirement"/> under the
     /// interface's <paramref name="interfaceMethodName"/>. Declines — leaving the requirement to the
@@ -1657,16 +1691,22 @@ public class ProtocolConformanceValidator
     private bool TryBuildRequirementBridge(
         MethodDecl requirement, MethodDecl witness, TypeDecl conformingType, ProtocolDecl protocolDecl,
         string interfaceMethodName, string interfaceReturnType, string witnessEmittedName,
-        bool witnessIsSyncForAsync, out RequirementBridge bridge)
+        bool witnessIsSyncForAsync, out RequirementBridge bridge, bool forwardToSwiftWitness = false)
     {
         bridge = default!;
 
         // A Swift witness carries the requirement's full name — every argument label in its position —
         // and its parameters' inout-ness. The lookup's key is label-blind and keeps a lone same-keyed
         // method even when either differs, and that method is an overload: the requirement is
-        // witnessed elsewhere (an extension default).
-        if (!string.Equals(ProtocolExtensionEmitter.AbiLabelKey(requirement), ProtocolExtensionEmitter.AbiLabelKey(witness), StringComparison.Ordinal)
-            || !requirement.CSSignature.Skip(1).Select(a => a.IsInOut).SequenceEqual(witness.CSSignature.Skip(1).Select(a => a.IsInOut)))
+        // witnessed elsewhere (an extension default). A bridge that forwards to Swift's witness instead
+        // of to the overload is built exactly for that case.
+        if (forwardToSwiftWitness)
+        {
+            if (!SwiftWitnessForwarding.CanForwardMethod(requirement)
+                || !SwiftWitnessForwarding.CanForward(protocolDecl, _typeDatabase, _emissionContext))
+                return false;
+        }
+        else if (!HasRequirementFullName(requirement, witness))
             return false;
         var requirementKey = ProtocolSignatureHelper.GetMethodSignatureKey(requirement, _typeDatabase, protocolDecl, includeAsyncEffect: false);
         var witnessKey = ProtocolSignatureHelper.GetMethodSignatureKey(witness, _typeDatabase, null, includeAsyncEffect: false);
@@ -1721,6 +1761,23 @@ public class ProtocolConformanceValidator
             : resultType;
         if (NormalizeTypeName(declaredReturnType) != NormalizeTypeName(interfaceReturnType))
             return false;
+
+        // A bridge to Swift's witness never calls the overload, so where it is declared does not matter.
+        if (forwardToSwiftWitness)
+        {
+            bridge = new RequirementBridge(
+                InterfaceTypeName: $"global::{protocolRecord.CSharpTypeName.FullyQualifiedName}",
+                InterfaceMethodName: interfaceMethodName,
+                ResultType: resultType,
+                IsAsync: false,
+                WitnessIsSynchronous: false,
+                Parameters: parameters,
+                WitnessMethodName: interfaceMethodName)
+            {
+                SwiftWitnessProxy = SwiftWitnessForwarding.ProxyClassName(protocolDecl),
+            };
+            return true;
+        }
 
         // An inherited witness is called through its declaring class: a member of the conforming type
         // (or a class between the two) emitted under the same C# name and signature hides it from
@@ -1942,6 +1999,15 @@ public sealed record RequirementBridge(
     /// through; null to call it on <c>this</c>.
     /// </summary>
     public string? WitnessReceiver { get; init; }
+
+    /// <summary>
+    /// Set when the type's same-named method is not the requirement's Swift witness (its argument
+    /// labels differ, so in Swift it is an overload) and would otherwise implement the interface
+    /// member implicitly: the bridge then reaches the requirement's real Swift witness through this
+    /// protocol proxy class (<see cref="SwiftWitnessForwarding"/>) instead of calling
+    /// <see cref="WitnessMethodName"/>.
+    /// </summary>
+    public string? SwiftWitnessProxy { get; init; }
 
     /// <summary>
     /// The C# member identity the bridge implements, CancellationToken included; two bridges with the

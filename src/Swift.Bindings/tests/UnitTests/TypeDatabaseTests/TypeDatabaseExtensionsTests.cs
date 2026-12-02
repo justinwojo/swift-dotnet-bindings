@@ -1762,6 +1762,50 @@ public class TypeDatabaseExtensionsTests : IDisposable
             "of the C# interface surface — these markers are metadata-only.");
     }
 
+    /// <summary>
+    /// Encodable and Decodable have neither associated types nor a Self requirement, and their
+    /// records say so; what keeps a generic-parameter constraint on them off the C# constraint path
+    /// is the routing predicate alone, because their marker interfaces are not implemented by the
+    /// standard-library types Swift accepts for them.
+    /// </summary>
+    [Theory]
+    [InlineData("Swift.Encodable", "$sSEMp", "ISwiftEncodable")]
+    [InlineData("Swift.Decodable", "$sSeMp", "ISwiftDecodable")]
+    public async Task LoadSwiftDatabase_CodingProtocol_HasNoAssociatedTypesAndRoutesThroughItsDescriptor(
+        string moduleQualifiedName, string expectedDescriptorSymbol, string expectedInterface)
+    {
+        var typeDatabase = await GetReadOnlyDbAsync("SwiftDatabase.xml");
+
+        Assert.True(typeDatabase.TryGetTypeRecord(SwiftTypeName.FromModuleQualifiedName(moduleQualifiedName), out var record));
+        Assert.Equal(TypeRecordKind.Protocol, record!.Kind);
+        Assert.Equal(expectedDescriptorSymbol, record.ProtocolDescriptorSymbol);
+        Assert.Equal("Swift", record.CSharpTypeName.Namespace);
+        Assert.Equal(expectedInterface, record.CSharpTypeName.Name);
+        Assert.False(record.Flags.HasFlag(TypeRecordFlags.HasAssociatedTypes), "the coding protocols declare no associated type");
+        Assert.False(record.Flags.HasFlag(TypeRecordFlags.HasSelfRequirement), "the coding protocols have no Self requirement");
+        Assert.True(TypeDatabaseExtensions.ReachesWitnessTableOnlyThroughDescriptor(record),
+            "a constraint on a coding protocol is resolved through the runtime descriptor, not a C# interface constraint");
+        Assert.False(TypeDatabaseExtensions.IsWellKnownRuntimeProtocol(record));
+    }
+
+    [Theory]
+    [InlineData(TypeRecordFlags.None, false)]
+    [InlineData(TypeRecordFlags.HasAssociatedTypes, true)]
+    [InlineData(TypeRecordFlags.HasSelfRequirement, true)]
+    [InlineData(TypeRecordFlags.HasMethodSelfTypeParams, false)]
+    public void ReachesWitnessTableOnlyThroughDescriptor_FollowsTheInterfaceShape(TypeRecordFlags flags, bool expected)
+    {
+        var record = new TypeRecord
+        {
+            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("Shapes.Drawable"),
+            CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Shapes", "IDrawable"),
+            MetadataAccessor = "",
+            Kind = TypeRecordKind.Protocol,
+            Flags = flags,
+        };
+        Assert.Equal(expected, TypeDatabaseExtensions.ReachesWitnessTableOnlyThroughDescriptor(record));
+    }
+
     [Fact]
     public async Task LoadConcurrencyDatabase_Actor_ResolvesAsClassBoundProtocol()
     {
@@ -1785,8 +1829,7 @@ public class TypeDatabaseExtensionsTests : IDisposable
     public async Task LoadConcurrencyDatabase_GlobalActor_ResolvesWithAssociatedTypeFlag()
     {
         // GlobalActor carries an `ActorType` associated type. The hasAssociatedTypes
-        // attribute is what causes ShouldEmitConformance to skip it the same way
-        // Swift.Decodable / Swift.Encodable are skipped — without this flag, the PAT
+        // attribute is what causes ShouldEmitConformance to skip it — without this flag, the PAT
         // fallback path would key the conformance on typeof(object) and emit a junk
         // IExistentialBoxable on every @globalActor-isolated type.
         var typeDatabase = await GetReadOnlyDbAsync("_ConcurrencyDatabase.xml");

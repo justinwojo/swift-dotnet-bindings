@@ -319,9 +319,7 @@ public class PInvokeHelperContext
                     continue;
                 }
 
-                bool isResolvable =
-                    !record.Flags.HasFlag(TypeRecordFlags.HasAssociatedTypes) &&
-                    !record.Flags.HasFlag(TypeRecordFlags.HasSelfRequirement);
+                bool isResolvable = !TypeDatabaseExtensions.ReachesWitnessTableOnlyThroughDescriptor(record);
 
                 string? interfaceName = null;
                 string? descriptorSymbol = null;

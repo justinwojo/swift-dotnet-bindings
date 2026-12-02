@@ -1306,6 +1306,13 @@ internal static class ProtocolConformanceHelper
             }
             else
             {
+                // A coding marker on a generic type, as for IEquatable<T> above, whether named
+                // directly or inherited through a refining protocol's interface: the ABI JSON loses
+                // the `where T: Encodable` of a conditional conformance, and boxing an instantiation
+                // whose argument does not conform would ask Swift for a witness table it cannot build.
+                if (DropsUnprovenCodingConformance(typeDecl, conformance, typeDatabase))
+                    continue;
+
                 // The dictionary gate is broader than the interface gate — it lets
                 // cross-module-with-members conformances through so the descriptor symbol
                 // lands in _protocolConformanceSymbols (required by swift_getWitnessTable
@@ -1456,6 +1463,10 @@ internal static class ProtocolConformanceHelper
                         SkipReason.ConformanceProtocolHasAssociatedTypes);
                     continue;
                 }
+
+                // The closed interface carries the refined coding marker as well.
+                if (DropsUnprovenCodingConformance(typeDecl, conformance, typeDatabase))
+                    continue;
 
                 var resolvedModule = ResolveProtocolEmissionModule(conformance, typeDatabase);
                 var baseName = NameProvider.GetInterfaceName(
@@ -1983,23 +1994,6 @@ internal static class ProtocolConformanceHelper
             return false;
         }
 
-        // The stdlib coding protocols carry the associated-type flag only as their witness-table
-        // routing signal (see IsStdlibCodingProtocol); they have no associated types. What actually
-        // keeps them out of the base list is their requirement, which no C# member can represent.
-        if (TypeDatabaseExtensions.IsStdlibCodingProtocol(conformance.Protocol.ModuleQualifiedName))
-        {
-            var requirement = conformance.Protocol.ModuleQualifiedName == "Swift.Encodable"
-                ? "method 'encode(to:)' takes the stdlib encoder existential (any Encoder)"
-                : "initializer 'init(from:)' takes the stdlib decoder existential (any Decoder)";
-            drop = new ConformanceDrop(
-                SkipReason.ConformanceNotFullyImplementable,
-                $"first unmet requirement: {requirement}, which has no C# projection, so no C# interface "
-                + "carries the requirement and the runtime's marker interface for the protocol is not named "
-                + "in base lists; a Codable type's coding surface is its JSON round-trip helpers where those "
-                + "are emitted");
-            return false;
-        }
-
         if (record.Flags.HasFlag(TypeRecordFlags.HasAssociatedTypes))
         {
             drop = new ConformanceDrop(
@@ -2013,6 +2007,30 @@ internal static class ProtocolConformanceHelper
         // A well-known runtime protocol that DID resolve is caught by the name check above; nothing
         // else needs the record form here.
         return true;
+    }
+
+    /// <summary>
+    /// Drops, with a report row, a conformance of the generic <paramref name="typeDecl"/> to a protocol
+    /// that is or refines a stdlib coding protocol, when the coding conformance cannot be proven
+    /// unconditional. The protocol's interface would carry the coding marker either way.
+    /// </summary>
+    private static bool DropsUnprovenCodingConformance(TypeDecl typeDecl, TypeConformance conformance, ITypeDatabase typeDatabase)
+    {
+        if (typeDecl.GenericParameters.Count == 0)
+            return false;
+        foreach (var coding in new[] { "Swift.Encodable", "Swift.Decodable" })
+        {
+            if (!EquatableConformanceHelper.ProtocolRefines(conformance.Protocol, coding, typeDatabase)
+                || EquatableConformanceHelper.IsConformanceUnconditionalForCSharp(typeDecl, typeDatabase, coding))
+                continue;
+            ReportCollector.RecordConformanceDropped(
+                typeDecl, conformance.Protocol.ModuleQualifiedName,
+                $"the Swift conformance may be conditional on a generic parameter conforming to {coding}, "
+                + "which the ABI JSON does not carry; declaring the interface unconditionally would let an "
+                + $"instantiation whose argument does not conform be boxed as the {coding} existential");
+            return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -2044,6 +2062,10 @@ internal static class ProtocolConformanceHelper
         if (conformance.Protocol.ModuleQualifiedName == "Swift.Equatable")
             return true;
         if (conformance.Protocol.ModuleQualifiedName == "Swift.Hashable" || (conformance.Protocol.Name == "Hashable" && string.IsNullOrEmpty(conformance.Protocol.Module)))
+            return true;
+        // The coding protocols' interfaces are runtime markers with no members, so the
+        // cross-module member-stub gate below has nothing to protect.
+        if (TypeDatabaseExtensions.IsStdlibCodingProtocol(conformance.Protocol.ModuleQualifiedName))
             return true;
 
         // ShouldEmitConformanceDictionary already filtered missing records; this lookup

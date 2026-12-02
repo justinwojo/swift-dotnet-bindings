@@ -1171,9 +1171,7 @@ namespace BindingsGeneration
                 return false;
             if (string.IsNullOrEmpty(record.ProtocolDescriptorSymbol))
                 return false;
-            bool unresolvable =
-                record.Flags.HasFlag(TypeRecordFlags.HasAssociatedTypes) ||
-                record.Flags.HasFlag(TypeRecordFlags.HasSelfRequirement);
+            bool unresolvable = TypeDatabaseExtensions.ReachesWitnessTableOnlyThroughDescriptor(record);
             // The well-known runtime protocols that reach this point (the error and actor protocols)
             // have real witness tables the callee reads; the marker protocols in that set are dropped
             // from generic signatures before any conformance is threaded.

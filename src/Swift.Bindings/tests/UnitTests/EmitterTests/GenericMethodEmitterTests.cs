@@ -58,6 +58,9 @@ public class GenericMethodEmitterTests
     [InlineData("Hashable", "", "Swift", "ISwiftHashable")]
     [InlineData("Collection", "", "Swift", "ISwiftCollection")]
     [InlineData("Collection", "", "MyModule", "ICollection")]
+    [InlineData("Encodable", "", "Swift", "ISwiftEncodable")]
+    [InlineData("Decodable", "", "Swift", "ISwiftDecodable")]
+    [InlineData("Encodable", "", "MyModule", "IEncodable")]
     [InlineData("DataProtocol", "", "NetworkLib", "IDataProtocol")]
     public void GetInterfaceName_ProjectsTheProtocolInItsModule(
         string protocol, string typeName, string module, string expected)

@@ -76,6 +76,7 @@ public class UnlabeledParamExtensionDefaultTests : TestBase
         using (var applied = asInterface.Apply(outcome, context))
             AssertEqual(60, applied.Width, "DoublingStage: Swift's default, apply(10) * 3, via IFrameStage");
         AssertEqual(23, asInterface.Measure(outcome, context), "DoublingStage: Swift's default, apply(10) + 3, via IFrameStage");
+        AssertEqual(20, asInterface.Apply(10), "the explicit requirement still dispatches to DoublingStage's own witness");
 
         using var offset = SwiftBindingsTestLib.Functions.MakeOffsetStage(5);
         using (var applied = offset.Apply(outcome, context))

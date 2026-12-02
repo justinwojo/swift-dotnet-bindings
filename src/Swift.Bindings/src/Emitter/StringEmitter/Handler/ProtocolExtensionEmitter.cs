@@ -4675,19 +4675,12 @@ public static class ProtocolExtensionEmitter
 
     /// <summary>
     /// Reconstructs a PrintedName-like key from a MethodDecl for collision checking.
-    /// Format: "methodName(label1:label2:)" matching Swift's PrintedName convention, spelled as
-    /// Swift spells it: a name or label that is a C# keyword (<c>for</c>, <c>lock</c>) is matched
-    /// by its Swift spelling, not the escaped C# identifier the parser stores in <c>Name</c>.
+    /// Format: "methodName(label1:label2:)" matching Swift's PrintedName convention, so the name and
+    /// labels are Swift's own spelling: a label or name that is a C# keyword (`for`, `in`) is stored
+    /// escaped on the decl and would otherwise never match the extension member's printed name.
     /// </summary>
     internal static string BuildMethodKey(MethodDecl method)
-    {
-        // CSSignature[0] is the return type, params start at [1]
-        if (method.CSSignature.Count <= 1)
-            return $"{method.GetSwiftName()}()";
-
-        var labels = string.Join("", method.CSSignature.Skip(1).Select(arg => $"{SwiftLabel(arg)}:"));
-        return $"{method.GetSwiftName()}({labels})";
-    }
+        => AbiLabelKey(method);
 
     /// <summary>
     /// Overload-aware variant of <see cref="BuildMethodKey"/> that pairs each label

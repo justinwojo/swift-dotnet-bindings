@@ -803,7 +803,9 @@ namespace BindingsGeneration
                 var existentialReturnList = _env.ExistentialHandler.ToProtocolListTypeSpec(argument.SwiftTypeSpec)!;
                 var existentialReturnType = _env.ExistentialHandler.GetPublicExistentialType(
                     existentialReturnList, allowUnionProjection: _env.AllowsExistentialReturnUnionProjection);
-                if (existentialReturnType == "Swift.Runtime.ExistentialUnion")
+                // The oracle also keeps a pure-read `any Encodable` / `any Decodable` at the owning
+                // `object` carrier, where the position-blind factory would name the marker interface.
+                if (existentialReturnType == "Swift.Runtime.ExistentialUnion" || _env.ReturnIsCodingObjectCarrier)
                 {
                     SetReturnType(existentialReturnType);
                     return;

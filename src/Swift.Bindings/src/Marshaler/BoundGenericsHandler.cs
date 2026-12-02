@@ -1539,8 +1539,7 @@ public class BoundGenericsHandler
 
         if (_typeDatabase.TryGetTypeRecord(protocolType, out var protocolRecord) &&
             protocolRecord.Kind == TypeRecordKind.Protocol &&
-            (protocolRecord.Flags.HasFlag(TypeRecordFlags.HasAssociatedTypes) ||
-             protocolRecord.Flags.HasFlag(TypeRecordFlags.HasSelfRequirement) ||
+            (TypeDatabaseExtensions.ReachesWitnessTableOnlyThroughDescriptor(protocolRecord) ||
              protocolRecord.Flags.HasFlag(TypeRecordFlags.HasMethodSelfTypeParams)))
         {
             // Generic-param argument → constraint flows through the C# `where` clause

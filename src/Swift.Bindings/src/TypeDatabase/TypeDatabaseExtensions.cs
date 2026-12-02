@@ -381,15 +381,36 @@ public static class TypeDatabaseExtensions
     /// The stdlib coding protocols, <c>Swift.Encodable</c> and <c>Swift.Decodable</c>. Neither has
     /// associated types or a <c>Self</c> requirement; their requirements take the encoder and decoder
     /// existentials, which no C# interface carries, so the runtime's <c>ISwiftEncodable</c> /
-    /// <c>ISwiftDecodable</c> are members-free markers. Their type-database records nonetheless carry
-    /// <see cref="TypeRecordFlags.HasAssociatedTypes"/>: that flag is what routes a generic parameter
-    /// constrained by them to the runtime protocol-descriptor witness-table path (and keeps it off the
-    /// C# constraint path, which has no interface to bind through). Gates that report a skip or a
-    /// dropped conformance ask this first, so the reason they give is the protocols' real shape and
-    /// not the routing flag's.
+    /// <c>ISwiftDecodable</c> are members-free markers. A bound type declares the marker for each
+    /// coding conformance it has, but the Swift types a coding constraint is commonly met by (stdlib
+    /// scalars, <c>String</c>, collections) never do, which is why
+    /// <see cref="ReachesWitnessTableOnlyThroughDescriptor"/> keeps a constraint on them off the C#
+    /// constraint path.
     /// </summary>
     public static bool IsStdlibCodingProtocol(string moduleQualifiedName)
         => moduleQualifiedName is "Swift.Encodable" or "Swift.Decodable";
+
+    /// <summary>
+    /// True when a generic parameter constrained by the protocol <paramref name="record"/> cannot be
+    /// constrained by the protocol's C# interface, so the conformance's witness table reaches Swift
+    /// only through the protocol's runtime descriptor (looked up against the type argument's metadata),
+    /// never through <c>ProtocolWitnessTable.GetOrThrowAuto&lt;T, IProtocol&gt;()</c>. Three shapes:
+    /// associated types or a <c>Self</c> requirement make the interface generic over them, so it cannot
+    /// name a constraint; and the stdlib coding protocols (<see cref="IsStdlibCodingProtocol"/>) have a
+    /// non-generic interface, but one the type arguments Swift accepts for them (stdlib scalars,
+    /// <c>String</c>, collections, any type whose binding was generated without the conformance) do
+    /// not implement, so constraining by it would refuse arguments Swift accepts.
+    /// <para>
+    /// This is the routing question only. Whether a protocol's interface is generic — what a base list,
+    /// an existential projection or an inherited-interface list asks — is the record's own
+    /// <see cref="TypeRecordFlags.HasAssociatedTypes"/> / <see cref="TypeRecordFlags.HasSelfRequirement"/>.
+    /// </para>
+    /// </summary>
+    public static bool ReachesWitnessTableOnlyThroughDescriptor(TypeRecord record)
+        => record.Kind == TypeRecordKind.Protocol
+            && (record.Flags.HasFlag(TypeRecordFlags.HasAssociatedTypes)
+                || record.Flags.HasFlag(TypeRecordFlags.HasSelfRequirement)
+                || IsStdlibCodingProtocol(record.SwiftTypeName.ModuleQualifiedName));
 
     /// <summary>
     /// The marker subset of <see cref="IsWellKnownRuntimeProtocol"/>: stdlib protocols

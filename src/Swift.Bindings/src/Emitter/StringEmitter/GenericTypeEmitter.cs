@@ -259,32 +259,16 @@ public static class GenericTypeEmitter
                     }
 
                     // The seed-drop classification below must mirror PInvokeHelperEmitter's
-                    // `isResolvable = !HasAssociatedTypes && !HasSelfRequirement` predicate
-                    // exactly: a conformance is descriptor-path-safe (seed droppable) iff the
-                    // PWT emitter routes it through the unconstrained descriptor-symbol path
-                    // rather than `ProtocolWitnessTable.GetOrThrowAuto<T, IFoo>()` (which needs
-                    // `T : ISwiftObject`). So HasAssociatedTypes and HasSelfRequirement are
-                    // descriptor-path-safe; a method-Self-only protocol is NOT.
-
-                    // Skip protocols with associated types (they generate generic interfaces
-                    // which can't be used as constraints without type arguments). Descriptor-
-                    // path-safe: PInvokeHelperEmitter classifies HasAssociatedTypes protocols as
-                    // unresolvable, so the PWT arg flows via the unconstrained descriptor-symbol
-                    // helper and the ISwiftObject seed is not required for this conformance.
-                    if (typeDatabase != null && HasAssociatedTypes(typeDatabase, conformance.ConformanceTarget))
-                    {
-                        sawDescriptorPathSafeFilter = true;
-                        continue;
-                    }
-
-                    // Skip protocols whose Self is a required associated type (Equatable,
-                    // Hashable, Comparable, …). These cannot be expressed as a non-generic
-                    // C# interface constraint; PInvokeHelperEmitter also classifies them as
-                    // unresolvable, so the PWT arg flows via the descriptor-symbol path and the
-                    // seed is not required. Descriptor-path-safe. Checked BEFORE the method-Self
-                    // filter below so a protocol carrying both flags is treated as seed-droppable
-                    // (matching `isResolvable`, which keys only off these two flags).
-                    if (typeDatabase != null && HasSelfRequirement(typeDatabase, conformance.ConformanceTarget))
+                    // `isResolvable = !ReachesWitnessTableOnlyThroughDescriptor` predicate exactly:
+                    // a conformance is descriptor-path-safe (seed droppable) iff the PWT emitter
+                    // routes it through the unconstrained descriptor-symbol path rather than
+                    // `ProtocolWitnessTable.GetOrThrowAuto<T, IFoo>()` (which needs
+                    // `T : ISwiftObject`). That covers associated types and Self requirements
+                    // (Equatable, Hashable, Comparable, …), whose interfaces are generic and so
+                    // cannot name a constraint, and the stdlib coding protocols, whose marker
+                    // interfaces the stdlib types Swift accepts for them never implement. A
+                    // method-Self-only protocol is NOT descriptor-path-safe (below).
+                    if (typeDatabase != null && ReachesWitnessTableOnlyThroughDescriptor(typeDatabase, conformance.ConformanceTarget))
                     {
                         sawDescriptorPathSafeFilter = true;
                         continue;
@@ -588,17 +572,12 @@ public static class GenericTypeEmitter
         ValidationRuleSet.IsUnsupportedConstraintModule(moduleName);
 
     /// <summary>
-    /// Checks if a protocol has associated types (which would make it a generic interface in C#).
+    /// Whether a constraint on this protocol reaches its witness table only through the protocol's
+    /// runtime descriptor (<see cref="TypeDatabaseExtensions.ReachesWitnessTableOnlyThroughDescriptor"/>).
     /// </summary>
-    private static bool HasAssociatedTypes(ITypeDatabase typeDatabase, SwiftTypeName protocolTypeName)
-    {
-        if (typeDatabase.TryGetTypeRecord(protocolTypeName, out var record))
-        {
-            return record.Kind == TypeRecordKind.Protocol &&
-                   record.Flags.HasFlag(TypeRecordFlags.HasAssociatedTypes);
-        }
-        return false;
-    }
+    private static bool ReachesWitnessTableOnlyThroughDescriptor(ITypeDatabase typeDatabase, SwiftTypeName protocolTypeName)
+        => typeDatabase.TryGetTypeRecord(protocolTypeName, out var record)
+            && TypeDatabaseExtensions.ReachesWitnessTableOnlyThroughDescriptor(record);
 
     /// <summary>
     /// Checks if a protocol's methods use Self (τ_0_0) in parameter/return types.
@@ -611,22 +590,6 @@ public static class GenericTypeEmitter
         {
             return record.Kind == TypeRecordKind.Protocol &&
                    record.Flags.HasFlag(TypeRecordFlags.HasMethodSelfTypeParams);
-        }
-        return false;
-    }
-
-    /// <summary>
-    /// Checks whether a protocol has <c>Self</c> as a required associated type. The Swift
-    /// metadata accessor still expects a witness-table argument for these, but they cannot
-    /// be projected as a usable C# interface constraint — routed through the descriptor
-    /// symbol path in <see cref="PInvokeHelperEmitter"/> instead.
-    /// </summary>
-    private static bool HasSelfRequirement(ITypeDatabase typeDatabase, SwiftTypeName protocolTypeName)
-    {
-        if (typeDatabase.TryGetTypeRecord(protocolTypeName, out var record))
-        {
-            return record.Kind == TypeRecordKind.Protocol &&
-                   record.Flags.HasFlag(TypeRecordFlags.HasSelfRequirement);
         }
         return false;
     }

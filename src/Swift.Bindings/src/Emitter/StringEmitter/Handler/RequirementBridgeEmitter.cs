@@ -73,6 +73,9 @@ internal static class RequirementBridgeEmitter
         }
     }
 
+    internal const string OverloadNotWitnessMessage =
+        "Swift satisfies this protocol requirement with a protocol-extension default, which is reachable only for a value the binding wraps.";
+
     internal const string DroppedWitnessMessage =
         "The Swift method that implements this protocol requirement has no C# member in this binding.";
 
@@ -104,6 +107,15 @@ internal static class RequirementBridgeEmitter
             csWriter.Indent++;
             csWriter.WriteLine($"=> throw new global::System.NotSupportedException(\"{DroppedWitnessMessage}\");");
             csWriter.Indent--;
+            return;
+        }
+        if (bridge.SwiftWitnessProxy is { } proxyClassName)
+        {
+            // The type's same-named method is an overload Swift does not use for the requirement; the
+            // requirement's own witness is reached through the existential.
+            csWriter.WriteLine($"{bridge.ResultType} {bridge.InterfaceTypeName}.{bridge.InterfaceMethodName}({string.Join(", ", parameters)})");
+            SwiftWitnessForwarding.WriteBody(csWriter, bridge.InterfaceTypeName, proxyClassName,
+                $"{bridge.InterfaceMethodName}({string.Join(", ", arguments)})", hasResult, OverloadNotWitnessMessage);
             return;
         }
         if (!bridge.IsAsync)

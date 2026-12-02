@@ -548,6 +548,38 @@ public class ConditionalExtensionConstraintTests
             $"{protocolName} is ignorable and must leave the constrained method callable");
     }
 
+    /// <summary>
+    /// The coding protocols carry neither associated types nor a Self requirement, yet a generic
+    /// method constrained by one still cannot take its witness table through a C# interface
+    /// constraint (the stdlib conformers do not implement the marker), so the method is blocked and
+    /// the constraint is never written as <c>where T : ISwiftEncodable</c>. The skip text names the
+    /// real reason, not associated types.
+    /// </summary>
+    [Theory]
+    [InlineData("Swift.Encodable")]
+    [InlineData("Swift.Decodable")]
+    public void CodingProtocolConstraint_BlocksTheGenericMethodForItsRealReason(string protocolName)
+    {
+        var typeDatabase = CreateTypeDatabase((protocolName, TypeRecordKind.Protocol, TypeRecordFlags.None));
+        var protocol = SwiftTypeName.FromModuleQualifiedName(protocolName);
+
+        Assert.True(MethodValidationGates.IsUnsupportedProtocolConstraint(protocol, typeDatabase));
+        Assert.False(MethodValidationGates.IsProtocolAvailableForConstraint(protocol, typeDatabase));
+
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("Archive");
+        var parentType = CreateGenericStructDecl("Shelf", moduleDecl, "T", "Swift.Equatable");
+        var method = CreateMethodDecl("store", parentType, moduleDecl,
+            genericParams: new List<GenericArgumentDecl>
+            {
+                CreateGenericParam("τ_1_0", "U", (protocolName, ConformanceKind.Protocol))
+            });
+
+        Assert.True(MethodValidationGates.HasUnsupportedProtocolConstraints(method, typeDatabase));
+        var details = MethodValidationGates.DescribeUnsupportedProtocolConstraints(method, typeDatabase, "Method");
+        Assert.Contains($"U: {protocolName} (its C# interface is a member-free marker", details);
+        Assert.DoesNotContain("associated types", details);
+    }
+
     [Fact]
     public void HasUnsupportedProtocolConstraints_MethodWithSendableConstraint_DoesNotBlockMethod()
     {

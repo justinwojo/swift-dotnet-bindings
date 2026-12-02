@@ -214,6 +214,85 @@ public class RequirementBridgeEmitterTests
         Assert.Equal("Render", bridge.WitnessMethodName);
     }
 
+    /// <summary>
+    /// The conformer's only same-named method carries another argument label (`scale(times:)` for
+    /// the requirement `scale(by:)`) and projects to the same C# name and types. In Swift it is an
+    /// overload, not the witness: with no extension default the conformance drops rather than letting
+    /// the overload implicitly implement the interface member.
+    /// </summary>
+    [Fact]
+    public void SameNamedMethodWithAnotherLabel_WithoutADefault_DropsTheConformance()
+    {
+        var (module, db) = ConformanceRequirementBridgingTests.CreateModule("Scaling");
+        var protocol = ConformanceRequirementBridgingTests.CreateProtocol("Scaling", module,
+            ConformanceRequirementBridgingTests.CreateMethod("scale", module, ConformanceRequirementBridgingTests.Int, ("by", ConformanceRequirementBridgingTests.Int)));
+        var scaler = ConformanceRequirementBridgingTests.CreateClass("Scaler", module);
+        ConformanceRequirementBridgingTests.AddWitness(scaler,
+            ConformanceRequirementBridgingTests.CreateMethod("scale", module, ConformanceRequirementBridgingTests.Int, ("times", ConformanceRequirementBridgingTests.Int)));
+
+        var validator = new ProtocolConformanceValidator(module, db);
+
+        Assert.False(validator.CanFullyImplementProtocol(scaler, protocol, out var gap));
+        Assert.NotNull(gap);
+        Assert.Empty(validator.GetRequirementBridges(scaler, protocol));
+    }
+
+    /// <summary>
+    /// With an extension default for the requirement, Swift's witness is that default. The conformance
+    /// is kept and the interface member is implemented explicitly by a bridge that reaches the Swift
+    /// witness through the protocol's proxy, so the same-named overload never answers for it.
+    /// </summary>
+    [Fact]
+    public void SameNamedMethodWithAnotherLabel_WithADefault_ForwardsToTheSwiftWitness()
+    {
+        var (module, db) = ConformanceRequirementBridgingTests.CreateModule("Scaling");
+        var requirement = ConformanceRequirementBridgingTests.CreateMethod("scale", module, ConformanceRequirementBridgingTests.Int, ("by", ConformanceRequirementBridgingTests.Int));
+        var protocol = ConformanceRequirementBridgingTests.CreateProtocol("Scaling", module, requirement);
+        var scaler = ConformanceRequirementBridgingTests.CreateClass("Scaler", module);
+        ConformanceRequirementBridgingTests.AddWitness(scaler,
+            ConformanceRequirementBridgingTests.CreateMethod("scale", module, ConformanceRequirementBridgingTests.Int, ("times", ConformanceRequirementBridgingTests.Int)));
+
+        var qualifiedName = protocol.SwiftTypeName!.ModuleQualifiedName;
+        var methodKey = ProtocolExtensionEmitter.BuildMethodKey(requirement);
+        Assert.Equal("scale(by:)", methodKey);
+        var defaults = new ProtocolExtensionDefaultsIndex(new Dictionary<string, List<ProtocolExtensionMethodDecl>>
+        {
+            [qualifiedName] = new()
+            {
+                new ProtocolExtensionMethodDecl
+                {
+                    ProtocolQualifiedName = qualifiedName,
+                    MethodName = "scale",
+                    PrintedName = methodKey,
+                    RawSignature = "func scale(by factor: Int) -> Int",
+                    ReturnsSelf = false,
+                    IsMainActorIsolated = false,
+                    IsStatic = false,
+                    IsProperty = false,
+                    HasSetter = false,
+                    IsDeprecated = false,
+                    IsMutating = false,
+                    WhereConstraints = new List<string>()
+                }
+            }
+        }, module.Protocols);
+
+        var validator = new ProtocolConformanceValidator(module, db, defaults);
+
+        Assert.True(validator.CanFullyImplementProtocol(scaler, protocol, out var gap), gap?.ToString());
+        var bridge = Assert.Single(validator.GetRequirementBridges(scaler, protocol));
+        Assert.Equal("ScalingProxy", bridge.SwiftWitnessProxy);
+        Assert.Null(bridge.Witness);
+
+        var text = Write(bridge);
+        Assert.Contains("global::TestModule.IScaling.Scale(", text);
+        Assert.Contains("new ScalingProxy(global::Swift.Runtime.ExistentialContainerFactory.GetOrCreate<global::TestModule.IScaling>(this, out var __sbOwnsBox), __sbOwnsBox)", text);
+        Assert.Contains("((global::TestModule.IScaling)__sbWitness).Scale(", text);
+        Assert.Contains("__sbWitness.Dispose();", text);
+        Assert.Contains("throw new global::System.NotSupportedException(", text);
+        Assert.DoesNotContain("this.Scale(", text);
+    }
+
     private static string Write(RequirementBridge bridge)
     {
         var output = new StringWriter();

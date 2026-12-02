@@ -150,22 +150,16 @@ internal static class MethodValidationGates
     /// </summary>
     internal static bool IsUnsupportedProtocolConstraint(SwiftTypeName protocolTypeName, ITypeDatabase typeDatabase)
     {
-        if (typeDatabase.TryGetTypeRecord(protocolTypeName, out var record) &&
-            record.Kind == TypeRecordKind.Protocol)
-        {
-            return record.Flags.HasFlag(TypeRecordFlags.HasAssociatedTypes) ||
-                   record.Flags.HasFlag(TypeRecordFlags.HasSelfRequirement);
-        }
-
-        return false;
+        return typeDatabase.TryGetTypeRecord(protocolTypeName, out var record)
+            && TypeDatabaseExtensions.ReachesWitnessTableOnlyThroughDescriptor(record);
     }
 
     /// <summary>
     /// The skip text for a generic method or accessor blocked by
     /// <see cref="IsUnsupportedProtocolConstraint"/>: every blocking constraint, each with the
     /// reason its protocol cannot be a C# constraint. The reasons differ — a <c>Self</c>
-    /// requirement, associated types, or (for the stdlib coding protocols) no C# interface
-    /// carrying the requirements at all — and a constraint set can mix them
+    /// requirement, associated types, or (for the stdlib coding protocols) a marker interface the
+    /// standard-library conformers do not implement — and a constraint set can mix them
     /// (<c>T: Hashable &amp; Codable</c>), so each is named rather than one blanket claim.
     /// </summary>
     /// <param name="excludeParentBaseline">Leave out constraints the parent type's own generic
@@ -192,8 +186,8 @@ internal static class MethodValidationGates
         }
         if (blocking.Count == 0)
             return $"{memberDescription} has constraints on protocols with associated types or self requirements.";
-        return $"{memberDescription} is generic over a parameter constrained by a protocol that has no non-generic C# "
-            + "interface to constrain it by, so the witness table the Swift call needs has nothing to arrive through: "
+        return $"{memberDescription} is generic over a parameter constrained by a protocol whose C# interface cannot "
+            + "stand in for it as a C# constraint, so the witness table the Swift call needs has nothing to arrive through: "
             + string.Join("; ", blocking) + ".";
     }
 
@@ -201,7 +195,9 @@ internal static class MethodValidationGates
     internal static string DescribeUnsupportedProtocol(SwiftTypeName protocolTypeName, ITypeDatabase typeDatabase)
     {
         if (TypeDatabaseExtensions.IsStdlibCodingProtocol(protocolTypeName.ModuleQualifiedName))
-            return "no C# interface carries its requirements; its witness table is reachable only through its runtime protocol descriptor";
+            return "its C# interface is a member-free marker that only bound Swift types implement, so it cannot admit the standard-library "
+                + "conformers; the binding reaches its witness tables through the runtime protocol descriptor, which a generic method's "
+                + "witness-table arguments do not use";
         if (typeDatabase.TryGetTypeRecord(protocolTypeName, out var record)
             && record.Flags.HasFlag(TypeRecordFlags.HasSelfRequirement))
             return "it has a Self requirement, which its C# interface does not carry, so the interface cannot stand in for it as a constraint";
@@ -245,8 +241,7 @@ internal static class MethodValidationGates
         if (typeDatabase.TryGetTypeRecord(protocolTypeName, out var record))
         {
             return record.Kind == TypeRecordKind.Protocol &&
-                   !record.Flags.HasFlag(TypeRecordFlags.HasAssociatedTypes) &&
-                   !record.Flags.HasFlag(TypeRecordFlags.HasSelfRequirement) &&
+                   !TypeDatabaseExtensions.ReachesWitnessTableOnlyThroughDescriptor(record) &&
                    !TypeDatabaseExtensions.IsWellKnownRuntimeProtocol(record) &&
                    !TypeDatabaseExtensions.IsStdlibMarkerProtocol(record);
         }

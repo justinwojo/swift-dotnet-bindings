@@ -357,10 +357,11 @@ public class GenericTypeEmitterTests
         var typeDecl = CreateGenericStructWithConstraintsAndModule("Box", "NetClient",
             new List<string> { "Swift.Decodable" });
 
-        // null typeDatabase → preserves existing behavior (no filtering)
+        // null typeDatabase → preserves existing behavior (no filtering). Swift.Decodable names the
+        // runtime's marker interface.
         var result = GenericTypeEmitter.GetWhereClause(typeDecl, null);
 
-        Assert.Contains("IDecodable", result);
+        Assert.Contains("ISwiftDecodable", result);
     }
 
     #endregion

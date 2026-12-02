@@ -1172,6 +1172,10 @@ namespace BindingsGeneration
             // consumes the wire value or hands the raw carrier back — see ReturnAppliesProjection.
             if (!MethodMarshalPlanBuilder.ReturnAppliesProjection(_env, returnArg, _requiresSwiftAsync))
                 return false;
+            // The signature declared the owning `object` carrier, which the existential return paths
+            // write; the factory would construct the coding marker's proxy, which is never emitted.
+            if (_env.ReturnIsCodingObjectCarrier)
+                return false;
 
             var projection = s_projectionFactory.Project(returnArg.SwiftTypeSpec,
                 _env.NewProjectionContext(isParameter: false, genericContext: _genericContext, parentTypeDecl: _env.ParentDecl as TypeDecl));

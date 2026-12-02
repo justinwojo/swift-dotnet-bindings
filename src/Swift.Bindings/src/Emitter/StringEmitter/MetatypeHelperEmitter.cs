@@ -180,9 +180,7 @@ public static class MetatypeHelperEmitter
                 if (record.Kind != TypeRecordKind.Protocol)
                     continue;
 
-                bool isResolvable =
-                    !record.Flags.HasFlag(TypeRecordFlags.HasAssociatedTypes) &&
-                    !record.Flags.HasFlag(TypeRecordFlags.HasSelfRequirement);
+                bool isResolvable = !TypeDatabaseExtensions.ReachesWitnessTableOnlyThroughDescriptor(record);
 
                 if (isResolvable)
                 {
@@ -243,8 +241,7 @@ public static class MetatypeHelperEmitter
                 if (typeDatabase.TryGetTypeRecord(conformance.ConformanceTarget, out var record))
                 {
                     if (record.Kind == TypeRecordKind.Protocol &&
-                        !record.Flags.HasFlag(TypeRecordFlags.HasAssociatedTypes) &&
-                        !record.Flags.HasFlag(TypeRecordFlags.HasSelfRequirement))
+                        !TypeDatabaseExtensions.ReachesWitnessTableOnlyThroughDescriptor(record))
                     {
                         // Same lockstep rule as GetTotalPwtParameterCount: every well-known
                         // runtime protocol (Sendable / Copyable / Escapable / SendableMetatype
@@ -304,8 +301,7 @@ public static class MetatypeHelperEmitter
                 if (record.Kind != TypeRecordKind.Protocol)
                     continue;
 
-                if (record.Flags.HasFlag(TypeRecordFlags.HasAssociatedTypes) ||
-                    record.Flags.HasFlag(TypeRecordFlags.HasSelfRequirement))
+                if (TypeDatabaseExtensions.ReachesWitnessTableOnlyThroughDescriptor(record))
                 {
                     return true;
                 }
@@ -390,9 +386,7 @@ public static class MetatypeHelperEmitter
                 if (record.Kind != TypeRecordKind.Protocol)
                     continue;
 
-                bool unresolvable =
-                    record.Flags.HasFlag(TypeRecordFlags.HasAssociatedTypes) ||
-                    record.Flags.HasFlag(TypeRecordFlags.HasSelfRequirement);
+                bool unresolvable = TypeDatabaseExtensions.ReachesWitnessTableOnlyThroughDescriptor(record);
 
                 if (!unresolvable)
                     continue;

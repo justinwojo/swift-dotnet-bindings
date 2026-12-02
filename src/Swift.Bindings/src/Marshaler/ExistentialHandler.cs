@@ -1508,6 +1508,21 @@ public class ExistentialHandler
             || projected == TypeDatabaseExtensions.AnyType.CSharpTypeName.FullyQualifiedName;
     }
 
+    /// <summary>
+    /// Whether the existential is exactly <c>any Encodable</c> or <c>any Decodable</c> (markers aside):
+    /// a pure read of one keeps the owning <c>object</c> carrier, since the runtime's marker interface
+    /// has no class to carry a Swift-vended value.
+    /// </summary>
+    public bool IsStdlibCodingExistential(ProtocolListTypeSpec protocolList)
+    {
+        if (CompositionHasNonProtocolParticipant(protocolList) || MarkerChangesTheLayout(protocolList))
+            return false;
+        var effective = EffectiveProtocols(protocolList);
+        return effective.Count == 1
+            && effective[0].GenericParameters.Count == 0
+            && TypeDatabaseExtensions.IsStdlibCodingProtocol(effective[0].Name);
+    }
+
     private string ProjectPublicExistentialType(ProtocolListTypeSpec protocolList, bool allowUnionProjection, bool recordReferences)
     {
         // A protocol declared in Objective-C projects as its C# interface over INativeObject
@@ -1609,6 +1624,13 @@ public class ExistentialHandler
             }
 
             var firstProtocolTypeName = SwiftTypeName.FromTypeSpec(firstProtocol);
+
+            // `any Encodable` / `any Decodable` read out of Swift: the marker interface has no class that
+            // carries a Swift-vended value, so a pure read keeps the owning `object` carrier. A parameter
+            // takes the marker, which every bound coding conformer implements.
+            if (allowUnionProjection && IsStdlibCodingExistential(protocolList))
+                return "object";
+
             var emissionModule = ProtocolConformanceHelper.ResolveProtocolEmissionModule(firstProtocolTypeName, _typeDatabase);
             var interfaceName = NameProvider.GetInterfaceName(firstProtocol.NameWithoutModule, moduleName: emissionModule);
 
@@ -1679,9 +1701,11 @@ public class ExistentialHandler
             try
             {
                 var swiftTypeName = SwiftTypeName.FromTypeSpec(protocol);
+                // A stdlib coding participant collapses too, as it did while it carried the
+                // associated-type flag: projecting a composition that includes a coding marker is
+                // outside this change.
                 if (_typeDatabase.TryGetTypeRecord(swiftTypeName, out var typeRecord) &&
-                    (typeRecord.Flags.HasFlag(TypeRecordFlags.HasSelfRequirement) ||
-                     typeRecord.Flags.HasFlag(TypeRecordFlags.HasAssociatedTypes)))
+                    TypeDatabaseExtensions.ReachesWitnessTableOnlyThroughDescriptor(typeRecord))
                     return true;
             }
             catch
@@ -2014,6 +2038,11 @@ public class ExistentialHandler
                 if (_typeDatabase.TryGetTypeRecord(swiftTypeName, out var typeRecord) &&
                     (typeRecord.Flags.HasFlag(TypeRecordFlags.HasSelfRequirement) ||
                      typeRecord.Flags.HasFlag(TypeRecordFlags.HasAssociatedTypes)))
+                    return true;
+                // Encodable and Decodable project to the runtime's members-free marker interfaces. No
+                // binding emits a proxy for them: their requirements take the encoder and decoder
+                // existentials, which C# cannot implement, so there is no C# conformer to wrap.
+                if (TypeDatabaseExtensions.IsStdlibCodingProtocol(swiftTypeName.ModuleQualifiedName))
                     return true;
             }
             catch

@@ -1271,17 +1271,47 @@ namespace BindingsGeneration
                     csWriter.WriteLine($"{csharpTypeName} {propertyName}");
                     csWriter.WriteLine("{");
                     csWriter.Indent++;
-                    csWriter.WriteLine($"get => throw new global::System.NotSupportedException(\"{ExtensionDefaultPropertyMessage}\");");
-                    csWriter.WriteLine($"set => throw new global::System.NotSupportedException(\"{ExtensionDefaultPropertyMessage}\");");
+                    if (CanForwardPropertyGetter(propertyDecl, protocolContext, typeDatabase, emissionCtx))
+                    {
+                        csWriter.WriteLine("get");
+                        SwiftWitnessForwarding.WriteBody(csWriter, GetInterfaceNameWithGenerics(protocolContext!),
+                            SwiftWitnessForwarding.ProxyClassName(protocolContext!), propertyName, hasResult: true, ExtensionDefaultPropertyMessage);
+                    }
+                    else
+                        csWriter.WriteLine($"get => throw new global::System.NotSupportedException(\"{ExtensionDefaultPropertyMessage}\");");
+                    // A mutating setter would write the box the call makes, never the C# value, so only
+                    // a nonmutating one (which writes wherever Swift's default keeps the value) forwards.
+                    if (CanForwardPropertySetter(propertyDecl, protocolContext, typeDatabase, emissionCtx))
+                    {
+                        csWriter.WriteLine("set");
+                        SwiftWitnessForwarding.WriteBody(csWriter, GetInterfaceNameWithGenerics(protocolContext!),
+                            SwiftWitnessForwarding.ProxyClassName(protocolContext!), $"{propertyName} = value", hasResult: false, ExtensionDefaultPropertyMessage);
+                    }
+                    else
+                        csWriter.WriteLine($"set => throw new global::System.NotSupportedException(\"{ExtensionDefaultPropertyMessage}\");");
                     csWriter.Indent--;
                     csWriter.WriteLine("}");
                 }
                 else if (hasGetter)
                 {
                     csWriter.WriteLine($"{csharpTypeName} {propertyName}");
-                    csWriter.Indent++;
-                    csWriter.WriteLine($"=> throw new global::System.NotSupportedException(\"{ExtensionDefaultPropertyMessage}\");");
-                    csWriter.Indent--;
+                    if (CanForwardPropertyGetter(propertyDecl, protocolContext, typeDatabase, emissionCtx))
+                    {
+                        // As for a defaulted method: a wrapped conformer's getter is Swift's default.
+                        csWriter.WriteLine("{");
+                        csWriter.Indent++;
+                        csWriter.WriteLine("get");
+                        SwiftWitnessForwarding.WriteBody(csWriter, GetInterfaceNameWithGenerics(protocolContext!),
+                            SwiftWitnessForwarding.ProxyClassName(protocolContext!), propertyName, hasResult: true, ExtensionDefaultPropertyMessage);
+                        csWriter.Indent--;
+                        csWriter.WriteLine("}");
+                    }
+                    else
+                    {
+                        csWriter.Indent++;
+                        csWriter.WriteLine($"=> throw new global::System.NotSupportedException(\"{ExtensionDefaultPropertyMessage}\");");
+                        csWriter.Indent--;
+                    }
                 }
                 else
                 {
@@ -1473,6 +1503,31 @@ namespace BindingsGeneration
         }
 
         /// <summary>
+        /// Whether a get-only defaulted property's getter can reach the conformer's Swift witness
+        /// (<see cref="SwiftWitnessForwarding"/>): an instance property whose getter neither mutates nor
+        /// suspends nor throws.
+        /// </summary>
+        private static bool CanForwardPropertyGetter(PropertyDecl propertyDecl, ProtocolDecl? protocolContext,
+            ITypeDatabase typeDatabase, ModuleEmissionContext? emissionCtx)
+            => protocolContext != null
+                && !propertyDecl.IsStatic
+                && propertyDecl.Accessors.OfType<GetAccessorDecl>().FirstOrDefault()?.Method is { } getter
+                && !getter.IsAsync
+                && !getter.Throws
+                && !getter.IsMutating
+                && SwiftWitnessForwarding.CanForward(protocolContext, typeDatabase, emissionCtx);
+
+        private static bool CanForwardPropertySetter(PropertyDecl propertyDecl, ProtocolDecl? protocolContext,
+            ITypeDatabase typeDatabase, ModuleEmissionContext? emissionCtx)
+            => protocolContext != null
+                && !propertyDecl.IsStatic
+                && propertyDecl.Accessors.OfType<SetAccessorDecl>().FirstOrDefault()?.Method is { } setter
+                // A setter is mutating unless declared `nonmutating` (the parser records only the
+                // latter), and a mutating write would land on the temporary box and be lost.
+                && setter.IsNonmutating
+                && SwiftWitnessForwarding.CanForward(protocolContext, typeDatabase, emissionCtx);
+
+        /// <summary>
         /// Emits a method declaration for an interface.
         /// </summary>
         private void EmitInterfaceMethod(CSharpWriter csWriter, MethodDecl methodDecl, ITypeDatabase typeDatabase, ClosureHandler closureHandler, ProtocolDecl? protocolContext = null, IReadOnlySet<string>? propertyNames = null, bool isExtensionDefault = false, bool isStaticAbstract = false, ModuleEmissionContext? emissionCtx = null, bool isObjCOptional = false)
@@ -1503,6 +1558,8 @@ namespace BindingsGeneration
             // The same parameters without their names, as the requirement's record key spells them.
             var parameterTypes = new List<string>();
             var parameterNames = new List<string>();
+            // The parameters as a call passes them on, for a default body that forwards the call.
+            var forwardArguments = new List<string>();
             for (int i = 1; i < methodDecl.CSSignature.Count; i++)
             {
                 var arg = methodDecl.CSSignature[i];
@@ -1520,6 +1577,7 @@ namespace BindingsGeneration
                 parameters.Add($"{inoutModifier}{argTypeName} {argName}");
                 parameterTypes.Add(inoutModifier + argTypeName);
                 parameterNames.Add(argName);
+                forwardArguments.Add(inoutModifier + argName);
             }
 
             // Capture hasReturnValue BEFORE async conversion turns void → Task
@@ -1622,9 +1680,23 @@ namespace BindingsGeneration
                 _defaultedMemberSignatures[methodDecl] = new DefaultedMemberSignature(
                     returnType, methodName, string.Join(", ", parameters), IsProperty: false, HasGetter: false);
                 csWriter.WriteLine($"{returnType} {methodName}({string.Join(", ", parameters)})");
-                csWriter.Indent++;
-                csWriter.WriteLine($"=> throw new global::System.NotSupportedException(\"{ExtensionDefaultMethodMessage}\");");
-                csWriter.Indent--;
+                // A conformer the binding wraps relies on Swift's default, which its witness table
+                // carries: the body reaches it through the existential. Any other implementation has
+                // no Swift witness to reach and keeps the throwing body.
+                if (protocolContext != null
+                    && SwiftWitnessForwarding.CanForward(protocolContext, typeDatabase, emissionCtx)
+                    && SwiftWitnessForwarding.CanForwardMethod(methodDecl))
+                {
+                    SwiftWitnessForwarding.WriteBody(csWriter, GetInterfaceNameWithGenerics(protocolContext),
+                        SwiftWitnessForwarding.ProxyClassName(protocolContext),
+                        $"{methodName}({string.Join(", ", forwardArguments)})", hasReturnValue, ExtensionDefaultMethodMessage);
+                }
+                else
+                {
+                    csWriter.Indent++;
+                    csWriter.WriteLine($"=> throw new global::System.NotSupportedException(\"{ExtensionDefaultMethodMessage}\");");
+                    csWriter.Indent--;
+                }
             }
             else if (isObjCOptional)
             {

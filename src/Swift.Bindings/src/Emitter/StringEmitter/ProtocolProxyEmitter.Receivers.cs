@@ -2779,6 +2779,39 @@ public partial class ProtocolProxyEmitter
 
                 """);
         }
+        else if (_refusesCSharpImplementation)
+        {
+            // The protocol refines Encodable/Decodable. The carrier's conformance to them is a stub
+            // (an encode(to:) that writes nothing, an init(from:) that builds an empty carrier), so
+            // carrying a C# implementation into Swift would encode it as `{}` without a word. Refuse
+            // before anything is allocated; Swift-vended values wrap through the container ctor below.
+            var refusalBody = "throw new global::System.NotSupportedException(\"Cannot pass a C# implementation of '"
+                + interfaceName + "' to Swift: the protocol refines Encodable or Decodable, whose encode(to:) and "
+                + "init(from:) a C# type cannot implement. Only a Swift-vended value of the protocol can be passed to Swift.\");";
+            writer.WriteLines($$"""
+                /// <summary>
+                /// Not supported. A C# type cannot conform to {{interfaceName}} in Swift: the protocol
+                /// refines Encodable or Decodable, whose requirements a C# type cannot implement.
+                /// </summary>
+                /// <param name="implementation">Unused; this constructor always throws.</param>
+                public {{proxyClassName}}({{interfaceName}} implementation)
+                {
+                    {{refusalBody}}
+                }
+
+                /// <summary>
+                /// Not supported, for the same reason as the single-argument overload. Present so
+                /// marshalling emitted for a non-retaining Swift sink compiles uniformly.
+                /// </summary>
+                /// <param name="implementation">Unused; this constructor always throws.</param>
+                /// <param name="ownership">Unused; this constructor always throws.</param>
+                public {{proxyClassName}}({{interfaceName}} implementation, global::Swift.Runtime.ProxyImplOwnership ownership)
+                {
+                    {{refusalBody}}
+                }
+
+                """);
+        }
         else
         {
         writer.WriteLines($$"""

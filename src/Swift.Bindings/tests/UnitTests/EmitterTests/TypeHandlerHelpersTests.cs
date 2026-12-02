@@ -113,6 +113,131 @@ public class TypeHandlerHelpersTests
         Assert.Contains("conditional", row.Details);
     }
 
+    [Theory]
+    [InlineData("Swift.Encodable", "ISwiftEncodable")]
+    [InlineData("Swift.Decodable", "ISwiftDecodable")]
+    public void GetImplementedInterfaces_CodingMarker_OnlyWhereTheConformanceIsProvablyUnconditional(string protocol, string marker)
+    {
+        // `extension Box: Encodable where T: Encodable` reaches the ABI JSON without its where clause.
+        // Declaring the marker on every Box<T> would let Box<NotEncodable> be boxed as `any Encodable`.
+        var typeDatabase = CreateTypeDatabaseWithCodingProtocol(protocol);
+        var moduleDecl = CreateModuleDecl("TestModule");
+
+        StructDecl GenericBox(string name, string parameterConstraint)
+        {
+            var decl = CreateStructDeclWithConformances(name, moduleDecl,
+                new TypeConformance(
+                    SwiftTypeName.FromModuleQualifiedName($"TestModule.{name}"),
+                    SwiftTypeName.FromModuleQualifiedName(protocol),
+                    "$s10TestModule3BoxVyxGSEAASERzlMc"));
+            decl.GenericParameters.Add(new GenericArgumentDecl(
+                "τ_0_0",
+                "T",
+                parameterConstraint.Length == 0
+                    ? new List<GenericParameterConformance>()
+                    : new List<GenericParameterConformance>
+                    {
+                        new(new[] { "τ_0_0" }, SwiftTypeName.FromModuleQualifiedName(parameterConstraint), ConformanceKind.Protocol)
+                    },
+                new List<GenericParameterConformance>()));
+            return decl;
+        }
+
+        BindingReport report;
+        List<string> conditional;
+        ReportCollector.Start(moduleDecl);
+        try
+        {
+            conditional = ProtocolConformanceHelper.GetImplementedInterfaces(
+                GenericBox("Box", parameterConstraint: ""), "Box<T>", "TestModule", typeDatabase);
+            report = ReportCollector.Complete()!;
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
+        Assert.DoesNotContain(conditional, i => i.Contains(marker));
+        var row = Assert.Single(report.SkippedItems, i => i.Name == protocol);
+        Assert.Equal("TestModule.Box", row.ContainingType);
+        Assert.Contains("conditional", row.Details);
+
+        var constrained = ProtocolConformanceHelper.GetImplementedInterfaces(
+            GenericBox("Box", parameterConstraint: protocol), "Box<T>", "TestModule", typeDatabase);
+        Assert.Contains(constrained, i => i.Contains(marker));
+
+        var plain = CreateStructDeclWithConformances("Point", moduleDecl,
+            new TypeConformance(
+                SwiftTypeName.FromModuleQualifiedName("TestModule.Point"),
+                SwiftTypeName.FromModuleQualifiedName(protocol),
+                "$s10TestModule5PointVSEAAMc"));
+        Assert.Contains(ProtocolConformanceHelper.GetImplementedInterfaces(plain, "Point", "TestModule", typeDatabase),
+            i => i.Contains(marker));
+
+        // Through a refining protocol (`protocol Tagged: Encodable`, `extension Box: Tagged where
+        // T: Encodable`), the marker arrives as a base of the refiner's interface, so the same proof
+        // gates the refiner.
+        var refinerDatabase = CreateTypeDatabaseWithCodingProtocol(protocol, refiner: "TestModule.Tagged");
+        StructDecl TaggedBox(string parameterConstraint)
+        {
+            var decl = GenericBox("Box", parameterConstraint);
+            decl.Conformances.Clear();
+            decl.Conformances.Add(new TypeConformance(
+                SwiftTypeName.FromModuleQualifiedName("TestModule.Box"),
+                SwiftTypeName.FromModuleQualifiedName("TestModule.Tagged"),
+                "$s10TestModule3BoxVyxGAA6TaggedAASERzlMc"));
+            return decl;
+        }
+        ReportCollector.Start(moduleDecl);
+        try
+        {
+            Assert.DoesNotContain(ProtocolConformanceHelper.GetImplementedInterfaces(
+                TaggedBox(parameterConstraint: ""), "Box<T>", "TestModule", refinerDatabase), i => i.Contains("ITagged"));
+            report = ReportCollector.Complete()!;
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
+        var refinerRow = Assert.Single(report.SkippedItems, i => i.Name == "TestModule.Tagged");
+        Assert.Contains(protocol, refinerRow.Details);
+        Assert.Contains(ProtocolConformanceHelper.GetImplementedInterfaces(
+            TaggedBox(parameterConstraint: protocol), "Box<T>", "TestModule", refinerDatabase), i => i.Contains("ITagged"));
+    }
+
+    private static TypeDatabase CreateTypeDatabaseWithCodingProtocol(string protocol, string refiner = "")
+    {
+        var typeDatabase = new TypeDatabase();
+        var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
+        swiftModule.RegisterType(
+            SwiftTypeName.FromModuleQualifiedName(protocol),
+            new TypeRecord
+            {
+                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Swift", $"ISwift{protocol.Substring(protocol.IndexOf('.') + 1)}"),
+                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName(protocol),
+                MetadataAccessor = "",
+                Flags = TypeRecordFlags.None,
+                Kind = TypeRecordKind.Protocol
+            });
+        typeDatabase.AddModuleDatabase(swiftModule);
+        var testModule = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
+        if (refiner.Length > 0)
+        {
+            testModule.RegisterType(
+                SwiftTypeName.FromModuleQualifiedName(refiner),
+                new TypeRecord
+                {
+                    CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", $"I{refiner.Substring(refiner.IndexOf('.') + 1)}"),
+                    SwiftTypeName = SwiftTypeName.FromModuleQualifiedName(refiner),
+                    MetadataAccessor = "",
+                    Flags = TypeRecordFlags.None,
+                    Kind = TypeRecordKind.Protocol,
+                    ProtocolConformances = new[] { SwiftTypeName.FromModuleQualifiedName(protocol) },
+                });
+        }
+        typeDatabase.AddModuleDatabase(testModule);
+        return typeDatabase;
+    }
+
     [Fact]
     public void GetImplementedInterfaces_UnconditionalEquatable_ReportsNoDroppedConformance()
     {
@@ -666,6 +791,55 @@ public class TypeHandlerHelpersTests
 
         Assert.Contains(interfaces, i => i == "IIterable<nint>");
         Assert.DoesNotContain(report.SkippedItems, i => i.Name == "TestModule.Iterable");
+    }
+
+    [Fact]
+    public void GetImplementedInterfaces_ClosedPATRefiningEncodable_OnlyWhereTheCodingConformanceIsProvablyUnconditional()
+    {
+        // `protocol Iterable: Encodable { associatedtype Element }` with `extension Box: Iterable
+        // where T: Encodable` binding Element to Int: the closed IIterable<nint> carries the coding
+        // marker, so the closed projection must not surface it for every Box<T>.
+        var typeDatabase = CreateTypeDatabaseWithPAT(refines: "Swift.Encodable");
+        var moduleDecl = CreateModuleDecl("TestModule");
+        var protocolDecl = CreatePATProtocolDecl(moduleDecl, "Iterable", "Element");
+        moduleDecl.Protocols.Add(protocolDecl);
+
+        StructDecl Box(string parameterConstraint)
+        {
+            var decl = CreateStructDeclWithConformances("Box", moduleDecl,
+                new TypeConformance(
+                    SwiftTypeName.FromModuleQualifiedName("TestModule.Box"),
+                    SwiftTypeName.FromModuleQualifiedName("TestModule.Iterable"),
+                    "$s10TestModule3BoxVyxGAA8IterableAAMc"));
+            decl.GenericParameters.Add(new GenericArgumentDecl(
+                "τ_0_0",
+                "T",
+                parameterConstraint.Length == 0
+                    ? new List<GenericParameterConformance>()
+                    : new List<GenericParameterConformance>
+                    {
+                        new(new[] { "τ_0_0" }, SwiftTypeName.FromModuleQualifiedName(parameterConstraint), ConformanceKind.Protocol)
+                    },
+                new List<GenericParameterConformance>()));
+            return decl;
+        }
+        moduleDecl.ConformanceGraph.AddWitness(
+            "TestModule.Box", "TestModule.Iterable", "Element", new NamedTypeSpec("Swift.Int"));
+
+        var validator = new ProtocolConformanceValidator(moduleDecl, typeDatabase);
+        IReadOnlyList<string> unconstrained = new List<string>();
+        var report = RunWithReport(moduleDecl, () =>
+            unconstrained = ProtocolConformanceHelper.GetImplementedInterfaces(
+                Box(parameterConstraint: ""), "Box<T>", "TestModule", typeDatabase, validator));
+        Assert.DoesNotContain(unconstrained, i => i.Contains("IIterable"));
+        var row = Assert.Single(report.SkippedItems, i => i.Name == "TestModule.Iterable");
+        Assert.Contains("Swift.Encodable", row.Details);
+
+        IReadOnlyList<string> constrained = new List<string>();
+        RunWithReport(moduleDecl, () =>
+            constrained = ProtocolConformanceHelper.GetImplementedInterfaces(
+                Box(parameterConstraint: "Swift.Encodable"), "Box<T>", "TestModule", typeDatabase, validator));
+        Assert.Contains(constrained, i => i == "IIterable<nint>");
     }
 
     /// <summary>
@@ -2034,7 +2208,7 @@ public class TypeHandlerHelpersTests
         return typeDatabase;
     }
 
-    private static TypeDatabase CreateTypeDatabaseWithPAT()
+    private static TypeDatabase CreateTypeDatabaseWithPAT(string refines = "")
     {
         var typeDatabase = new TypeDatabase();
         var swiftModule = new ModuleTypeDatabase("Swift", "/usr/lib/swift/libswiftCore.dylib");
@@ -2058,7 +2232,8 @@ public class TypeHandlerHelpersTests
                 SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Iterable"),
                 MetadataAccessor = "",
                 Flags = TypeRecordFlags.HasAssociatedTypes,
-                Kind = TypeRecordKind.Protocol
+                Kind = TypeRecordKind.Protocol,
+                ProtocolConformances = refines.Length == 0 ? null : new[] { SwiftTypeName.FromModuleQualifiedName(refines) },
             });
         typeDatabase.AddModuleDatabase(testModule);
         return typeDatabase;

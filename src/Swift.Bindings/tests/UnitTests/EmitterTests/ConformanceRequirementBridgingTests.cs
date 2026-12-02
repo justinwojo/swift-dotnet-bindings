@@ -564,26 +564,28 @@ public class ConformanceRequirementBridgingTests
     }
 
     /// <summary>
-    /// A conformance to Swift.Encodable is not named in the base list, but not because the protocol
-    /// has associated types (it has none): its requirement takes the encoder existential, which has no
-    /// C# projection.
+    /// A conformance to Swift.Encodable or Swift.Decodable is named in the base list as the runtime's
+    /// member-free marker interface, and its conformance dictionary is emitted: the protocol has no
+    /// associated types and no Self requirement, and nothing on the marker needs a C# member.
     /// </summary>
     [Theory]
-    [InlineData("Swift.Encodable", "encode(to:)")]
-    [InlineData("Swift.Decodable", "init(from:)")]
-    public void CodingProtocolConformance_ReportsItsRequirementNotAssociatedTypes(string protocolName, string requirement)
+    [InlineData("Swift.Encodable")]
+    [InlineData("Swift.Decodable")]
+    public void CodingProtocolConformance_IsNamedAsItsMarkerInterface(string protocolName)
     {
         var (module, db) = CreateModule("Unused");
         var conformer = CreateClass("Ticket", module);
         var conformance = new TypeConformance(conformer.SwiftTypeName, SwiftTypeName.FromModuleQualifiedName(protocolName), "$sdescriptor");
 
+        Assert.True(db.TryGetTypeRecord(SwiftTypeName.FromModuleQualifiedName(protocolName), out var record));
+        Assert.False(record!.Flags.HasFlag(TypeRecordFlags.HasAssociatedTypes), $"{protocolName} has no associated types");
+        Assert.False(record.Flags.HasFlag(TypeRecordFlags.HasSelfRequirement), $"{protocolName} has no Self requirement");
+
+        Assert.True(ProtocolConformanceHelper.ShouldEmitConformanceDictionary(conformance, db));
         var emits = ProtocolConformanceHelper.ShouldEmitConformanceInterface(conformance, "TestModule", db, out var drop);
 
-        Assert.False(emits);
-        Assert.NotNull(drop);
-        Assert.Equal(SkipReason.ConformanceNotFullyImplementable, drop!.Value.Reason);
-        Assert.Contains(requirement, drop.Value.Details);
-        Assert.DoesNotContain("associated types", drop.Value.Details);
+        Assert.True(emits, drop?.Details);
+        Assert.Null(drop);
     }
 
     /// <summary>
@@ -614,7 +616,8 @@ public class ConformanceRequirementBridgingTests
         Assert.True(SkipReason.GenericProtocolConstraint == reason, $"{reason}: {details}");
         Assert.NotNull(details);
         Assert.Contains("Swift.Hashable (it has a Self requirement", details);
-        Assert.Contains("Swift.Encodable (no C# interface carries its requirements", details);
+        Assert.Contains("Swift.Encodable (its C# interface is a member-free marker", details);
+        Assert.Contains("runtime protocol descriptor", details);
         Assert.DoesNotContain("associated types or self requirements", details);
     }
 

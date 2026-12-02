@@ -526,6 +526,26 @@ public class ProtocolExtensionDefaultsIndexTests
         Assert.Equal("apply(outcome:context:)", ProtocolExtensionEmitter.BuildMethodKey(method));
     }
 
+    // A label that is a C# keyword is stored escaped on the parsed decl (`@for`), with Swift's own
+    // spelling kept as OriginalSwiftName. The key must be Swift's spelling, or a default for
+    // `greeting(for:)` is never found and every conformer relying on it loses its conformance.
+    [Fact]
+    public void BuildMethodKey_KeywordLabel_UsesSwiftSpelling()
+    {
+        var moduleDecl = CreateModuleDeclWithTypes("TestModule");
+        var method = CreateMethodWithArgs(moduleDecl, "greeting", ("@for", "Swift.String"));
+        method.CSSignature[1].OriginalSwiftName = "for";
+
+        Assert.Equal("greeting(for:)", ProtocolExtensionEmitter.BuildMethodKey(method));
+
+        var extensionMethods = new Dictionary<string, List<ProtocolExtensionMethodDecl>>
+        {
+            ["TestModule.DefaultedGreeting"] = new() { CreateExtensionMethod("greeting", "greeting(for:)") }
+        };
+        var index = new ProtocolExtensionDefaultsIndex(extensionMethods, new List<ProtocolDecl>());
+        Assert.True(index.HasMethodDefault("TestModule.DefaultedGreeting", ProtocolExtensionEmitter.BuildMethodKey(method)));
+    }
+
     // The overload-aware key feeds the extension-injection collision gate against the same
     // extension-side keys, which render the wildcard as `_`. It must agree with BuildMethodKey on
     // the label axis or the gate compares two different label vocabularies.
