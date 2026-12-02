@@ -4664,16 +4664,18 @@ public static class ProtocolExtensionEmitter
 
     /// <summary>
     /// Reconstructs a PrintedName-like key from a MethodDecl for collision checking.
-    /// Format: "methodName(label1:label2:)" matching Swift's PrintedName convention.
+    /// Format: "methodName(label1:label2:)" matching Swift's PrintedName convention, spelled as
+    /// Swift spells it: a name or label that is a C# keyword (<c>for</c>, <c>lock</c>) is matched
+    /// by its Swift spelling, not the escaped C# identifier the parser stores in <c>Name</c>.
     /// </summary>
     internal static string BuildMethodKey(MethodDecl method)
     {
         // CSSignature[0] is the return type, params start at [1]
         if (method.CSSignature.Count <= 1)
-            return $"{method.Name}()";
+            return $"{method.GetSwiftName()}()";
 
-        var labels = string.Join("", method.CSSignature.Skip(1).Select(arg => $"{GetExternalLabel(arg)}:"));
-        return $"{method.Name}({labels})";
+        var labels = string.Join("", method.CSSignature.Skip(1).Select(arg => $"{SwiftLabel(arg)}:"));
+        return $"{method.GetSwiftName()}({labels})";
     }
 
     /// <summary>
@@ -4687,14 +4689,14 @@ public static class ProtocolExtensionEmitter
     internal static string BuildOverloadAwareMethodKey(MethodDecl method)
     {
         if (method.CSSignature.Count <= 1)
-            return $"{method.Name}()";
+            return $"{method.GetSwiftName()}()";
 
         var labelTypes = string.Join(",", method.CSSignature.Skip(1).Select(arg =>
         {
             var typeName = arg.SwiftTypeSpec?.ToString() ?? string.Empty;
-            return $"{GetExternalLabel(arg)}:{typeName}";
+            return $"{SwiftLabel(arg)}:{typeName}";
         }));
-        return $"{method.Name}({labelTypes})";
+        return $"{method.GetSwiftName()}({labelTypes})";
     }
 
     /// <summary>

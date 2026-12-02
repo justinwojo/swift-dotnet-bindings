@@ -560,6 +560,31 @@ public class ProtocolExtensionDefaultsIndexTests
         Assert.True(index.HasMethodDefault("TestModule.FrameStage", ProtocolExtensionEmitter.BuildMethodKey(method)));
     }
 
+    // A name or label that is a C# keyword reaches the MethodDecl escaped (`_for`, `_lock`), with the
+    // Swift spelling kept beside it. The index is keyed on the swiftinterface's own spelling, so the
+    // rebuilt key has to use the Swift one: keyed on the escaped name, a requirement whose only
+    // default lives in an extension found none, and lost its default interface member, which every
+    // C# implementer that relies on the Swift default then fails to compile against (CS0535).
+    [Fact]
+    public void HasMethodDefault_KeywordNameAndLabel_FoundViaRebuiltKey()
+    {
+        var moduleDecl = CreateModuleDeclWithTypes("TestModule");
+        var method = CreateMethodWithArgs(moduleDecl, "_lock", ("_for", "Swift.Int32"));
+        method.OriginalSwiftName = "lock";
+        method.CSSignature[1].OriginalSwiftName = "for";
+
+        Assert.Equal("lock(for:)", ProtocolExtensionEmitter.BuildMethodKey(method));
+        Assert.StartsWith("lock(for:", ProtocolExtensionEmitter.BuildOverloadAwareMethodKey(method));
+
+        var extensionMethods = new Dictionary<string, List<ProtocolExtensionMethodDecl>>
+        {
+            ["TestModule.Delegate"] = new() { CreateExtensionMethod("lock", "lock(for:)") }
+        };
+        var index = new ProtocolExtensionDefaultsIndex(extensionMethods, new List<ProtocolDecl>());
+
+        Assert.True(index.HasMethodDefault("TestModule.Delegate", ProtocolExtensionEmitter.BuildMethodKey(method)));
+    }
+
     #endregion
 
     #region Helpers
