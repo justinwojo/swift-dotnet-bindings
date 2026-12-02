@@ -176,6 +176,13 @@
       ]
     },
     {
+      "protocol": "SwiftBindingsTestLib.CsmAsyncDumpStyle",
+      "conformers": [
+        { "swiftType": "SwiftBindingsTestLib.CsmAsyncPlainStyle", "csharpType": "CsmAsyncPlainStyle" },
+        { "swiftType": "SwiftBindingsTestLib.CsmAsyncTaggedStyle", "csharpType": "CsmAsyncTaggedStyle" }
+      ]
+    },
+    {
       "protocol": "SwiftBindingsTestLib.ProtocolBag_Filterable",
       "conformers": [
         {

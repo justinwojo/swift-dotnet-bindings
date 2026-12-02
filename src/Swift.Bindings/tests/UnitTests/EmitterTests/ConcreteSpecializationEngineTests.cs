@@ -427,6 +427,334 @@ public class ConcreteSpecializationEngineTests
     }
 
     /// <summary>
+    /// <c>func dump(_ prefix: Int32, bytes: some Sequence&lt;UInt8&gt; = [UInt8]()) async -&gt; Int32</c>,
+    /// closed over each of its two conformers. The defaulted parameter is the one the pairings
+    /// specialize, so each specialization takes it and the two differ only in its type: both must
+    /// be declared, each passing its own conformer to its own wrapper, beside the form that leaves the
+    /// parameter to its Swift default.
+    /// </summary>
+    [Fact]
+    public void EmitConcreteSpecializations_AsyncDefaultedSpecializedParameter_EmitsEveryConformer()
+    {
+        var (typeDecl, db, engine) = CreateAsyncDefaultedBytesHost();
+
+        var (cs, swift) = EmitSpecializations(typeDecl, db, engine);
+
+        var primaries = ParameterTypeLists(cs, "JoinItemsAsync")
+            .Where(types => types.Split(", ").Length == 3)
+            .ToList();
+        Assert.Equal(2, primaries.Count);
+        Assert.Equal(2, primaries.Distinct(StringComparer.Ordinal).Count());
+        // Each wrapper passes the conformer it was given; none falls back to the Swift default.
+        var wrapperCalls = System.Text.RegularExpressions.Regex.Matches(swift, @"\.joinItems\(\s*([^)]*)\)")
+            .Select(m => System.Text.RegularExpressions.Regex.Replace(m.Groups[1].Value, @"\s+", " ").Trim())
+            .ToList();
+        Assert.Equal(2, wrapperCalls.Count(call => call.Contains("bytes:", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// <c>func dump(_ prefix: Int32, bytes: [some Sequence&lt;UInt8&gt;] = []) async -&gt; Int32</c>:
+    /// the defaulted parameter is not itself the specialized one, but its type mentions it, so each
+    /// conformer closes it to a different array type. The two specializations must both be declared.
+    /// </summary>
+    [Fact]
+    public void EmitConcreteSpecializations_AsyncDefaultedParameterOverTheSpecializedType_EmitsEveryConformer()
+    {
+        var (typeDecl, db, engine) = CreateAsyncDefaultedBytesHost();
+        var defaulted = typeDecl.Methods[0].CSSignature[2];
+        typeDecl.Methods[0].CSSignature[2] = defaulted with
+        {
+            SwiftTypeSpec = new NamedTypeSpec("Swift.Array", new NamedTypeSpec("τ_0_0")),
+            SwiftDefaultExpression = "[]",
+        };
+
+        var (cs, _) = EmitSpecializations(typeDecl, db, engine);
+
+        var primaries = ParameterTypeLists(cs, "JoinItemsAsync")
+            .Where(types => types.Split(", ").Length == 3)
+            .ToList();
+        Assert.Equal(2, primaries.Count);
+        Assert.Equal(2, primaries.Distinct(StringComparer.Ordinal).Count());
+    }
+
+    /// <summary>
+    /// A method-generic member whose only conformer no specialization can render, by its type alone,
+    /// emits no specialization; the refused specialization must still leave a skip row naming the
+    /// conformer and why, rather than vanish from the report. Sync and async take separate gates.
+    /// </summary>
+    [Theory]
+    [InlineData(false, TypeRecordFlags.ObjCBridged, "ObjC/native-bridged")]
+    [InlineData(false, TypeRecordFlags.ObjCRooted, "ObjC/native-bridged")]
+    [InlineData(true, TypeRecordFlags.ObjCRooted, "ObjC/native-bridged")]
+    public void EmitConcreteSpecializations_StructurallyRefusedConformer_RecordsASkipRow(
+        bool isAsync, TypeRecordFlags flags, string category)
+    {
+        var (typeDecl, db, engine) = CreateProcessorWithProcessOverloads(ProcessSignature(prefixHasDefault: false, "tags"));
+        typeDecl.Methods[0].IsAsync = isAsync;
+        db.Register(SwiftTypeName.FromModuleQualifiedName("TestLib.ConcreteItem"), "TestLib", "ConcreteItem",
+            kind: TypeRecordKind.Class, flags: flags);
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.String"), "Swift", "SwiftString");
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.Int"), "System", "Int64");
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.Set"), "Swift", "SwiftSet");
+
+        ReportCollector.Reset();
+        ReportCollector.Start(typeDecl.ModuleDecl!);
+        try
+        {
+            var (cs, _) = EmitSpecializations(typeDecl, db, engine);
+            var report = Assert.IsType<BindingReport>(ReportCollector.Complete());
+
+            Assert.DoesNotContain("TestLib.ConcreteItem item", cs, StringComparison.Ordinal);
+            var row = Assert.Single(report.SkippedItems, s => s.Name == "process");
+            Assert.Equal(SkipReason.UnsupportedType, row.Reason);
+            Assert.Contains("TestLib.ConcreteItem", row.Details, StringComparison.Ordinal);
+            Assert.Contains(category, row.Details, StringComparison.Ordinal);
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
+    }
+
+    /// <summary>
+    /// A concrete specialization is public surface like any other member: the API manifest lists it,
+    /// sync or async, against the wrapper it calls, keyed like the declaration map's entry for it.
+    /// </summary>
+    [Fact]
+    public void EmitConcreteSpecializations_Specialization_IsListedInTheApiManifest()
+    {
+        var (typeDecl, db, engine) = CreateProcessorWithProcessOverloads(ProcessSignature(prefixHasDefault: false, "tags"));
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.String"), "Swift", "SwiftString");
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.Int"), "System", "Int64");
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.Set"), "Swift", "SwiftSet");
+        var emissionContext = new ModuleEmissionContext();
+
+        var (cs, _) = EmitSpecializations(typeDecl, db, engine, emissionContext);
+
+        var entry = Assert.Single(emissionContext.ApiManifestEntries, e => e.Key.StartsWith("Processor.Process(", StringComparison.Ordinal));
+        Assert.Contains("ConcreteItem", entry.Key, StringComparison.Ordinal);
+        Assert.StartsWith("SBW_CSM_", entry.Value, StringComparison.Ordinal);
+        Assert.Contains(entry.Value, cs, StringComparison.Ordinal);
+        Assert.Contains(entry.Key, emissionContext.SwiftMemberDeclarations.Keys);
+    }
+
+    [Fact]
+    public void EmitConcreteSpecializations_AsyncSpecialization_IsListedInTheApiManifest()
+    {
+        var (typeDecl, db, engine) = CreateAsyncDefaultedBytesHost();
+        var emissionContext = new ModuleEmissionContext();
+
+        var (cs, _) = EmitSpecializations(typeDecl, db, engine, emissionContext);
+
+        var primaries = emissionContext.ApiManifestEntries
+            .Where(e => e.Key.StartsWith("Host.JoinItemsAsync(", StringComparison.Ordinal) && e.Key.Split(',').Length == 3)
+            .ToList();
+        Assert.Equal(2, primaries.Count);
+        Assert.All(primaries, e =>
+        {
+            Assert.Contains(e.Value, cs, StringComparison.Ordinal);
+            Assert.Contains(e.Key, emissionContext.SwiftMemberDeclarations.Keys);
+        });
+    }
+
+    /// <summary>
+    /// A specialization declared in its parent's own body shares that body with the parent's
+    /// properties and nested types, and with the parent's own name. One spelled like such a member
+    /// moves off it the way the open-generic member beside it does (<c>ProcessMethod</c>,
+    /// <c>GetProcess</c>), rather than declaring a second member of that name (CS0102, CS0542).
+    /// </summary>
+    [Theory]
+    [InlineData("property", "ProcessMethod")]
+    [InlineData("nestedType", "ProcessMethod")]
+    [InlineData("parentName", "GetProcess")]
+    public void EmitConcreteSpecializations_NameHeldByAParentMember_MovesOffIt(string holder, string expectedName)
+    {
+        var (typeDecl, db, engine) = CreateProcessorWithProcessOverloads(ProcessSignature(prefixHasDefault: false, "tags"));
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.String"), "Swift", "SwiftString");
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.Int"), "System", "Int64");
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.Set"), "Swift", "SwiftSet");
+        switch (holder)
+        {
+            case "property":
+                typeDecl.Properties.Add(new PropertyDecl
+                {
+                    Name = "process",
+                    SwiftTypeSpec = new NamedTypeSpec("Swift.Int"),
+                    IsStatic = false,
+                    HasStorage = true,
+                    Accessors = new List<AccessorDecl>(),
+                    ParentDecl = typeDecl,
+                    ModuleDecl = typeDecl.ModuleDecl,
+                });
+                break;
+            case "nestedType":
+                db.Register(SwiftTypeName.FromModuleQualifiedName("TestLib.Processor.Process"), "TestLib", "Processor.Process");
+                typeDecl.Types.Add(new StructDecl
+                {
+                    Name = "Process",
+                    SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestLib.Processor.Process"),
+                    MangledName = "",
+                    MetadataAccessor = "",
+                    IsFrozen = false,
+                    Properties = new List<PropertyDecl>(),
+                    Methods = new List<MethodDecl>(),
+                    Types = new List<TypeDecl>(),
+                    Operators = new List<OperatorDecl>(),
+                    Subscripts = new List<SubscriptDecl>(),
+                    GenericParameters = new List<GenericArgumentDecl>(),
+                    Conformances = new List<TypeConformance>(),
+                    ParentDecl = typeDecl,
+                    ModuleDecl = typeDecl.ModuleDecl,
+                });
+                break;
+            case "parentName":
+                typeDecl = typeDecl with
+                {
+                    Name = "Process",
+                    SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestLib.Process"),
+                };
+                db.Register(typeDecl.SwiftTypeName, "TestLib", "Process");
+                foreach (var method in typeDecl.Methods)
+                    method.ParentDecl = typeDecl;
+                break;
+        }
+
+        var (cs, _) = EmitSpecializations(typeDecl, db, engine);
+
+        Assert.Single(ParameterTypeLists(cs, expectedName));
+        Assert.Empty(ParameterTypeLists(cs, "Process"));
+    }
+
+    /// <summary>
+    /// The name a specialization moves to off a parent property can be another generic method's own:
+    /// <c>process(…)</c> beside a <c>process</c> property moves to <c>ProcessMethod</c>, which
+    /// <c>processMethod(…)</c> specializes under with the same parameters. That signature belongs to
+    /// <c>processMethod</c> whichever of the two is declared first, and whether or not it is static
+    /// (C# does not overload on that), and the moved specialization is withheld with a row naming it
+    /// instead of taking it or vanishing.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void EmitConcreteSpecializations_MovedNameHeldByASiblingsOwnName_IsWithheldWithARow(bool siblingFirst, bool siblingIsInstance)
+    {
+        var (typeDecl, db, engine) = CreateProcessorWithProcessOverloads(
+            ProcessSignature(prefixHasDefault: false, "tags"), ProcessSignature(prefixHasDefault: false, "tags"));
+        var sibling = typeDecl.Methods[1] with
+        {
+            Name = "processMethod",
+            MethodType = siblingIsInstance ? MethodType.Instance : typeDecl.Methods[1].MethodType,
+        };
+        typeDecl.Methods = siblingFirst
+            ? new List<MethodDecl> { sibling, typeDecl.Methods[0] }
+            : new List<MethodDecl> { typeDecl.Methods[0], sibling };
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.String"), "Swift", "SwiftString");
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.Int"), "System", "Int64");
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.Set"), "Swift", "SwiftSet");
+        typeDecl.Properties.Add(new PropertyDecl
+        {
+            Name = "process",
+            SwiftTypeSpec = new NamedTypeSpec("Swift.Int"),
+            IsStatic = false,
+            HasStorage = true,
+            Accessors = new List<AccessorDecl>(),
+            ParentDecl = typeDecl,
+            ModuleDecl = typeDecl.ModuleDecl,
+        });
+
+        ReportCollector.Reset();
+        ReportCollector.Start(typeDecl.ModuleDecl!);
+        try
+        {
+            var (cs, swift) = EmitSpecializations(typeDecl, db, engine);
+            var report = Assert.IsType<BindingReport>(ReportCollector.Complete());
+
+            Assert.Single(ParameterTypeLists(cs, "ProcessMethod"));
+            Assert.Contains("processMethod(", swift, StringComparison.Ordinal);
+            Assert.DoesNotContain(".process(", swift, StringComparison.Ordinal);
+            var row = Assert.Single(report.SkippedItems, s => s.Name == "process" && s.Reason == SkipReason.DuplicateSignature);
+            Assert.Contains("processMethod(", row.Details, StringComparison.Ordinal);
+            Assert.Contains("'Process' is a property or nested type of Processor", row.Details, StringComparison.Ordinal);
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
+    }
+
+    /// <summary>
+    /// An async sibling spelled like the moved name never holds it: its specialization emits with the
+    /// <c>Async</c> suffix. The moved synchronous specialization emits, with no row.
+    /// </summary>
+    [Fact]
+    public void EmitConcreteSpecializations_MovedNameSpelledLikeAnAsyncSibling_StillEmits()
+    {
+        var (typeDecl, db, engine) = CreateProcessorWithProcessOverloads(
+            ProcessSignature(prefixHasDefault: false, "tags"), ProcessSignature(prefixHasDefault: false, "tags"));
+        typeDecl.Methods = new List<MethodDecl>
+        {
+            typeDecl.Methods[0],
+            typeDecl.Methods[1] with { Name = "processMethod", IsAsync = true },
+        };
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.String"), "Swift", "SwiftString");
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.Int"), "System", "Int64");
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.Set"), "Swift", "SwiftSet");
+        typeDecl.Properties.Add(new PropertyDecl
+        {
+            Name = "process",
+            SwiftTypeSpec = new NamedTypeSpec("Swift.Int"),
+            IsStatic = false,
+            HasStorage = true,
+            Accessors = new List<AccessorDecl>(),
+            ParentDecl = typeDecl,
+            ModuleDecl = typeDecl.ModuleDecl,
+        });
+
+        ReportCollector.Reset();
+        ReportCollector.Start(typeDecl.ModuleDecl!);
+        try
+        {
+            var (cs, _) = EmitSpecializations(typeDecl, db, engine);
+            var report = Assert.IsType<BindingReport>(ReportCollector.Complete());
+
+            Assert.Single(ParameterTypeLists(cs, "ProcessMethod"));
+            Assert.DoesNotContain(report.SkippedItems, s => s.Reason == SkipReason.DuplicateSignature);
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
+    }
+
+    /// <summary>
+    /// A generic parent's conformer no specialization can render is refused once, for every member of
+    /// the parent, by the engine's parent filter. The refusal must reach the emission report's
+    /// conformer rejections with the reason, beside the constraint rejections that filter records.
+    /// </summary>
+    [Fact]
+    public void ResolveParentSpecializableParams_StructurallyRefusedConformer_IsRecordedAsARejection()
+    {
+        var db = new ResolvingTypeDatabase();
+        var conformerName = SwiftTypeName.FromModuleQualifiedName("TestLib.ConcreteItem");
+        db.Register(conformerName, "TestLib", "ConcreteItem", kind: TypeRecordKind.Class, flags: TypeRecordFlags.ObjCBridged);
+        db.Register(SwiftTypeName.FromModuleQualifiedName("TestLib.Box"), "TestLib", "Box");
+        var engine = new ConcreteSpecializationEngine(db);
+        var moduleDecl = CreateModuleWithConformer("TestLib", "TestLib.ConcreteItem", "TestLib.Processable");
+        engine.IndexModuleConformances(moduleDecl);
+        var parent = CreateGenericStructWithParentOnlyPlainMethod("Box", "attach", "TestLib.Processable");
+        parent.ModuleDecl = moduleDecl;
+
+        _ = engine.FindSpecializableMethods(parent);
+
+        var rejection = Assert.Single(engine.RejectedPairings);
+        Assert.Equal("TestLib.ConcreteItem", rejection.ConformerSwiftType);
+        Assert.Equal(nameof(ConcreteProtocolSpecializationEmitter.StructuralEmitReject.ObjCBridged), rejection.MissingConstraint);
+        Assert.Contains("ObjC/native-bridged", rejection.Reason, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// A specialization returning <c>[any P]</c> for a protocol with a generated proxy cannot marshal
     /// the array on the interface type (no Swift metadata), so it takes the existential carrier on the
     /// wire and the projected list in public, like the generic member. A well-known carrier and
@@ -758,6 +1086,39 @@ public class ConcreteSpecializationEngineTests
     /// order. Each sibling is generic over <c>some Collection&lt;String&gt;</c>, so the
     /// specialization lane closes it over <c>[String]</c>.
     /// </summary>
+    /// <summary>
+    /// A host whose one async <c>joinItems(_:prefix:bytes:)</c> takes a defaulted
+    /// <c>some Sequence&lt;UInt8&gt;</c>, closed over <c>[UInt8]</c> and <c>Data</c>.
+    /// </summary>
+    private static (ClassDecl TypeDecl, ResolvingTypeDatabase Db, ConcreteSpecializationEngine Engine) CreateAsyncDefaultedBytesHost()
+    {
+        var (typeDecl, db, engine) = CreateHostWithJoinItemsOverloads(new List<ArgumentDecl>
+        {
+            new() { Name = "", PrivateName = "", IsInOut = false, ParentDecl = null, ModuleDecl = null, SwiftTypeSpec = new NamedTypeSpec("Swift.Int32"), IsGeneric = false },
+            new() { Name = "", PrivateName = "prefix", IsInOut = false, ParentDecl = null, ModuleDecl = null, SwiftTypeSpec = new NamedTypeSpec("Swift.Int32"), IsGeneric = false },
+            new() { Name = "bytes", PrivateName = "bytes", IsInOut = false, ParentDecl = null, ModuleDecl = null, SwiftTypeSpec = new NamedTypeSpec("τ_0_0"), IsGeneric = true, HasDefaultArg = true, SwiftDefaultExpression = "[UInt8]()" },
+        });
+        var method = typeDecl.Methods[0];
+        method.IsAsync = true;
+        method.GenericParameters = new List<GenericArgumentDecl>
+        {
+            new("τ_0_0", "T",
+                new List<GenericParameterConformance>
+                {
+                    new(new[] { "τ_0_0" }, SwiftTypeName.FromModuleQualifiedName("Swift.Sequence"), ConformanceKind.Protocol),
+                },
+                new List<GenericParameterConformance>
+                {
+                    new(new[] { "τ_0_0", "Element" }, SwiftTypeName.FromModuleQualifiedName("Swift.UInt8"), ConformanceKind.ConcreteType),
+                }),
+        };
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.Int32"), "System", "Int32", flags: TypeRecordFlags.Frozen);
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.UInt8"), "System", "Byte", flags: TypeRecordFlags.Frozen);
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.Array"), "Swift", "SwiftArray");
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Foundation.Data"), "Foundation", "Data");
+        return (typeDecl, db, engine);
+    }
+
     private static (ClassDecl TypeDecl, ResolvingTypeDatabase Db, ConcreteSpecializationEngine Engine)
         CreateHostWithJoinItemsOverloads(params List<ArgumentDecl>[] signatures)
     {
@@ -811,13 +1172,13 @@ public class ConcreteSpecializationEngineTests
             .ToList();
 
     private static (string CSharp, string Swift) EmitSpecializations(
-        TypeDecl typeDecl, ITypeDatabase db, ConcreteSpecializationEngine engine)
+        TypeDecl typeDecl, ITypeDatabase db, ConcreteSpecializationEngine engine, ModuleEmissionContext? emissionContext = null)
     {
         var csOutput = new StringWriter();
         var swiftOutput = new StringWriter();
         ConcreteProtocolSpecializationEmitter.EmitConcreteSpecializations(
             new CSharpWriter(csOutput), new SwiftWriter(swiftOutput), typeDecl, db,
-            new ModuleEmissionContext(), engine, NullLogger.Instance);
+            emissionContext ?? new ModuleEmissionContext(), engine, NullLogger.Instance);
         return (csOutput.ToString(), swiftOutput.ToString());
     }
 

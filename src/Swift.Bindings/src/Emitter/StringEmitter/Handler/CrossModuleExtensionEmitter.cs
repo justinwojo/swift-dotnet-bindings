@@ -166,7 +166,7 @@ public static partial class CrossModuleExtensionEmitter
             csWriter.WriteLine("{");
             csWriter.Indent++;
 
-            var emittedSignatures = new HashSet<string>();
+            var emittedSignatures = new ExtensionSignatureClaims(methods);
             var declined = new List<BaseDecl>();
             var bound = new HashSet<string>(StringComparer.Ordinal);
             // Trampoline P/Invokes accumulate here so the NativeMethods block can emit
@@ -174,13 +174,11 @@ public static partial class CrossModuleExtensionEmitter
             var trampolinePinvokes = new List<ClassTrampolinePInvokeInfo>();
             // The full Swift name: a nested receiver (`Outer.Inner`) is spelled through its outer types.
             var origSwiftTypeQualified = classDecl.SwiftTypeName.ModuleQualifiedName;
-            // Methods routed through the trampoline path — tracked so the NativeMethods
-            // pass below can skip emitting their direct Swift-conv P/Invoke as well.
-            var methodsRoutedToTrampoline = new HashSet<MethodDecl>();
-            // Members withdrawn for referencing an absent Apple type — tracked so the NativeMethods
-            // pass below does not emit an orphan P/Invoke for a member whose wrapper never emitted.
-            var withdrawnMethods = new HashSet<MethodDecl>();
-            var withdrawnProperties = new HashSet<PropertyDecl>();
+            // The members bound on the direct path, the only ones whose bodies call a NativeMethods
+            // P/Invoke of their own. One routed through a trampoline, withdrawn for an absent Apple
+            // type, or withheld because another member holds its C# signature declares none, so the
+            // NativeMethods pass below leaves no P/Invoke nothing calls.
+            var directlyEmitted = new HashSet<BaseDecl>(ReferenceEqualityComparer.Instance);
 
             // Emit properties as Get/Set methods
             foreach (var property in properties)
@@ -188,15 +186,13 @@ public static partial class CrossModuleExtensionEmitter
                 // Withdraw before classification: an Apple type absent from the .NET surface would
                 // resolve to a phantom bridged record and dangle in the getter/setter body.
                 if (TryWithdrawAbsentAppleProperty(csWriter, property, classDecl, typeDatabase, context?.GetEmissionContext()))
-                {
-                    withdrawnProperties.Add(property);
                     continue;
-                }
 
                 if (TryEmitPropertyExtension(csWriter, property, classDecl, origCSharpType, moduleLibPath, wrapperLibPath, currentModule, typeDatabase, emittedSignatures, context?.GetEmissionContext(), logger))
                 {
                     emittedCount++;
                     bound.Add(BindKey(property));
+                    directlyEmitted.Add(property);
                 }
                 else
                 {
@@ -226,16 +222,12 @@ public static partial class CrossModuleExtensionEmitter
                 // and the coarse cdecl classifier below would otherwise accept it as an ObjC-class
                 // pointer and emit a dangling reference.
                 if (TryWithdrawAbsentAppleMethod(csWriter, method, classDecl, typeDatabase, context?.GetEmissionContext()))
-                {
-                    withdrawnMethods.Add(method);
                     continue;
-                }
 
                 if (TryEmitAsyncOrThrowsExtensionTrampoline(
                         csWriter, swiftWriter, method, classDecl, origCSharpType, origSwiftTypeQualified,
                         wrapperLibPath, currentModule, typeDatabase, emittedSignatures, trampolinePinvokes, context, logger))
                 {
-                    methodsRoutedToTrampoline.Add(method);
                     emittedCount++;
                     bound.Add(BindKey(method));
                     continue;
@@ -245,7 +237,6 @@ public static partial class CrossModuleExtensionEmitter
                         csWriter, swiftWriter, method, classDecl, origCSharpType, origSwiftTypeQualified,
                         wrapperLibPath, currentModule, typeDatabase, emittedSignatures, trampolinePinvokes, context, logger))
                 {
-                    methodsRoutedToTrampoline.Add(method);
                     emittedCount++;
                     bound.Add(BindKey(method));
                     continue;
@@ -255,13 +246,14 @@ public static partial class CrossModuleExtensionEmitter
                 {
                     emittedCount++;
                     bound.Add(BindKey(method));
+                    directlyEmitted.Add(method);
                 }
                 else
                 {
                     declined.Add(method);
                 }
             }
-            RecordDeclinedUnlessBound(declined, bound, classDecl, moduleDecl, context?.GetEmissionContext());
+            RecordDeclinedUnlessBound(declined, bound, emittedSignatures, classDecl, moduleDecl, context?.GetEmissionContext());
 
             // Emit NativeMethods if we emitted anything
             if (emittedCount > 0)
@@ -279,18 +271,14 @@ public static partial class CrossModuleExtensionEmitter
 
                 foreach (var property in properties)
                 {
-                    if (withdrawnProperties.Contains(property))
+                    if (!directlyEmitted.Contains(property))
                         continue;
                     EmitPropertyNativeMethods(csWriter, property, classDecl, moduleLibPath, wrapperLibPath, typeDatabase, emissionContext, logger);
                 }
 
                 foreach (var method in methods)
                 {
-                    if (method.IsAccessor)
-                        continue;
-                    if (methodsRoutedToTrampoline.Contains(method))
-                        continue;
-                    if (withdrawnMethods.Contains(method))
+                    if (!directlyEmitted.Contains(method))
                         continue;
                     EmitMethodNativeMethod(csWriter, method, classDecl, moduleLibPath, wrapperLibPath, typeDatabase, emissionContext, logger);
                 }
@@ -442,18 +430,216 @@ public static partial class CrossModuleExtensionEmitter
 
     /// <summary>
     /// Reports the members a receiver's TryEmit* gates declined, except one whose declaration was bound
-    /// under another entry (a duplicate ABI entry for the same symbol fails only the signature dedup).
+    /// under another entry (a duplicate ABI entry for the same symbol fails only the signature claim).
+    /// A member withheld because another member holds its C# signature is reported as that, naming the
+    /// holder, rather than as a shape this path does not bind.
     /// </summary>
     private static void RecordDeclinedUnlessBound(
-        List<BaseDecl> declined, HashSet<string> bound, TypeDecl receiver, ModuleDecl moduleDecl,
-        ModuleEmissionContext? emissionContext)
+        List<BaseDecl> declined, HashSet<string> bound, ExtensionSignatureClaims claims, TypeDecl receiver,
+        ModuleDecl moduleDecl, ModuleEmissionContext? emissionContext)
     {
         foreach (var member in declined)
         {
-            if (!bound.Contains(BindKey(member)))
-                RecordUnboundCrossModuleMember(member, receiver, moduleDecl, ShapeNotBound, emissionContext);
+            if (bound.Contains(BindKey(member)))
+                continue;
+            if (claims.TryGetWithholding(member, out var holder, out var signature))
+            {
+                var (withheld, holding) = (DescribeSwiftMember(member), DescribeSwiftMember(holder));
+                if (withheld == holding)
+                    (withheld, holding) = (DescribeSwiftMemberWithResult(member), DescribeSwiftMemberWithResult(holder));
+                RecordDecline(member, receiver, SkipReason.DuplicateSignature,
+                    $"Extension on foreign type '{receiver.SwiftTypeName.ModuleQualifiedName}': '{withheld}' " +
+                    $"would declare {signature}, which '{holding}' already declares, and no argument " +
+                    "label or parameter type names it apart.", emissionContext);
+                continue;
+            }
+            RecordUnboundCrossModuleMember(member, receiver, moduleDecl, ShapeNotBound, emissionContext);
         }
     }
+
+    /// <summary>
+    /// The C# signatures one <c>{receiver}{module}Extensions</c> class declares, each with the member
+    /// that holds it. Two Swift members of a foreign receiver can project onto one C# signature
+    /// (<c>scale(by:)</c> and <c>scale(to:)</c> over the same parameter type); the first keeps the
+    /// name it has always emitted under, and the later one takes the label- or type-derived name the
+    /// type-body overload ladder gives a colliding member, so both stay callable. A rung names the
+    /// later member only where it actually tells the two apart: a member whose labels and Swift
+    /// parameter types are the holder's own (they differ by return type alone) gets no invented name
+    /// that would hide they are the same call. It is withheld, and the receiver's decline pass
+    /// reports it as a <see cref="SkipReason.DuplicateSignature"/> naming the member holding the
+    /// signature. A rung never takes the name another method of the class emits under by its own
+    /// name over parameters that may project alike (the same effects and Swift parameter types up to
+    /// optionality, which a C# signature may not tell apart): that signature is the other member's,
+    /// and taking it first would move every existing call to it onto a different Swift member.
+    /// </summary>
+    internal sealed class ExtensionSignatureClaims
+    {
+        private readonly Dictionary<string, BaseDecl> _holders = new(StringComparer.Ordinal);
+        private readonly Dictionary<BaseDecl, (BaseDecl Holder, string Signature)> _withheld =
+            new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<string, List<MethodDecl>> _naturalNameOwners = new(StringComparer.Ordinal);
+
+        /// <param name="methods">Every method the class may emit, so a rung can leave each one's own
+        /// name to it.</param>
+        public ExtensionSignatureClaims(IEnumerable<MethodDecl> methods)
+        {
+            foreach (var method in methods)
+            {
+                if (method.IsAccessor) continue;
+                var name = NaturalName(method);
+                if (!_naturalNameOwners.TryGetValue(name, out var owners))
+                    _naturalNameOwners[name] = owners = new List<MethodDecl>();
+                owners.Add(method);
+            }
+        }
+
+        /// <summary>
+        /// Whether two methods' C# parameter lists may coincide: both async or both not (an async
+        /// member takes a trailing CancellationToken), over the same Swift parameter types once
+        /// optionality is set aside, since a nullable reference annotation does not tell two C#
+        /// signatures apart. Errs toward true: a false match only sends a rename to its next rung.
+        /// </summary>
+        private static bool MayProjectAlike(MethodDecl a, MethodDecl b)
+            => a.IsAsync == b.IsAsync
+                && a.CSSignature.Skip(1).Select(ParameterShape)
+                    .SequenceEqual(b.CSSignature.Skip(1).Select(ParameterShape), StringComparer.Ordinal);
+
+        private static string ParameterShape(ArgumentDecl parameter)
+            => System.Text.RegularExpressions.Regex.Replace(
+                parameter.SwiftTypeSpec?.ToString() ?? "", @"Swift\.Optional<|[?<>]", "");
+
+        /// <summary>
+        /// The C# name a method of the class emits under when nothing renames it: its Swift name in
+        /// Pascal case, with the <c>Async</c> suffix an async member's trampoline adds.
+        /// </summary>
+        private static string NaturalName(MethodDecl method)
+        {
+            var name = NameProvider.ToPascalCase(method.Name);
+            return method.IsAsync && !name.EndsWith("Async", StringComparison.Ordinal) ? name + "Async" : name;
+        }
+
+        /// <summary>How many signatures are held.</summary>
+        public int Count => _holders.Count;
+
+        /// <summary>
+        /// Claims the signature <paramref name="build"/> gives <paramref name="method"/> under its own
+        /// name, or under the ladder's name when that is held. <paramref name="build"/> maps a
+        /// Swift-level name input to the C# member name and the claim key that name occupies. Returns
+        /// the C# name to emit under, or null when the member must not be emitted: a second ABI entry
+        /// for a declaration already emitted (bound under its first entry, so it carries no row), or
+        /// a member the ladder cannot name apart (withheld, with a row from the decline pass).
+        /// </summary>
+        public string? ClaimMethod(MethodDecl method, Func<string, (string Name, string Key)> build)
+        {
+            var natural = build(method.Name);
+            if (TryClaim(natural.Key, method))
+                return natural.Name;
+            var holder = _holders[natural.Key];
+            if (string.Equals(BindKey(holder), BindKey(method), StringComparison.Ordinal))
+                return null;
+
+            var labelInput = OverloadNameDisambiguator.BuildLabelDerivedNameInput(method);
+            var holderMethod = holder as MethodDecl;
+            var holderLabelInput = holderMethod is null ? null : OverloadNameDisambiguator.BuildLabelDerivedNameInput(holderMethod);
+            if (TryRung(method, natural.Name, labelInput, holderLabelInput, build, OverloadNameOutcome.LabelDerived) is { } byLabel)
+                return byLabel;
+
+            var typeInput = OverloadNameDisambiguator.BuildTypeDerivedNameInput(method, labelInput);
+            var holderTypeInput = holderMethod is null ? null : OverloadNameDisambiguator.BuildTypeDerivedNameInput(holderMethod, holderLabelInput!);
+            if (TryRung(method, natural.Name, typeInput, holderTypeInput, build, OverloadNameOutcome.TypeDerived) is { } byType)
+                return byType;
+
+            _withheld[method] = (holder, natural.Key);
+            return null;
+        }
+
+        /// <summary>
+        /// Claims the signature <paramref name="nameInput"/> gives <paramref name="method"/>, when the
+        /// input adds something to the method's own name, is not what the same rung gives the holder,
+        /// and does not land on another method's own name, and records the rename in the overload
+        /// ledger under the names this class declares. Returns the C# name, or null.
+        /// </summary>
+        private string? TryRung(MethodDecl method, string naturalName, string nameInput, string? holderNameInput,
+            Func<string, (string Name, string Key)> build, OverloadNameOutcome outcome)
+        {
+            if (string.Equals(nameInput, method.Name, StringComparison.Ordinal)
+                || string.Equals(nameInput, holderNameInput, StringComparison.Ordinal))
+                return null;
+            var candidate = build(nameInput);
+            if (_naturalNameOwners.TryGetValue(candidate.Name, out var owners)
+                && owners.Any(o => !ReferenceEquals(o, method) && MayProjectAlike(o, method)))
+                return null;
+            if (!TryClaim(candidate.Key, method))
+                return null;
+            _withheld.Remove(method);
+            OverloadNameDisambiguator.RecordLaneAssignment(method, outcome, naturalName, candidate.Name);
+            return candidate.Name;
+        }
+
+        /// <summary>
+        /// Claims a property accessor's signature. A property has no labels to name it apart by, so a
+        /// held signature withholds it (unless the holder is the same declaration's other ABI entry).
+        /// </summary>
+        public bool ClaimProperty(PropertyDecl property, string key)
+        {
+            if (TryClaim(key, property))
+                return true;
+            var holder = _holders[key];
+            if (!string.Equals(BindKey(holder), BindKey(property), StringComparison.Ordinal))
+                _withheld[property] = (holder, key);
+            return false;
+        }
+
+        /// <summary>
+        /// Holds <paramref name="key"/> for <paramref name="member"/> when it is free, so a later member
+        /// cannot emit onto it; a signature already held keeps its holder.
+        /// </summary>
+        public void Reserve(string key, BaseDecl member) => _holders.TryAdd(key, member);
+
+        /// <summary>
+        /// Whether <paramref name="member"/> was withheld for a signature another member holds, and
+        /// which.
+        /// </summary>
+        public bool TryGetWithholding(BaseDecl member, out BaseDecl holder, out string signature)
+        {
+            if (_withheld.TryGetValue(member, out var w))
+            {
+                holder = w.Holder;
+                signature = DisplaySignature(w.Signature);
+                return true;
+            }
+            holder = null!;
+            signature = "";
+            return false;
+        }
+
+        private bool TryClaim(string key, BaseDecl member) => _holders.TryAdd(key, member);
+
+        /// <summary><c>instance:Scale(double)</c> as <c>Scale(double)</c>.</summary>
+        private static string DisplaySignature(string key)
+        {
+            var paren = key.IndexOf('(');
+            var colon = key.LastIndexOf(':', paren < 0 ? key.Length - 1 : paren);
+            return colon < 0 ? key : key[(colon + 1)..];
+        }
+    }
+
+    /// <summary>The Swift spelling of a declaration, for a report row: <c>scale(by:)</c>, or a property's name.</summary>
+    private static string DescribeSwiftMember(BaseDecl member) => member switch
+    {
+        MethodDecl method => SwiftOverloadCallPinning.Describe(method),
+        _ => member.Name,
+    };
+
+    /// <summary>
+    /// <see cref="DescribeSwiftMember"/> with the result type, which tells apart two overloads Swift
+    /// distinguishes by return type alone: <c>measure(_:) -&gt; Swift.Double</c>.
+    /// </summary>
+    private static string DescribeSwiftMemberWithResult(BaseDecl member) => member switch
+    {
+        MethodDecl { CSSignature.Count: > 0 } method => $"{DescribeSwiftMember(method)} -> {method.CSSignature[0].SwiftTypeSpec}",
+        _ => DescribeSwiftMember(member),
+    };
 
     /// <summary>
     /// The declaration a member entry stands for: its Swift symbol (a property's getter symbol), or the
@@ -596,7 +782,7 @@ public static partial class CrossModuleExtensionEmitter
         string wrapperLibPath,
         string currentModule,
         ITypeDatabase typeDatabase,
-        HashSet<string> emittedSignatures,
+        ExtensionSignatureClaims emittedSignatures,
         ModuleEmissionContext? recorder,
         ILogger logger)
     {
@@ -670,12 +856,15 @@ public static partial class CrossModuleExtensionEmitter
             parameters.Add((paramName, csharpType, pinvokeExpr, arg.SwiftTypeSpec, PassesBorrowedHandle(paramCategory.Value)));
         }
 
-        // Deduplicate — include static/instance to distinguish overload pairs
-        var methodName = NameProvider.ToPascalCase(method.Name);
+        // Claim the C# signature — static/instance distinguishes an overload pair.
         var isStatic = method.MethodType == MethodType.Static;
         var staticPrefix = isStatic ? "static:" : "instance:";
-        var signatureKey = $"{staticPrefix}{methodName}({string.Join(",", parameters.Select(p => p.csharpType))})";
-        if (!emittedSignatures.Add(signatureKey))
+        var methodName = emittedSignatures.ClaimMethod(method, input =>
+        {
+            var name = NameProvider.ToPascalCase(input);
+            return (name, $"{staticPrefix}{name}({string.Join(",", parameters.Select(p => p.csharpType))})");
+        });
+        if (methodName is null)
             return false;
 
         var pInvokeName = $"PInvoke_{methodName}_{emittedSignatures.Count}";
@@ -709,7 +898,7 @@ public static partial class CrossModuleExtensionEmitter
 
         // Emit public extension method
         csWriter.WriteLine($"public static {unsafeModifier}{csharpReturnType} {methodName}({string.Join(", ", paramParts)})");
-        RecordExtensionMember(recorder, classDecl, currentModule, methodName, paramParts, method, typeDatabase);
+        RecordExtensionMember(recorder, classDecl, currentModule, methodName, paramParts, method, DirectCallEntrySymbol(method, recorder), typeDatabase);
         csWriter.WriteLine("{");
         csWriter.Indent++;
 
@@ -722,15 +911,32 @@ public static partial class CrossModuleExtensionEmitter
     }
 
     /// <summary>
-    /// Records an extension member emitted on <c>{receiver}{currentModule}Extensions</c> as the Swift
-    /// <paramref name="declaration"/> it binds, keyed by its name and the types of
-    /// <paramref name="publicParameters"/> (each <c>{type} {name}</c> or <c>{type} {name} = {default}</c>,
-    /// as the signature declares it).
+    /// Records an extension member emitted on <c>{receiver}{currentModule}Extensions</c> in the API
+    /// manifest, against the native <paramref name="entrySymbol"/> its P/Invoke calls, and as the Swift
+    /// <paramref name="declaration"/> it binds: keyed by its name
+    /// and the types of <paramref name="publicParameters"/> (each <c>{type} {name}</c> or
+    /// <c>{type} {name} = {default}</c>, as the signature declares it). It is public surface like any
+    /// other member, so a later generator that stops declaring it is a removal the manifest gate sees.
     /// </summary>
     internal static void RecordExtensionMember(ModuleEmissionContext? recorder, TypeDecl receiver, string currentModule, string name,
-        IEnumerable<string> publicParameters, BaseDecl declaration, ITypeDatabase typeDatabase) =>
-        recorder?.RecordSwiftDeclarationAt($"{receiver.Name}{currentModule}Extensions", name,
-            publicParameters.Select(ConcreteProtocolSpecializationEmitter.DeclaredParameterType), declaration, typeDatabase);
+        IEnumerable<string> publicParameters, BaseDecl declaration, string entrySymbol, ITypeDatabase typeDatabase)
+    {
+        if (recorder is null)
+            return;
+        var ownerPath = $"{receiver.Name}{currentModule}Extensions";
+        var parameterTypes = publicParameters.Select(ConcreteProtocolSpecializationEmitter.DeclaredParameterType).ToList();
+        recorder.RecordApiManifestEntry($"{ownerPath}.{name}({string.Join(",", parameterTypes)})", entrySymbol);
+        recorder.RecordSwiftDeclarationAt(ownerPath, name, parameterTypes, declaration, typeDatabase);
+    }
+
+    /// <summary>
+    /// The native symbol a direct-call extension member's P/Invoke binds for <paramref name="method"/>:
+    /// the entry point <see cref="PInvokeEmitter.ComputeEntryPoint"/> gives the NativeMethods
+    /// declaration emitted for it.
+    /// </summary>
+    private static string DirectCallEntrySymbol(MethodDecl method, ModuleEmissionContext? emissionContext) =>
+        PInvokeEmitter.ComputeEntryPoint(
+            method, emissionContext?.GetMethodEmissionSymbolOrMangled(method) ?? method.MangledName).Item1;
 
     /// <summary>
     /// Gets the self expression for P/Invoke calls under CallConvSwift.
@@ -846,7 +1052,7 @@ public static partial class CrossModuleExtensionEmitter
         string wrapperLibPath,
         string currentModule,
         ITypeDatabase typeDatabase,
-        HashSet<string> emittedSignatures,
+        ExtensionSignatureClaims emittedSignatures,
         ModuleEmissionContext? recorder,
         ILogger logger)
     {
@@ -874,7 +1080,7 @@ public static partial class CrossModuleExtensionEmitter
             return false;
 
         var propertyName = NameProvider.GetPropertyBaseName(property);
-        if (!emittedSignatures.Add($"Get{propertyName}"))
+        if (!emittedSignatures.ClaimProperty(property, $"instance:Get{propertyName}()"))
             return false;
 
         var csharpType = returnCategory.Value == ReturnKind.Void || property.SwiftTypeSpec == null
@@ -893,7 +1099,7 @@ public static partial class CrossModuleExtensionEmitter
 
             csWriter.WriteLine();
             csWriter.WriteLine($"public static unsafe {csharpType} Get{propertyName}(this {origCSharpType} {getterReceiver.ReceiverName})");
-            RecordExtensionMember(recorder, classDecl, currentModule, $"Get{propertyName}", new[] { $"this {origCSharpType} {getterReceiver.ReceiverName}" }, property, typeDatabase);
+            RecordExtensionMember(recorder, classDecl, currentModule, $"Get{propertyName}", new[] { $"this {origCSharpType} {getterReceiver.ReceiverName}" }, property, DirectCallEntrySymbol(getterAccessor.Method, recorder), typeDatabase);
             csWriter.WriteLine("{");
             csWriter.Indent++;
 
@@ -912,6 +1118,7 @@ public static partial class CrossModuleExtensionEmitter
         if (setterAccessor != null && returnCategory.Value == ReturnKind.Primitive)
         {
             var setParamType = MarshallingHelpers.IsBoolType(csharpType) ? "bool" : csharpType;
+            emittedSignatures.Reserve($"instance:Set{propertyName}({setParamType})", property);
             // The setter's one parameter is the synthesized `value`; the receiver mints against it
             // exactly as the method arm mints against a member's projected parameter names.
             var setterReceiver = BuildReceiverScope(new[] { SetterValueParameterName });
@@ -919,7 +1126,8 @@ public static partial class CrossModuleExtensionEmitter
             csWriter.WriteLine();
             csWriter.WriteLine($"public static unsafe void Set{propertyName}(this {origCSharpType} {setterReceiver.ReceiverName}, {setParamType} {SetterValueParameterName})");
             RecordExtensionMember(recorder, classDecl, currentModule, $"Set{propertyName}",
-                new[] { $"this {origCSharpType} {setterReceiver.ReceiverName}", $"{setParamType} {SetterValueParameterName}" }, property, typeDatabase);
+                new[] { $"this {origCSharpType} {setterReceiver.ReceiverName}", $"{setParamType} {SetterValueParameterName}" }, property,
+                DirectCallEntrySymbol(setterAccessor.Method, recorder), typeDatabase);
             csWriter.WriteLine("{");
             csWriter.Indent++;
 

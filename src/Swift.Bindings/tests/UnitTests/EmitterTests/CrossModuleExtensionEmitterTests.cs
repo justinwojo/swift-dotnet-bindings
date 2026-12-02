@@ -919,6 +919,25 @@ public class CrossModuleExtensionEmitterTests
         Assert.DoesNotContain("EntryPoint = \"$s10TestModule5count_setter\"", result);
     }
 
+    // An extension member is public surface like any other: the API manifest lists it against the
+    // native symbol its P/Invoke calls, on whichever route it took.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void Emit_ExtensionMembers_AreListedInTheApiManifest(bool structReceiver, bool throws)
+    {
+        var (csWriter, swiftWriter, csOutput, moduleDecl, receiver, conductor, env) = CreateReceiverSetup(structReceiver);
+        receiver.Methods.Add(IntMethod("shifted", "up", receiver, "$s10TestModule7shifted2upS2i_tF") with { Throws = throws });
+        var emissionContext = new ModuleEmissionContext();
+
+        CrossModuleExtensionEmitter.Emit(csWriter, swiftWriter, receiver, moduleDecl, conductor, env, Logger, ThreadContext(emissionContext));
+
+        var entry = Assert.Single(emissionContext.ApiManifestEntries);
+        Assert.StartsWith($"{receiver.Name}TestModuleExtensions.Shifted(", entry.Key);
+        Assert.Contains($"EntryPoint = \"{entry.Value}\"", csOutput.ToString());
+    }
+
     private static TypeHandlerContext ThreadContext(ModuleEmissionContext emissionContext) =>
         new(PInvokeHelperContext: null,
             DeferredPInvokeHelperContexts: new List<PInvokeHelperContext>(),
@@ -1020,6 +1039,247 @@ public class CrossModuleExtensionEmitterTests
         Assert.All(report.SkippedItems, r => Assert.Equal(SkipReason.UnsupportedSignature, r.Reason));
         Assert.Contains(report.SkippedItems, r => r.Name == "doWork");
         Assert.Contains(report.SkippedItems, r => r.Details!.Contains("initializers", System.StringComparison.Ordinal));
+    }
+
+    // Two members this module adds that Swift tells apart by label alone project onto one C#
+    // extension signature. The first keeps the name it always had; the second is named by its
+    // labels, as a colliding overload on a type's own body is, and neither is dropped.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Emit_LabelOnlyOverloads_SecondIsNamedByItsLabels(bool structReceiver)
+    {
+        var (csWriter, swiftWriter, csOutput, moduleDecl, receiver, conductor, env) = CreateReceiverSetup(structReceiver);
+        receiver.Methods.Add(IntMethod("shifted", "up", receiver, "$s10TestModule7shifted2upS2i_tF"));
+        receiver.Methods.Add(IntMethod("shifted", "down", receiver, "$s10TestModule7shifted4downS2i_tF"));
+
+        var report = RunReported(moduleDecl, () => EmitReceiver(csWriter, swiftWriter, receiver, moduleDecl, conductor, env));
+
+        var output = csOutput.ToString();
+        Assert.Contains(" Shifted(this ", output);
+        Assert.Contains(" ShiftedDown(this ", output);
+        Assert.Empty(report.SkippedItems);
+        var rename = Assert.Single(report.OverloadRenames);
+        Assert.Equal(nameof(OverloadNameOutcome.LabelDerived), rename.Scheme);
+        Assert.Equal("Shifted", rename.NaturalName);
+        Assert.Equal("ShiftedDown", rename.EmittedName);
+    }
+
+    // A rename never takes the name another member of the class emits under by its own name:
+    // `shiftedDown(_:)` keeps `ShiftedDown`, and `shifted(down:)` is named by its parameter types
+    // instead, so a call to `ShiftedDown` keeps reaching `shiftedDown(_:)`.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Emit_LabelRename_LeavesAnotherMembersOwnNameToIt(bool structReceiver)
+    {
+        var (csWriter, swiftWriter, csOutput, moduleDecl, receiver, conductor, env) = CreateReceiverSetup(structReceiver);
+        receiver.Methods.Add(IntMethod("shifted", "up", receiver, "$s10TestModule7shifted2upS2i_tF"));
+        receiver.Methods.Add(IntMethod("shifted", "down", receiver, "$s10TestModule7shifted4downS2i_tF"));
+        receiver.Methods.Add(UnlabeledIntMethod("shiftedDown", receiver, "$s10TestModule11shiftedDownyS2iF"));
+        var emissionContext = new ModuleEmissionContext();
+
+        var report = RunReported(moduleDecl, () => CrossModuleExtensionEmitter.Emit(
+            csWriter, swiftWriter, receiver, moduleDecl, conductor, env, Logger, ThreadContext(emissionContext)));
+
+        var output = csOutput.ToString();
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(output, @" ShiftedDown\(this "));
+        var shiftedDown = Assert.Single(emissionContext.ApiManifestEntries, e => e.Key.Contains(".ShiftedDown(", StringComparison.Ordinal));
+        Assert.Contains("shiftedDown", shiftedDown.Value, StringComparison.Ordinal);
+        var rename = Assert.Single(report.OverloadRenames);
+        Assert.StartsWith("shifted(down:", rename.SwiftSignature, StringComparison.Ordinal);
+        Assert.Equal(nameof(OverloadNameOutcome.TypeDerived), rename.Scheme);
+        Assert.Contains($" {rename.EmittedName}(this ", output, StringComparison.Ordinal);
+        Assert.Empty(report.SkippedItems);
+    }
+
+    // A member spelled like a rename over different parameter types does not hold the renamed
+    // signature, so the rename goes ahead: `shifted(down: Int)` is `ShiftedDown(int)` beside
+    // `shiftedDown(_: Double)`'s `ShiftedDown(double)`.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Emit_LabelRename_BesideAMemberOfItsNameOverOtherTypes_GoesAhead(bool structReceiver)
+    {
+        var (csWriter, swiftWriter, csOutput, moduleDecl, receiver, conductor, env) = CreateReceiverSetup(structReceiver);
+        receiver.Methods.Add(IntMethod("shifted", "up", receiver, "$s10TestModule7shifted2upS2i_tF"));
+        receiver.Methods.Add(IntMethod("shifted", "down", receiver, "$s10TestModule7shifted4downS2i_tF"));
+        var overDouble = UnlabeledIntMethod("shiftedDown", receiver, "$s10TestModule11shiftedDownySiSdF");
+        overDouble.CSSignature[1].SwiftTypeSpec = new NamedTypeSpec("Swift.Double");
+        receiver.Methods.Add(overDouble);
+
+        var report = RunReported(moduleDecl, () => EmitReceiver(csWriter, swiftWriter, receiver, moduleDecl, conductor, env));
+
+        var output = csOutput.ToString();
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(output, @" ShiftedDown\(this ").Count);
+        var rename = Assert.Single(report.OverloadRenames);
+        Assert.Equal(nameof(OverloadNameOutcome.LabelDerived), rename.Scheme);
+        Assert.Equal("ShiftedDown", rename.EmittedName);
+        Assert.Empty(report.SkippedItems);
+    }
+
+    // Optionality alone may not tell two C# signatures apart (a nullable reference annotation does
+    // not), so a member over the same parameter types up to optionality still keeps its own name:
+    // `shifted(down: Int)` does not take `ShiftedDown` from `shiftedDown(_: Int?)`.
+    [Fact]
+    public void Emit_LabelRename_LeavesTheNameOfAMemberOverOptionalTypes()
+    {
+        var (csWriter, swiftWriter, csOutput, moduleDecl, receiver, conductor, env) = CreateReceiverSetup(structReceiver: false);
+        receiver.Methods.Add(IntMethod("shifted", "up", receiver, "$s10TestModule7shifted2upS2i_tF"));
+        receiver.Methods.Add(IntMethod("shifted", "down", receiver, "$s10TestModule7shifted4downS2i_tF"));
+        var overOptional = UnlabeledIntMethod("shiftedDown", receiver, "$s10TestModule11shiftedDownySiSgF");
+        overOptional.CSSignature[1].SwiftTypeSpec = new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("Swift.Int"));
+        receiver.Methods.Add(overOptional);
+
+        var report = RunReported(moduleDecl, () => EmitReceiver(csWriter, swiftWriter, receiver, moduleDecl, conductor, env));
+
+        var rename = Assert.Single(report.OverloadRenames);
+        Assert.StartsWith("shifted(down:", rename.SwiftSignature, StringComparison.Ordinal);
+        Assert.NotEqual("ShiftedDown", rename.EmittedName);
+    }
+
+    // An async member's C# method takes a trailing CancellationToken, so a synchronous
+    // `fooAsync(_:)` over the same parameters declares a different method and both keep their name.
+    [Fact]
+    public void Emit_AsyncMemberAndSyncMemberSpelledWithItsSuffix_BothKeepTheirName()
+    {
+        var (csWriter, swiftWriter, csOutput, moduleDecl, receiver, conductor, env) = CreateReceiverSetup(structReceiver: false);
+        receiver.Methods.Add(UnlabeledIntMethod("load", receiver, "$s10TestModule4loadyS2iYaF") with { IsAsync = true });
+        receiver.Methods.Add(UnlabeledIntMethod("loadAsync", receiver, "$s10TestModule9loadAsyncyS2iF"));
+
+        var report = RunReported(moduleDecl, () => CrossModuleExtensionEmitter.Emit(
+            csWriter, swiftWriter, receiver, moduleDecl, conductor, env, Logger, ThreadContext(new ModuleEmissionContext())));
+
+        var output = csOutput.ToString();
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(output, @" LoadAsync\(this ").Count);
+        Assert.Empty(report.OverloadRenames);
+        Assert.Empty(report.SkippedItems);
+    }
+
+    // The overload ledger records the names this class declares. An async member spelled with an
+    // `async` prefix keeps it here (`AsyncLoadAsync`), and its renamed sibling is recorded as the
+    // name it was emitted under.
+    [Fact]
+    public void Emit_AsyncLabelRename_RecordsTheNamesTheClassDeclares()
+    {
+        var (csWriter, swiftWriter, csOutput, moduleDecl, receiver, conductor, env) = CreateReceiverSetup(structReceiver: false);
+        receiver.Methods.Add(IntMethod("asyncLoad", "from", receiver, "$s10TestModule9asyncLoad4fromS2i_tYaF") with { IsAsync = true });
+        receiver.Methods.Add(IntMethod("asyncLoad", "to", receiver, "$s10TestModule9asyncLoad2toS2i_tYaF") with { IsAsync = true });
+
+        var report = RunReported(moduleDecl, () => CrossModuleExtensionEmitter.Emit(
+            csWriter, swiftWriter, receiver, moduleDecl, conductor, env, Logger, ThreadContext(new ModuleEmissionContext())));
+
+        var output = csOutput.ToString();
+        var rename = Assert.Single(report.OverloadRenames);
+        Assert.Contains($" {rename.NaturalName}(this ", output, StringComparison.Ordinal);
+        Assert.Contains($" {rename.EmittedName}(this ", output, StringComparison.Ordinal);
+        Assert.Equal("AsyncLoadAsync", rename.NaturalName);
+    }
+
+    // A throwing member and a plain one take different native routes, but they declare the same C#
+    // method when their parameters project alike, so they are named apart too.
+    [Fact]
+    public void Emit_ThrowingAndPlainOverloadOfOneSignature_AreNamedApart()
+    {
+        var (csWriter, swiftWriter, csOutput, moduleDecl, receiver, conductor, env) = CreateReceiverSetup(structReceiver: false);
+        receiver.Methods.Add(IntMethod("scored", "base", receiver, "$s10TestModule6scored4baseS2i_tKF") with { Throws = true });
+        receiver.Methods.Add(IntMethod("scored", "bonus", receiver, "$s10TestModule6scored5bonusS2i_tF"));
+
+        var report = RunReported(moduleDecl, () => EmitReceiver(csWriter, swiftWriter, receiver, moduleDecl, conductor, env));
+
+        var output = csOutput.ToString();
+        Assert.Contains(" Scored(this ", output);
+        Assert.Contains(" ScoredBonus(this ", output);
+        Assert.Empty(report.SkippedItems);
+    }
+
+    // Two members that differ only by return type cannot both be called from C#, and a name the
+    // labels or parameter types do not justify would hide that they are the same call. The second is
+    // withheld with a row naming the member that holds the signature.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Emit_OverloadsDifferingOnlyByReturnType_SecondWithheldWithADuplicateSignatureRow(bool structReceiver)
+    {
+        var (csWriter, swiftWriter, csOutput, moduleDecl, receiver, conductor, env) = CreateReceiverSetup(structReceiver);
+        receiver.Methods.Add(IntMethod("measure", "value", receiver, "$s10TestModule7measure5valueS2i_tF"));
+        var asDouble = IntMethod("measure", "value", receiver, "$s10TestModule7measure5valueSdSi_tF");
+        asDouble.CSSignature[0].SwiftTypeSpec = new NamedTypeSpec("Swift.Double");
+        receiver.Methods.Add(asDouble);
+
+        var report = RunReported(moduleDecl, () => EmitReceiver(csWriter, swiftWriter, receiver, moduleDecl, conductor, env));
+
+        var output = csOutput.ToString();
+        Assert.Contains(" Measure(this ", output);
+        Assert.DoesNotContain("MeasureValue", output);
+        var row = Assert.Single(report.SkippedItems);
+        Assert.Equal("measure", row.Name);
+        Assert.Equal(SkipReason.DuplicateSignature, row.Reason);
+        Assert.Contains("'measure(value:) -> Swift.Double' would declare", row.Details);
+        Assert.DoesNotContain("$s10TestModule7measure5valueSdSi_tF", output); // no P/Invoke nothing calls
+        Assert.Contains("'measure(value:) -> Swift.Int", row.Details);
+        Assert.Empty(report.OverloadRenames);
+    }
+
+    // A method spelled like a property getter this path declares lands on the getter's signature;
+    // nothing about the method names it apart, so it is withheld naming the property.
+    [Fact]
+    public void Emit_MethodOnAPropertyGettersSignature_WithheldNamingTheProperty()
+    {
+        var (csWriter, swiftWriter, csOutput, moduleDecl, classDecl, conductor, env) = CreateSetup();
+        var getterMethod = CreateMethodDecl("get_score", "TestModule", classDecl, mangledName: "$s10TestModule5score_getter");
+        getterMethod.IsAccessor = true;
+        classDecl.Properties.Add(new PropertyDecl
+        {
+            Name = "score",
+            SwiftTypeSpec = new NamedTypeSpec("Swift.Int"),
+            IsStatic = false,
+            HasStorage = false,
+            Accessors = new List<AccessorDecl> { new GetAccessorDecl { Method = getterMethod } },
+            ParentDecl = classDecl,
+            ModuleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule"),
+        });
+        var getter = CreateMethodDecl("getScore", "TestModule", classDecl, "$s10TestModule8getScoreSiyF");
+        getter.CSSignature[0].SwiftTypeSpec = new NamedTypeSpec("Swift.Int");
+        classDecl.Methods.Add(getter);
+
+        var report = RunReported(moduleDecl, () =>
+            CrossModuleExtensionEmitter.Emit(csWriter, swiftWriter, classDecl, moduleDecl, conductor, env, Logger));
+
+        Assert.DoesNotContain("$s10TestModule8getScoreSiyF", csOutput.ToString()); // no P/Invoke nothing calls
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(csOutput.ToString(), @" GetScore\(this "));
+        var row = Assert.Single(report.SkippedItems);
+        Assert.Equal("getScore", row.Name);
+        Assert.Equal(SkipReason.DuplicateSignature, row.Reason);
+        Assert.Contains("'score' already declares", row.Details);
+    }
+
+    private static (CSharpWriter csWriter, SwiftWriter swiftWriter, StringWriter csOutput, ModuleDecl moduleDecl,
+        TypeDecl receiver, Conductor conductor, MethodEnvironment env) CreateReceiverSetup(bool structReceiver)
+    {
+        if (structReceiver)
+        {
+            var (csWriter, swiftWriter, csOutput, _, moduleDecl, structDecl, conductor, env)
+                = CreateStructSetup(frozen: true, requiresMemoryManagement: false);
+            return (csWriter, swiftWriter, csOutput, moduleDecl, structDecl, conductor, env);
+        }
+        var (cw, sw, co, md, cd, c, e) = CreateSetup();
+        return (cw, sw, co, md, cd, c, e);
+    }
+
+    private static void EmitReceiver(CSharpWriter csWriter, SwiftWriter swiftWriter, TypeDecl receiver,
+        ModuleDecl moduleDecl, Conductor conductor, MethodEnvironment env)
+        => CrossModuleExtensionEmitter.Emit(csWriter, swiftWriter, receiver, moduleDecl, conductor, env, Logger);
+
+    private static MethodDecl IntMethod(string name, string label, TypeDecl receiver, string mangledName)
+        => CreateMethodDeclWithIntParam(name, "TestModule", receiver, label) with { MangledName = mangledName };
+
+    /// <summary><c>{name}(_ value: Int) -> Int</c>.</summary>
+    private static MethodDecl UnlabeledIntMethod(string name, TypeDecl receiver, string mangledName)
+    {
+        var method = IntMethod(name, "value", receiver, mangledName);
+        method.CSSignature[1] = method.CSSignature[1] with { Name = string.Empty };
+        return method;
     }
 
     [Fact]

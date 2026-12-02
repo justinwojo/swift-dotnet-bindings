@@ -293,12 +293,13 @@ namespace BindingsGeneration
                     var deferredWriter = new CSharpWriter(deferredSw);
                     deferredWriter.Indent = 1; // namespace level
                     EmitSwiftBackedStringRawValueExtensions(deferredWriter, swiftWriter, enumDecl, qualifiedEnumName,
-                        wrapperLibName, typeDatabase, extensionsClassName: flatClassName);
+                        wrapperLibName, typeDatabase, context.GetEmissionContext(), extensionsClassName: flatClassName);
                     context.GetEmissionContext().AddDeferredEnumExtensionClass(deferredSw.ToString());
                 }
                 else
                 {
-                    EmitSwiftBackedStringRawValueExtensions(csWriter, swiftWriter, enumDecl, enumName, wrapperLibName, typeDatabase);
+                    EmitSwiftBackedStringRawValueExtensions(csWriter, swiftWriter, enumDecl, enumName, wrapperLibName, typeDatabase,
+                        context.GetEmissionContext());
                 }
             }
             else if (enumDecl.IsStringRawValue)
@@ -330,12 +331,13 @@ namespace BindingsGeneration
                     var deferredWriter = new CSharpWriter(deferredSw);
                     deferredWriter.Indent = 1; // namespace level
                     EmitIntegralRawValueExtensions(deferredWriter, swiftWriter, enumDecl, qualifiedEnumName,
-                        wrapperLibName, typeDatabase, extensionsClassName: flatClassName);
+                        wrapperLibName, typeDatabase, context.GetEmissionContext(), extensionsClassName: flatClassName);
                     context.GetEmissionContext().AddDeferredEnumExtensionClass(deferredSw.ToString());
                 }
                 else
                 {
-                    EmitIntegralRawValueExtensions(csWriter, swiftWriter, enumDecl, enumName, wrapperLibName, typeDatabase);
+                    EmitIntegralRawValueExtensions(csWriter, swiftWriter, enumDecl, enumName, wrapperLibName, typeDatabase,
+                        context.GetEmissionContext());
                 }
             }
 
@@ -365,6 +367,14 @@ namespace BindingsGeneration
                     ReportCollector.RecordMemberEmitted(operatorDecl);
                 else
                     ReportCollector.RecordMemberSkipped(operatorDecl, SkipReason.UnsupportedType, $"Operator '{operatorDecl.Name}' is not supported on simple enum types.");
+            }
+
+            // A C# enum declares no indexer and its extensions class can carry none, so a subscript
+            // has no C# form here. It is reported, not left out unrecorded.
+            foreach (var subscriptDecl in enumDecl.Subscripts)
+            {
+                ReportCollector.RecordMemberSkipped(subscriptDecl, SkipReason.UnsupportedSignature,
+                    "A subscript of an enum projected as a C# enum has no C# form: a C# enum declares no indexer.");
             }
 
             // The enum's own initializers: the RawRepresentable one is stood in for by the C# enum's
@@ -641,7 +651,7 @@ namespace BindingsGeneration
         /// </summary>
         private void EmitSwiftBackedStringRawValueExtensions(CSharpWriter csWriter, SwiftWriter swiftWriter,
             EnumDecl enumDecl, string enumName, string wrapperLibName, ITypeDatabase typeDatabase,
-            string? extensionsClassName = null)
+            ModuleEmissionContext? emissionContext, string? extensionsClassName = null)
         {
             var csUnderlyingType = GetCSharpEnumUnderlyingType(enumDecl.RawValueTypeName);
             var swiftScalarType = GetSwiftScalarType(csUnderlyingType);
@@ -741,6 +751,7 @@ namespace BindingsGeneration
             csWriter.WriteLine();
             csWriter.WriteLine($"[global::System.Runtime.InteropServices.LibraryImport(\"{wrapperLibName}\", EntryPoint = \"{fromRawSymbol}\")]");
             csWriter.WriteLine($"private static unsafe partial {csUnderlyingType} PInvoke_FromRawValue(byte* bytes, nint count, byte* found);");
+            RecordRawValueHelpers(emissionContext, className, enumName, helperNames, "string", toRawSymbol, fromRawSymbol);
 
             csWriter.Indent--;
             csWriter.WriteLine("}");
@@ -755,7 +766,7 @@ namespace BindingsGeneration
         /// </summary>
         private void EmitIntegralRawValueExtensions(CSharpWriter csWriter, SwiftWriter swiftWriter,
             EnumDecl enumDecl, string enumName, string wrapperLibName, ITypeDatabase typeDatabase,
-            string? extensionsClassName = null)
+            ModuleEmissionContext? emissionContext, string? extensionsClassName = null)
         {
             var csUnderlyingType = GetCSharpEnumUnderlyingType(enumDecl.RawValueTypeName);
             var swiftScalarType = GetSwiftScalarType(csUnderlyingType);
@@ -842,10 +853,29 @@ namespace BindingsGeneration
             csWriter.WriteLine();
             csWriter.WriteLine($"[global::System.Runtime.InteropServices.LibraryImport(\"{wrapperLibName}\", EntryPoint = \"{fromRawSymbol}\")]");
             csWriter.WriteLine($"private static unsafe partial {csUnderlyingType} PInvoke_FromRawValue({csUnderlyingType} rawValue, byte* found);");
+            RecordRawValueHelpers(emissionContext, className, enumName, helperNames, csUnderlyingType, toRawSymbol, fromRawSymbol);
 
             csWriter.Indent--;
             csWriter.WriteLine("}");
             csWriter.WriteLine();
+        }
+
+        /// <summary>
+        /// Lists the raw-value helpers that ask Swift in the API manifest under the wrappers they
+        /// call: they are public surface with a native symbol like any extension member, so a later
+        /// generator that stops declaring one is a removal the manifest gate sees. They stand for no
+        /// single Swift declaration (their names are the runtime's raw-value contract), so they carry
+        /// no declaration record.
+        /// </summary>
+        private static void RecordRawValueHelpers(ModuleEmissionContext? emissionContext, string className,
+            string enumName, (string To, string From) helperNames, string rawType, string toRawSymbol, string fromRawSymbol)
+        {
+            if (emissionContext is null)
+                return;
+            emissionContext.RecordApiManifestEntry(
+                $"{className}.{helperNames.To}{ModuleEmissionContext.FormatParameterPortion([$"this {enumName}"])}", toRawSymbol);
+            emissionContext.RecordApiManifestEntry(
+                $"{className}.{helperNames.From}{ModuleEmissionContext.FormatParameterPortion([rawType])}", fromRawSymbol);
         }
 
         /// <summary>
@@ -930,6 +960,9 @@ namespace BindingsGeneration
         {
             var moduleName = moduleDecl.Name;
             var methodPascalName = NameProvider.ToPascalCase(methodDecl.Name);
+            if (RefuseAsyncMember(methodDecl))
+                return;
+            bool throws = methodDecl.Throws;
 
             // Determine return type
             var returnTypeSpec = methodDecl.CSSignature.FirstOrDefault()?.SwiftTypeSpec;
@@ -983,6 +1016,7 @@ namespace BindingsGeneration
             // are minted against them: a parameter spelled like one keeps its name, the local moves.
             var bodyScope = new SyntheticNameScope(csParamNames);
             var memberArgs = PlanMemberArguments(paramDecls, enumDecl, typeDatabase, csUnderlyingType, bodyScope);
+            var errorChannel = PlanErrorChannel(throws, moduleName, bodyScope);
 
             // All parameters validated — now emit Swift wrapper
             var wrapperSymbol = $"SBW_{moduleName}_{enumName}_{methodDecl.Name}_{DeterministicHash8(methodDecl.MangledName)}";
@@ -1011,11 +1045,16 @@ namespace BindingsGeneration
                 EmitMemberAvailabilityGuard(csWriter, methodDecl, enumDecl, $"{enumName}.{methodPascalName}");
                 var callArgs = new List<string> { SimpleEnumCaseFloors.ToNative(CaseFloorGuardOf(enumDecl, typeDatabase), csUnderlyingType, "self") };
                 callArgs.AddRange(memberArgs.CallArgs);
+                if (errorChannel is not null)
+                    callArgs.Add(errorChannel.CallArgument);
                 var resultPtrName = bodyScope.Mint("resultPtr");
                 var sliceName = bodyScope.Mint("slice");
                 csWriter.WriteLine($"IntPtr {resultPtrName};");
+                errorChannel?.WriteDeclaration(csWriter);
                 WritePinnedNativeCall(csWriter, memberArgs,
                     () => csWriter.WriteLine($"{resultPtrName} = PInvoke_{methodPascalName}({string.Join(", ", callArgs)});"));
+                // A thrown error comes back with no result to free.
+                errorChannel?.WriteCheck(csWriter);
                 csWriter.WriteLine("try");
                 csWriter.WriteLine("{");
                 csWriter.Indent++;
@@ -1035,6 +1074,8 @@ namespace BindingsGeneration
                 // P/Invoke for method
                 var pinvokeParams = new List<string> { $"{csUnderlyingType} tag" };
                 pinvokeParams.AddRange(memberArgs.PInvokeParams);
+                if (errorChannel is not null)
+                    pinvokeParams.Add(SimpleEnumErrorChannel.PInvokeParameter);
                 csWriter.WriteLine($"[global::System.Runtime.InteropServices.LibraryImport(\"{_wrapperLibName}\", EntryPoint = \"{wrapperSymbol}\")]");
                 csWriter.WriteLine($"private static {UnsafeIfPinned(memberArgs)}partial IntPtr PInvoke_{methodPascalName}({PInvokeEmitHelper.DeduplicateCSharpParamNames(string.Join(", ", pinvokeParams))});");
                 csWriter.WriteLine();
@@ -1055,8 +1096,11 @@ namespace BindingsGeneration
                 // Build P/Invoke call arguments: cast enum to underlying type
                 var callArgs = new List<string> { SimpleEnumCaseFloors.ToNative(CaseFloorGuardOf(enumDecl, typeDatabase), csUnderlyingType, "self") };
                 callArgs.AddRange(memberArgs.CallArgs);
+                if (errorChannel is not null)
+                    callArgs.Add(errorChannel.CallArgument);
+                errorChannel?.WriteDeclaration(csWriter);
                 WritePinnedNativeCall(csWriter, memberArgs, () => WriteNativeCallReturn(
-                    csWriter, returnsVoid, returnsEnum, enumName, $"PInvoke_{methodPascalName}({string.Join(", ", callArgs)})"));
+                    csWriter, returnsVoid, returnsEnum, enumName, $"PInvoke_{methodPascalName}({string.Join(", ", callArgs)})", errorChannel));
 
                 csWriter.Indent--;
                 csWriter.WriteLine("}");
@@ -1065,6 +1109,8 @@ namespace BindingsGeneration
                 // Emit P/Invoke declaration
                 var pinvokeParams = new List<string> { $"{csUnderlyingType} tag" };
                 pinvokeParams.AddRange(memberArgs.PInvokeParams);
+                if (errorChannel is not null)
+                    pinvokeParams.Add(SimpleEnumErrorChannel.PInvokeParameter);
 
                 var pinvokeReturnType = returnsVoid ? "void" : (returnsEnum ? csUnderlyingType : csReturnType);
                 csWriter.WriteLine($"[global::System.Runtime.InteropServices.LibraryImport(\"{_wrapperLibName}\", EntryPoint = \"{wrapperSymbol}\")]");
@@ -1074,8 +1120,23 @@ namespace BindingsGeneration
                 csWriter.WriteLine();
             }
 
-            RecordExtensionMember(methodDecl, methodPascalName, csParams, typeDatabase);
+            EmitErrorHelperPInvokesIfNeeded(csWriter);
+            RecordExtensionMember(methodDecl, methodPascalName, csParams, wrapperSymbol, typeDatabase);
             ReportCollector.RecordMemberEmitted(methodDecl);
+        }
+
+        /// <summary>
+        /// Refuses an <c>async</c> member with a report row. A wrapper here calls its member
+        /// synchronously, and no simple-enum member has an async bridge, so emitting one would
+        /// leave a wrapper that does not compile.
+        /// </summary>
+        private static bool RefuseAsyncMember(MethodDecl methodDecl)
+        {
+            if (!methodDecl.IsAsync)
+                return false;
+            ReportCollector.RecordMemberSkipped(methodDecl, SkipReason.UnsupportedSignature,
+                "An async member of an enum projected as a C# enum has no async bridge; its extension member is not emitted.");
+            return true;
         }
 
         /// <summary>
@@ -1088,7 +1149,10 @@ namespace BindingsGeneration
             string moduleName, bool returnsEnum, bool returnsString = false)
         {
             var enumQualifiedName = enumDecl.SwiftTypeName.ModuleQualifiedName;
-            var returnTypeStr = returnsString ? "Swift.UnsafeMutableRawPointer" : (returnsEnum ? swiftScalarType : GetSwiftReturnType(methodDecl));
+            bool throws = methodDecl.Throws;
+            // A throwing string result returns nil with the error.
+            var returnTypeStr = returnsString ? (throws ? "Swift.UnsafeMutableRawPointer?" : "Swift.UnsafeMutableRawPointer")
+                : (returnsEnum ? swiftScalarType : GetSwiftReturnType(methodDecl));
 
             // Build parameter list: tag + method params
             // Enum-typed params are declared as scalar (matching C# P/Invoke) and converted before the call.
@@ -1118,6 +1182,11 @@ namespace BindingsGeneration
                         ? Utf8StringCdeclParams(StripSwiftBackticks(binding))
                         : $"{label} {binding}: {swiftType}");
                 }
+            }
+            if (throws)
+            {
+                swiftParams.Add(SwiftErrorOutParameter);
+                ErrorDescriptionEmitter.EmitIfNeeded(swiftWriter, moduleName, _simpleEnumEmissionContext);
             }
 
             // Emit availability annotations from the enum, member, and ancestor chain.
@@ -1160,22 +1229,8 @@ namespace BindingsGeneration
                 ? $"value.{NameProvider.ParserNameToSwift(methodDecl)}({string.Join(", ", callArgs)})"
                 : $"value.{NameProvider.ParserNameToSwift(methodDecl)}()";
 
-            if (returnsString)
-            {
-                EmitStringReturnSwiftBody(swiftWriter, callStr);
-            }
-            else if (returnsEnum)
-            {
-                // Convert the returned enum back to the scalar the C# side will cast to the
-                // enum — GetCaseMarshalScalar, matching the emitted C# member value (real raw
-                // value for integral RawRepresentable enums, declaration-order tag otherwise).
-                swiftWriter.WriteLine($"let result = {callStr}");
-                EmitEnumToTagSwitch(swiftWriter, enumDecl, enumQualifiedName, "result", swiftScalarType);
-            }
-            else
-            {
-                swiftWriter.WriteLine($"return {callStr}");
-            }
+            WriteSwiftMethodBody(swiftWriter, enumDecl, enumQualifiedName, swiftScalarType, callStr, returnTypeStr,
+                throws, returnsEnum, returnsString);
 
             swiftWriter.Indent--;
             swiftWriter.WriteLine("}");
@@ -1371,6 +1426,13 @@ namespace BindingsGeneration
                     SkipReason.UnsupportedType, "Property has no getter accessor.");
                 return;
             }
+            if (getter.Method.IsAsync)
+            {
+                ReportCollector.RecordMemberSkipped(propertyDecl, SkipReason.AsyncProperty,
+                    "An async property of an enum projected as a C# enum has no async bridge; its accessor is not emitted.");
+                return;
+            }
+            bool throws = getter.Method.Throws;
 
             // Determine return type
             var returnTypeSpec = propertyDecl.SwiftTypeSpec;
@@ -1408,7 +1470,7 @@ namespace BindingsGeneration
 
             // Emit Swift wrapper
             EmitSimpleEnumPropertySwiftWrapper(swiftWriter, enumDecl, propertyDecl, wrapperSymbol,
-                swiftScalarType, moduleName, returnsEnum, returnsString, returnsOptionalString);
+                swiftScalarType, moduleName, returnsEnum, returnsString, returnsOptionalString, throws);
             // The Swift wrapper above is written @MainActor off the same decision.
             var mainActor = TypeAnnotationHelper.NeedsMainActorSurfacing(
                 enumDecl, propertyDecl.IsMainActorIsolated, propertyDecl.IsNonisolated);
@@ -1420,7 +1482,7 @@ namespace BindingsGeneration
                 EmitStringReturnExtensionMethod(csWriter, enumName, propertyPascalName,
                     wrapperSymbol, csUnderlyingType, moduleName, isStatic: false, isNullable: returnsOptionalString,
                     mainActor: mainActor, availabilityMember: propertyDecl, enumDecl: enumDecl,
-                    caseFloorGuard: CaseFloorGuardOf(enumDecl, typeDatabase));
+                    caseFloorGuard: CaseFloorGuardOf(enumDecl, typeDatabase), throws: throws);
             }
             else
             {
@@ -1432,10 +1494,13 @@ namespace BindingsGeneration
                 TypeAnnotationHelper.EmitMainActorGuard(csWriter, mainActor);
                 EmitMemberAvailabilityGuard(csWriter, propertyDecl, enumDecl, $"{enumName}.{propertyPascalName}");
 
-                if (returnsEnum)
-                    csWriter.WriteLine($"return ({enumName})PInvoke_Get{propertyPascalName}({SimpleEnumCaseFloors.ToNative(CaseFloorGuardOf(enumDecl, typeDatabase), csUnderlyingType, "self")});");
-                else
-                    csWriter.WriteLine($"return PInvoke_Get{propertyPascalName}({SimpleEnumCaseFloors.ToNative(CaseFloorGuardOf(enumDecl, typeDatabase), csUnderlyingType, "self")});");
+                var errorChannel = PlanErrorChannel(throws, moduleName, new SyntheticNameScope(["self"]));
+                var callArgs = SimpleEnumCaseFloors.ToNative(CaseFloorGuardOf(enumDecl, typeDatabase), csUnderlyingType, "self");
+                if (errorChannel is not null)
+                    callArgs += ", " + errorChannel.CallArgument;
+                errorChannel?.WriteDeclaration(csWriter);
+                WriteNativeCallReturn(csWriter, returnsVoid: false, returnsEnum, enumName,
+                    $"PInvoke_Get{propertyPascalName}({callArgs})", errorChannel);
 
                 csWriter.Indent--;
                 csWriter.WriteLine("}");
@@ -1443,14 +1508,16 @@ namespace BindingsGeneration
 
                 // P/Invoke
                 var pinvokeReturnType = returnsEnum ? csUnderlyingType : csReturnType;
+                var pinvokeParams = $"{csUnderlyingType} tag" + (throws ? ", " + SimpleEnumErrorChannel.PInvokeParameter : "");
                 csWriter.WriteLine($"[global::System.Runtime.InteropServices.LibraryImport(\"{_wrapperLibName}\", EntryPoint = \"{wrapperSymbol}\")]");
                 if (MarshallingHelpers.IsBoolType(pinvokeReturnType))
                     csWriter.WriteLine(MarshallingHelpers.BoolPInvokeReturnAttribute);
-                csWriter.WriteLine($"private static partial {pinvokeReturnType} PInvoke_Get{propertyPascalName}({csUnderlyingType} tag);");
+                csWriter.WriteLine($"private static partial {pinvokeReturnType} PInvoke_Get{propertyPascalName}({pinvokeParams});");
                 csWriter.WriteLine();
             }
 
-            RecordExtensionMember(propertyDecl, $"Get{propertyPascalName}", [$"this {enumName} self"], typeDatabase);
+            EmitErrorHelperPInvokesIfNeeded(csWriter);
+            RecordExtensionMember(propertyDecl, $"Get{propertyPascalName}", [$"this {enumName} self"], wrapperSymbol, typeDatabase);
             ReportCollector.RecordMemberEmitted(propertyDecl);
         }
 
@@ -1463,6 +1530,9 @@ namespace BindingsGeneration
         {
             var moduleName = moduleDecl.Name;
             var methodPascalName = NameProvider.ToPascalCase(methodDecl.Name);
+            if (RefuseAsyncMember(methodDecl))
+                return;
+            bool throws = methodDecl.Throws;
 
             // Determine return type
             var returnTypeSpec = methodDecl.CSSignature.FirstOrDefault()?.SwiftTypeSpec;
@@ -1526,7 +1596,7 @@ namespace BindingsGeneration
                 // Utf8Slice struct is shared at module level
                 EmitStringReturnStaticMethod(csWriter, enumName, methodPascalName,
                     wrapperSymbol, csUnderlyingType, moduleName, paramDecls, enumDecl, typeDatabase, mainActor,
-                    availabilityMember: methodDecl);
+                    availabilityMember: methodDecl, throws: throws);
             }
             else
             {
@@ -1540,17 +1610,24 @@ namespace BindingsGeneration
                 EmitMemberAvailabilityGuard(csWriter, methodDecl, enumDecl, $"{enumName}.{methodPascalName}");
 
                 // Build P/Invoke call arguments
-                var memberArgs = PlanMemberArguments(paramDecls, enumDecl, typeDatabase, csUnderlyingType,
-                    new SyntheticNameScope(paramDecls.Select(NameProvider.GetCSharpParameterName)));
+                var bodyScope = new SyntheticNameScope(paramDecls.Select(NameProvider.GetCSharpParameterName));
+                var memberArgs = PlanMemberArguments(paramDecls, enumDecl, typeDatabase, csUnderlyingType, bodyScope);
+                var errorChannel = PlanErrorChannel(throws, moduleName, bodyScope);
+                var callArgs = new List<string>(memberArgs.CallArgs);
+                if (errorChannel is not null)
+                    callArgs.Add(errorChannel.CallArgument);
+                errorChannel?.WriteDeclaration(csWriter);
                 WritePinnedNativeCall(csWriter, memberArgs, () => WriteNativeCallReturn(
-                    csWriter, returnsVoid, returnsEnum, enumName, $"PInvoke_{methodPascalName}({string.Join(", ", memberArgs.CallArgs)})"));
+                    csWriter, returnsVoid, returnsEnum, enumName, $"PInvoke_{methodPascalName}({string.Join(", ", callArgs)})", errorChannel));
 
                 csWriter.Indent--;
                 csWriter.WriteLine("}");
                 csWriter.WriteLine();
 
                 // Emit P/Invoke
-                var pinvokeParams = memberArgs.PInvokeParams;
+                var pinvokeParams = new List<string>(memberArgs.PInvokeParams);
+                if (errorChannel is not null)
+                    pinvokeParams.Add(SimpleEnumErrorChannel.PInvokeParameter);
 
                 var pinvokeReturnType = returnsVoid ? "void" : (returnsEnum ? csUnderlyingType : csReturnType);
                 csWriter.WriteLine($"[global::System.Runtime.InteropServices.LibraryImport(\"{_wrapperLibName}\", EntryPoint = \"{wrapperSymbol}\")]");
@@ -1560,7 +1637,8 @@ namespace BindingsGeneration
                 csWriter.WriteLine();
             }
 
-            RecordExtensionMember(methodDecl, methodPascalName, csParams, typeDatabase);
+            EmitErrorHelperPInvokesIfNeeded(csWriter);
+            RecordExtensionMember(methodDecl, methodPascalName, csParams, wrapperSymbol, typeDatabase);
             ReportCollector.RecordMemberEmitted(methodDecl);
         }
 
@@ -1589,6 +1667,13 @@ namespace BindingsGeneration
                     SkipReason.UnsupportedType, "Property has no getter accessor.");
                 return;
             }
+            if (getter.Method.IsAsync)
+            {
+                ReportCollector.RecordMemberSkipped(propertyDecl, SkipReason.AsyncProperty,
+                    "An async property of an enum projected as a C# enum has no async bridge; its accessor is not emitted.");
+                return;
+            }
+            bool throws = getter.Method.Throws;
 
             var returnTypeSpec = propertyDecl.SwiftTypeSpec;
             bool returnsEnum = IsSimpleEnumReturn(returnTypeSpec, enumDecl, typeDatabase);
@@ -1624,7 +1709,7 @@ namespace BindingsGeneration
 
             // Emit Swift wrapper (no tag param for static)
             EmitSimpleEnumStaticPropertySwiftWrapper(swiftWriter, enumDecl, propertyDecl, wrapperSymbol,
-                swiftScalarType, moduleName, returnsEnum, returnsString, returnsOptionalString);
+                swiftScalarType, moduleName, returnsEnum, returnsString, returnsOptionalString, throws);
             // The Swift wrapper above is written @MainActor off the same decision.
             var mainActor = TypeAnnotationHelper.NeedsMainActorSurfacing(
                 enumDecl, propertyDecl.IsMainActorIsolated, propertyDecl.IsNonisolated);
@@ -1634,7 +1719,7 @@ namespace BindingsGeneration
                 // Utf8Slice struct is shared at module level
                 EmitStringReturnStaticPropertyAccessor(csWriter, enumName, propertyPascalName,
                     wrapperSymbol, moduleName, isNullable: returnsOptionalString, mainActor: mainActor,
-                    availabilityMember: propertyDecl, enumDecl: enumDecl);
+                    availabilityMember: propertyDecl, enumDecl: enumDecl, throws: throws);
             }
             else
             {
@@ -1646,9 +1731,10 @@ namespace BindingsGeneration
 
                 TypeAnnotationHelper.EmitMainActorMemberHeader(csWriter, mainActor);
                 EmitMemberAvailabilityAttributes(csWriter, propertyDecl, enumDecl);
-                if (mainActor || NeedsMemberAvailabilityGuard(propertyDecl, enumDecl))
+                if (mainActor || throws || NeedsMemberAvailabilityGuard(propertyDecl, enumDecl))
                 {
-                    // The guards need a statement body, which an expression-bodied property lacks.
+                    // The guards and the error check need a statement body, which an
+                    // expression-bodied property lacks.
                     csWriter.WriteLine($"public static {csReturnType} {propertyPascalName}");
                     csWriter.WriteLine("{");
                     csWriter.Indent++;
@@ -1657,7 +1743,15 @@ namespace BindingsGeneration
                     csWriter.Indent++;
                     TypeAnnotationHelper.EmitMainActorGuard(csWriter, mainActor);
                     EmitMemberAvailabilityGuard(csWriter, propertyDecl, enumDecl, $"{enumName}.{propertyPascalName}");
-                    csWriter.WriteLine($"return {valueExpr};");
+                    var errorChannel = PlanErrorChannel(throws, moduleName, new SyntheticNameScope([]));
+                    if (errorChannel is not null)
+                    {
+                        errorChannel.WriteDeclaration(csWriter);
+                        WriteNativeCallReturn(csWriter, returnsVoid: false, returnsEnum, enumName,
+                            $"PInvoke_Get{propertyPascalName}({errorChannel.CallArgument})", errorChannel);
+                    }
+                    else
+                        csWriter.WriteLine($"return {valueExpr};");
                     csWriter.Indent--;
                     csWriter.WriteLine("}");
                     csWriter.Indent--;
@@ -1673,11 +1767,12 @@ namespace BindingsGeneration
                 csWriter.WriteLine($"[global::System.Runtime.InteropServices.LibraryImport(\"{_wrapperLibName}\", EntryPoint = \"{wrapperSymbol}\")]");
                 if (MarshallingHelpers.IsBoolType(pinvokeReturnType))
                     csWriter.WriteLine(MarshallingHelpers.BoolPInvokeReturnAttribute);
-                csWriter.WriteLine($"private static partial {pinvokeReturnType} PInvoke_Get{propertyPascalName}();");
+                csWriter.WriteLine($"private static partial {pinvokeReturnType} PInvoke_Get{propertyPascalName}({(throws ? SimpleEnumErrorChannel.PInvokeParameter : "")});");
                 csWriter.WriteLine();
             }
 
-            RecordExtensionMember(propertyDecl, propertyPascalName, null, typeDatabase);
+            EmitErrorHelperPInvokesIfNeeded(csWriter);
+            RecordExtensionMember(propertyDecl, propertyPascalName, null, wrapperSymbol, typeDatabase);
             ReportCollector.RecordMemberEmitted(propertyDecl);
         }
 
@@ -1824,9 +1919,30 @@ namespace BindingsGeneration
 
         private static string UnsafeIfPinned(SimpleEnumMemberArguments args) => args.Utf8Pins.Count > 0 ? "unsafe " : "";
 
-        /// <summary>Writes the call of a member whose result is void, the enum itself, or a plain scalar.</summary>
-        private static void WriteNativeCallReturn(CSharpWriter csWriter, bool returnsVoid, bool returnsEnum, string enumName, string call)
+        /// <summary>
+        /// Writes the call of a member whose result is void, the enum itself, or a plain scalar. A
+        /// throwing member's call carries its error slot already (<see cref="SimpleEnumErrorChannel.CallArgument"/>);
+        /// its result is held until the slot has been checked, so a thrown error raises before the
+        /// wrapper's sentinel can be returned as a value.
+        /// </summary>
+        private static void WriteNativeCallReturn(CSharpWriter csWriter, bool returnsVoid, bool returnsEnum, string enumName, string call,
+            SimpleEnumErrorChannel? errorChannel = null)
         {
+            if (errorChannel is not null)
+            {
+                if (returnsVoid)
+                {
+                    csWriter.WriteLine($"{call};");
+                    errorChannel.WriteCheck(csWriter);
+                    return;
+                }
+                csWriter.WriteLine($"var {errorChannel.ResultLocal} = {call};");
+                errorChannel.WriteCheck(csWriter);
+                csWriter.WriteLine(returnsEnum
+                    ? $"return ({enumName}){errorChannel.ResultLocal};"
+                    : $"return {errorChannel.ResultLocal};");
+                return;
+            }
             if (returnsVoid)
                 csWriter.WriteLine($"{call};");
             else if (returnsEnum)
@@ -1834,6 +1950,107 @@ namespace BindingsGeneration
             else
                 csWriter.WriteLine($"return {call};");
         }
+
+        /// <summary>
+        /// The managed half of a throwing member's error channel, the one every synchronous throwing
+        /// <c>@_cdecl</c> wrapper shares: the wrapper takes a trailing slot it clears on entry and fills
+        /// with the retained error when the member throws, and the managed caller passes that slot,
+        /// then raises a filled one through the module's error registry (a typed
+        /// <c>SwiftException&lt;TError&gt;</c> carrying the payload) or, without one,
+        /// <c>SwiftMarshal.ThrowSwiftError</c>.
+        /// </summary>
+        private sealed record SimpleEnumErrorChannel(string ErrorLocal, string ResultLocal, string Check)
+        {
+            /// <summary>The trailing P/Invoke argument the slot crosses as.</summary>
+            public string CallArgument => $"out {ErrorLocal}";
+
+            /// <summary>The trailing P/Invoke parameter the slot crosses as.</summary>
+            public const string PInvokeParameter = "out IntPtr errorOut";
+
+            public void WriteDeclaration(CSharpWriter csWriter) => csWriter.WriteLine($"IntPtr {ErrorLocal};");
+
+            public void WriteCheck(CSharpWriter csWriter) => csWriter.WriteLine(Check);
+        }
+
+        /// <summary>
+        /// Plans the error channel of a member that throws (null for one that does not), minting its
+        /// locals in <paramref name="scope"/> so a parameter spelled like one keeps its name, and
+        /// declares the error helpers the check calls in the extensions class, once.
+        /// </summary>
+        private SimpleEnumErrorChannel? PlanErrorChannel(bool throws, string moduleName, SyntheticNameScope scope)
+        {
+            if (!throws)
+                return null;
+            var errorLocal = scope.Mint("__error");
+            var resultLocal = scope.Mint("__result");
+            var registry = ErrorRegistryHelperEmitter.GetSyncDispatchHelperReference(moduleName, _simpleEnumEmissionContext);
+            var check = registry != null
+                ? $"if ({errorLocal} != IntPtr.Zero) throw {registry}.CreateSyncException({errorLocal}, SBW_GetErrorDescription({errorLocal}), SBW_ReleaseError);"
+                : $"if ({errorLocal} != IntPtr.Zero) SwiftMarshal.ThrowSwiftError({errorLocal}, SBW_GetErrorDescription({errorLocal}), SBW_ReleaseError);";
+            _pendingErrorHelperModule = moduleName;
+            return new SimpleEnumErrorChannel(errorLocal, resultLocal, check);
+        }
+
+        /// <summary>
+        /// Declares <c>SBW_GetErrorDescription</c> and <c>SBW_ReleaseError</c> in the extensions class
+        /// after a throwing member's P/Invoke, once per class. The class frees string results through
+        /// its own <c>PInvoke_SBW_Free</c>, so the shared helper's <c>SBW_Free</c> is not declared.
+        /// </summary>
+        private void EmitErrorHelperPInvokesIfNeeded(CSharpWriter csWriter)
+        {
+            if (_pendingErrorHelperModule is not { } moduleName)
+                return;
+            _pendingErrorHelperModule = null;
+            var ctx = _simpleEnumEmissionContext ?? (_errorHelperFallbackContext ??= ModuleEmissionContext.CreateImplicitFallback());
+            var typeKey = $"{moduleName}:{_simpleEnumExtensionsClassName}";
+            Utf8SliceEmitter.MarkFreePInvokeEmittedForType(typeKey, ctx);
+            ErrorDescriptionEmitter.EmitCSharpBaseErrorPInvokesIfNeeded(csWriter, typeKey, moduleName, _wrapperLibName, null, ctx);
+        }
+
+        private string? _pendingErrorHelperModule;
+
+        // Dedups the helpers per handler when no module context was captured.
+        private ModuleEmissionContext? _errorHelperFallbackContext;
+
+        /// <summary>The Swift wrapper parameter a throwing member's error slot crosses as.</summary>
+        private const string SwiftErrorOutParameter = "_ errorOut: Swift.UnsafeMutablePointer<Swift.UnsafeMutableRawPointer?>";
+
+        /// <summary>
+        /// Writes a wrapper body that calls its member, through <paramref name="writeBody"/> given the
+        /// prefix the call takes (<c>try </c> for a throwing member). A throwing member's call runs in a
+        /// <c>do</c>/<c>catch</c> that clears the error slot first, stores a thrown error retained in the
+        /// slot, and returns <paramref name="sentinel"/> (none for a <c>Void</c> wrapper): the caller
+        /// reads the slot before the result.
+        /// </summary>
+        private static void WriteSwiftMemberCall(SwiftWriter swiftWriter, bool throws, string? sentinel, Action<string> writeBody)
+        {
+            if (!throws)
+            {
+                writeBody("");
+                return;
+            }
+            ThrowingWrapperErrorContractEmitter.EmitInitialization(swiftWriter);
+            swiftWriter.WriteLine("do {");
+            swiftWriter.Indent++;
+            writeBody("try ");
+            swiftWriter.Indent--;
+            swiftWriter.WriteLine("} catch {");
+            swiftWriter.Indent++;
+            swiftWriter.WriteLine("errorOut.pointee = Swift.Unmanaged.passRetained(error as Swift.AnyObject).toOpaque()");
+            if (sentinel != null)
+                swiftWriter.WriteLine($"return {sentinel}");
+            swiftWriter.Indent--;
+            swiftWriter.WriteLine("}");
+        }
+
+        /// <summary>The value a throwing wrapper returning <paramref name="swiftReturnType"/> returns with an error.</summary>
+        private static string? SwiftErrorSentinel(string swiftReturnType) => swiftReturnType switch
+        {
+            "Swift.Void" => null,
+            "Swift.Bool" => "false",
+            _ when swiftReturnType.StartsWith("Swift.UnsafeMutableRawPointer", StringComparison.Ordinal) => "nil",
+            _ => "0",
+        };
 
         /// <summary>
         /// Writes <paramref name="writeCall"/> (the statements that call the P/Invoke), inside an
@@ -1867,14 +2084,18 @@ namespace BindingsGeneration
         /// </summary>
         private void EmitSimpleEnumPropertySwiftWrapper(SwiftWriter swiftWriter, EnumDecl enumDecl,
             PropertyDecl propertyDecl, string wrapperSymbol, string swiftScalarType,
-            string moduleName, bool returnsEnum, bool returnsString, bool returnsOptionalString = false)
+            string moduleName, bool returnsEnum, bool returnsString, bool returnsOptionalString = false, bool throws = false)
         {
             var enumQualifiedName = enumDecl.SwiftTypeName.ModuleQualifiedName;
             string swiftReturnType;
             if (returnsOptionalString) swiftReturnType = "Swift.UnsafeMutableRawPointer?";
-            else if (returnsString) swiftReturnType = "Swift.UnsafeMutableRawPointer";
+            // A throwing string result returns nil with the error.
+            else if (returnsString) swiftReturnType = throws ? "Swift.UnsafeMutableRawPointer?" : "Swift.UnsafeMutableRawPointer";
             else if (returnsEnum) swiftReturnType = swiftScalarType;
             else swiftReturnType = GetSwiftPropertyReturnType(propertyDecl);
+            if (throws)
+                ErrorDescriptionEmitter.EmitIfNeeded(swiftWriter, moduleName, _simpleEnumEmissionContext);
+            var errorOutParameter = throws ? SwiftErrorOutParameter : null;
 
             // Emit availability annotations from the enum, member, and ancestor chain.
             // @_cdecl wrappers are top-level functions and don't inherit enclosing type availability.
@@ -1885,30 +2106,17 @@ namespace BindingsGeneration
                 swiftWriter, enumDecl, propertyDecl.IsMainActorIsolated, propertyDecl.IsNonisolated);
 
             swiftWriter.WriteLine($"@_cdecl(\"{wrapperSymbol}\")");
-            swiftWriter.WriteLine($"public func _sbw_{GetSwiftWrapperIdentifierPath(enumDecl)}_get_{propertyDecl.Name}(_ tag: {swiftScalarType}) -> {swiftReturnType} {{");
+            var parameters = errorOutParameter is null ? $"_ tag: {swiftScalarType}" : $"_ tag: {swiftScalarType}, {errorOutParameter}";
+            swiftWriter.WriteLine($"public func _sbw_{GetSwiftWrapperIdentifierPath(enumDecl)}_get_{propertyDecl.Name}({parameters}) -> {swiftReturnType} {{");
             swiftWriter.Indent++;
 
             // Convert tag to enum value. Always use switch-based reconstruction
             // because C# enum values are sequential tags (ABI JSON lacks raw values).
             EmitTagToEnumSwitch(swiftWriter, enumDecl, enumQualifiedName, swiftScalarType);
 
-            if (returnsOptionalString)
-            {
-                EmitOptionalStringReturnSwiftBody(swiftWriter, $"value.{NameProvider.EscapeSwiftKeyword(propertyDecl.Name)}");
-            }
-            else if (returnsString)
-            {
-                EmitStringReturnSwiftBody(swiftWriter, $"value.{NameProvider.EscapeSwiftKeyword(propertyDecl.Name)}");
-            }
-            else if (returnsEnum)
-            {
-                swiftWriter.WriteLine($"let result = value.{NameProvider.EscapeSwiftKeyword(propertyDecl.Name)}");
-                EmitEnumToTagSwitch(swiftWriter, enumDecl, enumQualifiedName, "result", swiftScalarType);
-            }
-            else
-            {
-                swiftWriter.WriteLine($"return value.{NameProvider.EscapeSwiftKeyword(propertyDecl.Name)}");
-            }
+            WriteSwiftGetterBody(swiftWriter, enumDecl, enumQualifiedName, swiftScalarType,
+                $"value.{NameProvider.EscapeSwiftKeyword(propertyDecl.Name)}", swiftReturnType,
+                throws, returnsEnum, returnsString, returnsOptionalString);
 
             swiftWriter.Indent--;
             swiftWriter.WriteLine("}");
@@ -1920,14 +2128,18 @@ namespace BindingsGeneration
         /// </summary>
         private void EmitSimpleEnumStaticPropertySwiftWrapper(SwiftWriter swiftWriter, EnumDecl enumDecl,
             PropertyDecl propertyDecl, string wrapperSymbol, string swiftScalarType,
-            string moduleName, bool returnsEnum, bool returnsString, bool returnsOptionalString = false)
+            string moduleName, bool returnsEnum, bool returnsString, bool returnsOptionalString = false, bool throws = false)
         {
             var enumQualifiedName = enumDecl.SwiftTypeName.ModuleQualifiedName;
             string swiftReturnType;
             if (returnsOptionalString) swiftReturnType = "Swift.UnsafeMutableRawPointer?";
-            else if (returnsString) swiftReturnType = "Swift.UnsafeMutableRawPointer";
+            // A throwing string result returns nil with the error.
+            else if (returnsString) swiftReturnType = throws ? "Swift.UnsafeMutableRawPointer?" : "Swift.UnsafeMutableRawPointer";
             else if (returnsEnum) swiftReturnType = swiftScalarType;
             else swiftReturnType = GetSwiftPropertyReturnType(propertyDecl);
+            if (throws)
+                ErrorDescriptionEmitter.EmitIfNeeded(swiftWriter, moduleName, _simpleEnumEmissionContext);
+            var errorOutParameter = throws ? SwiftErrorOutParameter : null;
 
             // Emit availability annotations from the enum, member, and ancestor chain.
             // @_cdecl wrappers are top-level functions and don't inherit enclosing type availability.
@@ -1938,26 +2150,12 @@ namespace BindingsGeneration
                 swiftWriter, enumDecl, propertyDecl.IsMainActorIsolated, propertyDecl.IsNonisolated);
 
             swiftWriter.WriteLine($"@_cdecl(\"{wrapperSymbol}\")");
-            swiftWriter.WriteLine($"public func _sbw_{GetSwiftWrapperIdentifierPath(enumDecl)}_get_{propertyDecl.Name}() -> {swiftReturnType} {{");
+            swiftWriter.WriteLine($"public func _sbw_{GetSwiftWrapperIdentifierPath(enumDecl)}_get_{propertyDecl.Name}({errorOutParameter}) -> {swiftReturnType} {{");
             swiftWriter.Indent++;
 
-            if (returnsOptionalString)
-            {
-                EmitOptionalStringReturnSwiftBody(swiftWriter, $"{enumQualifiedName}.{NameProvider.EscapeSwiftKeyword(propertyDecl.Name)}");
-            }
-            else if (returnsString)
-            {
-                EmitStringReturnSwiftBody(swiftWriter, $"{enumQualifiedName}.{NameProvider.EscapeSwiftKeyword(propertyDecl.Name)}");
-            }
-            else if (returnsEnum)
-            {
-                swiftWriter.WriteLine($"let result = {enumQualifiedName}.{NameProvider.EscapeSwiftKeyword(propertyDecl.Name)}");
-                EmitEnumToTagSwitch(swiftWriter, enumDecl, enumQualifiedName, "result", swiftScalarType);
-            }
-            else
-            {
-                swiftWriter.WriteLine($"return {enumQualifiedName}.{NameProvider.EscapeSwiftKeyword(propertyDecl.Name)}");
-            }
+            WriteSwiftGetterBody(swiftWriter, enumDecl, enumQualifiedName, swiftScalarType,
+                $"{enumQualifiedName}.{NameProvider.EscapeSwiftKeyword(propertyDecl.Name)}", swiftReturnType,
+                throws, returnsEnum, returnsString, returnsOptionalString);
 
             swiftWriter.Indent--;
             swiftWriter.WriteLine("}");
@@ -1972,7 +2170,10 @@ namespace BindingsGeneration
             string moduleName, bool returnsEnum, bool returnsString)
         {
             var enumQualifiedName = enumDecl.SwiftTypeName.ModuleQualifiedName;
-            var returnTypeStr = returnsString ? "Swift.UnsafeMutableRawPointer" : (returnsEnum ? swiftScalarType : GetSwiftReturnType(methodDecl));
+            bool throws = methodDecl.Throws;
+            // A throwing string result returns nil with the error.
+            var returnTypeStr = returnsString ? (throws ? "Swift.UnsafeMutableRawPointer?" : "Swift.UnsafeMutableRawPointer")
+                : (returnsEnum ? swiftScalarType : GetSwiftReturnType(methodDecl));
 
             // Build parameter list (no tag/self for static methods)
             var swiftParams = new List<string>();
@@ -2000,6 +2201,11 @@ namespace BindingsGeneration
                         ? Utf8StringCdeclParams(StripSwiftBackticks(binding))
                         : $"{label} {binding}: {swiftType}");
                 }
+            }
+            if (throws)
+            {
+                swiftParams.Add(SwiftErrorOutParameter);
+                ErrorDescriptionEmitter.EmitIfNeeded(swiftWriter, moduleName, _simpleEnumEmissionContext);
             }
 
             // Emit availability annotations from the enum, member, and ancestor chain.
@@ -2033,24 +2239,68 @@ namespace BindingsGeneration
 
             var callStr = $"{enumQualifiedName}.{NameProvider.ParserNameToSwift(methodDecl)}({string.Join(", ", callArgs)})";
 
-            if (returnsString)
-            {
-                EmitStringReturnSwiftBody(swiftWriter, callStr);
-            }
-            else if (returnsEnum)
-            {
-                swiftWriter.WriteLine($"let result = {callStr}");
-                EmitEnumToTagSwitch(swiftWriter, enumDecl, enumQualifiedName, "result", swiftScalarType);
-            }
-            else
-            {
-                swiftWriter.WriteLine($"return {callStr}");
-            }
+            WriteSwiftMethodBody(swiftWriter, enumDecl, enumQualifiedName, swiftScalarType, callStr, returnTypeStr,
+                throws, returnsEnum, returnsString);
 
             swiftWriter.Indent--;
             swiftWriter.WriteLine("}");
             swiftWriter.WriteLine();
         }
+
+        /// <summary>
+        /// Writes the body of a member wrapper after the receiver is in <c>value</c>: the call, and the
+        /// result crossing back as a UTF-8 slice, the enum's scalar, or itself.
+        /// </summary>
+        private void WriteSwiftMethodBody(SwiftWriter swiftWriter, EnumDecl enumDecl, string enumQualifiedName,
+            string swiftScalarType, string callStr, string returnTypeStr, bool throws, bool returnsEnum, bool returnsString)
+            => WriteSwiftMemberCall(swiftWriter, throws, SwiftErrorSentinel(returnTypeStr), tryPrefix =>
+            {
+                if (returnsString)
+                {
+                    EmitStringReturnSwiftBody(swiftWriter, tryPrefix + callStr);
+                }
+                else if (returnsEnum)
+                {
+                    // Convert the returned enum back to the scalar the C# side will cast to the
+                    // enum — GetCaseMarshalScalar, matching the emitted C# member value (real raw
+                    // value for integral RawRepresentable enums, declaration-order tag otherwise).
+                    swiftWriter.WriteLine($"let result = {tryPrefix}{callStr}");
+                    EmitEnumToTagSwitch(swiftWriter, enumDecl, enumQualifiedName, "result", swiftScalarType);
+                }
+                else
+                {
+                    swiftWriter.WriteLine($"return {tryPrefix}{callStr}");
+                }
+            });
+
+        /// <summary>
+        /// Writes the body of a getter wrapper: the read of <paramref name="readExpr"/>, and the value
+        /// crossing back as a UTF-8 slice (nil for an absent optional string), the enum's scalar, or
+        /// itself.
+        /// </summary>
+        private void WriteSwiftGetterBody(SwiftWriter swiftWriter, EnumDecl enumDecl, string enumQualifiedName,
+            string swiftScalarType, string readExpr, string swiftReturnType, bool throws, bool returnsEnum,
+            bool returnsString, bool returnsOptionalString)
+            => WriteSwiftMemberCall(swiftWriter, throws, SwiftErrorSentinel(swiftReturnType), tryPrefix =>
+            {
+                if (returnsOptionalString)
+                {
+                    EmitOptionalStringReturnSwiftBody(swiftWriter, tryPrefix + readExpr);
+                }
+                else if (returnsString)
+                {
+                    EmitStringReturnSwiftBody(swiftWriter, tryPrefix + readExpr);
+                }
+                else if (returnsEnum)
+                {
+                    swiftWriter.WriteLine($"let result = {tryPrefix}{readExpr}");
+                    EmitEnumToTagSwitch(swiftWriter, enumDecl, enumQualifiedName, "result", swiftScalarType);
+                }
+                else
+                {
+                    swiftWriter.WriteLine($"return {tryPrefix}{readExpr}");
+                }
+            });
 
         /// <summary>
         /// Emits the Swift body for a string return: allocates SBW_Utf8Slice on heap, returns pointer.
@@ -2102,21 +2352,23 @@ namespace BindingsGeneration
         private string? _simpleEnumExtensionsClassName;
 
         /// <summary>
-        /// Records which Swift declaration an emitted extensions-class member stands for. These
-        /// members carry no API-manifest entry, but their names are shaped like every other member's
-        /// (a case-only rename gives <c>Value</c> to a newly added <c>Value</c> and moves the old
-        /// <c>value</c> to <c>Value2</c>), so the package merge compares them as well. Parameters are
+        /// Records an emitted extensions-class member in the API manifest, against the wrapper
+        /// <paramref name="entrySymbol"/> it calls, and which Swift declaration it stands for. It is
+        /// public surface like any other member, so a later generator that stops declaring it is a
+        /// removal the manifest gate sees; and its name is shaped like every other member's (a
+        /// case-only rename gives <c>Value</c> to a newly added <c>Value</c> and moves the old
+        /// <c>value</c> to <c>Value2</c>), so the package merge compares it as well. Parameters are
         /// written as declared (<c>this Choice self</c>) and keyed by their types alone.
         /// </summary>
         private void RecordExtensionMember(BaseDecl declaration, string csharpName, IEnumerable<string>? parameters,
-            ITypeDatabase typeDatabase)
+            string entrySymbol, ITypeDatabase typeDatabase)
         {
             if (_simpleEnumEmissionContext is null || _simpleEnumExtensionsClassName is null)
                 return;
             var key = $"{_simpleEnumExtensionsClassName}.{csharpName}";
             if (parameters is not null)
                 key += ModuleEmissionContext.FormatParameterPortion(parameters.Select(p => p[..p.LastIndexOf(' ')]));
-            _simpleEnumEmissionContext.RecordSwiftDeclaration(key, declaration, typeDatabase);
+            _simpleEnumEmissionContext.RecordApiManifestEntry(key, entrySymbol, declaration, typeDatabase);
         }
 
         private bool _freePInvokeEmittedInExtensions;
@@ -2129,12 +2381,17 @@ namespace BindingsGeneration
         private void EmitStringReturnExtensionMethod(CSharpWriter csWriter, string enumName,
             string propertyPascalName, string wrapperSymbol, string csUnderlyingType, string moduleName,
             bool isStatic, bool isNullable = false, bool mainActor = false,
-            BaseDecl? availabilityMember = null, EnumDecl? enumDecl = null, string? caseFloorGuard = null)
+            BaseDecl? availabilityMember = null, EnumDecl? enumDecl = null, string? caseFloorGuard = null,
+            bool throws = false)
         {
             var freeSymbol = Utf8SliceEmitter.GetFreeSymbolName(moduleName);
             var selfParam = isStatic ? "" : $"this {enumName} self";
             var callArg = isStatic ? "" : SimpleEnumCaseFloors.ToNative(caseFloorGuard, csUnderlyingType, "self");
             var returnType = isNullable ? "string?" : "string";
+            var errorChannel = PlanErrorChannel(throws, moduleName,
+                new SyntheticNameScope(isStatic ? ["resultPtr", "slice"] : ["self", "resultPtr", "slice"]));
+            if (errorChannel is not null)
+                callArg = callArg.Length == 0 ? errorChannel.CallArgument : $"{callArg}, {errorChannel.CallArgument}";
 
             TypeAnnotationHelper.EmitMainActorMemberHeader(csWriter, mainActor);
             EmitMemberAvailabilityAttributes(csWriter, availabilityMember, enumDecl);
@@ -2143,7 +2400,10 @@ namespace BindingsGeneration
             csWriter.Indent++;
             TypeAnnotationHelper.EmitMainActorGuard(csWriter, mainActor);
             EmitMemberAvailabilityGuard(csWriter, availabilityMember, enumDecl, $"{enumName}.{propertyPascalName}");
+            errorChannel?.WriteDeclaration(csWriter);
             csWriter.WriteLine($"IntPtr resultPtr = PInvoke_Get{propertyPascalName}({callArg});");
+            // A thrown error comes back with no result to free.
+            errorChannel?.WriteCheck(csWriter);
             if (isNullable)
                 csWriter.WriteLine("if (resultPtr == IntPtr.Zero) return null;");
             csWriter.WriteLine("try");
@@ -2164,6 +2424,8 @@ namespace BindingsGeneration
 
             // P/Invoke for getter
             var pinvokeParams = isStatic ? "" : $"{csUnderlyingType} tag";
+            if (errorChannel is not null)
+                pinvokeParams = pinvokeParams.Length == 0 ? SimpleEnumErrorChannel.PInvokeParameter : $"{pinvokeParams}, {SimpleEnumErrorChannel.PInvokeParameter}";
             csWriter.WriteLine($"[global::System.Runtime.InteropServices.LibraryImport(\"{_wrapperLibName}\", EntryPoint = \"{wrapperSymbol}\")]");
             csWriter.WriteLine($"private static partial IntPtr PInvoke_Get{propertyPascalName}({pinvokeParams});");
             csWriter.WriteLine();
@@ -2178,7 +2440,7 @@ namespace BindingsGeneration
         private void EmitStringReturnStaticMethod(CSharpWriter csWriter, string enumName,
             string methodPascalName, string wrapperSymbol, string csUnderlyingType, string moduleName,
             List<ArgumentDecl> paramDecls, EnumDecl enumDecl, ITypeDatabase typeDatabase, bool mainActor = false,
-            BaseDecl? availabilityMember = null)
+            BaseDecl? availabilityMember = null, bool throws = false)
         {
             var freeSymbol = Utf8SliceEmitter.GetFreeSymbolName(moduleName);
 
@@ -2201,6 +2463,10 @@ namespace BindingsGeneration
             var resultPtrName = bodyScope.Mint("resultPtr");
             var sliceName = bodyScope.Mint("slice");
             var memberArgs = PlanMemberArguments(paramDecls, enumDecl, typeDatabase, csUnderlyingType, bodyScope);
+            var errorChannel = PlanErrorChannel(throws, moduleName, bodyScope);
+            var callArgs = new List<string>(memberArgs.CallArgs);
+            if (errorChannel is not null)
+                callArgs.Add(errorChannel.CallArgument);
 
             TypeAnnotationHelper.EmitMainActorMemberHeader(csWriter, mainActor);
             EmitMemberAvailabilityAttributes(csWriter, availabilityMember, enumDecl);
@@ -2212,8 +2478,11 @@ namespace BindingsGeneration
 
             // Build call args
             csWriter.WriteLine($"IntPtr {resultPtrName};");
+            errorChannel?.WriteDeclaration(csWriter);
             WritePinnedNativeCall(csWriter, memberArgs,
-                () => csWriter.WriteLine($"{resultPtrName} = PInvoke_{methodPascalName}({string.Join(", ", memberArgs.CallArgs)});"));
+                () => csWriter.WriteLine($"{resultPtrName} = PInvoke_{methodPascalName}({string.Join(", ", callArgs)});"));
+            // A thrown error comes back with no result to free.
+            errorChannel?.WriteCheck(csWriter);
             csWriter.WriteLine("try");
             csWriter.WriteLine("{");
             csWriter.Indent++;
@@ -2231,7 +2500,9 @@ namespace BindingsGeneration
             csWriter.WriteLine();
 
             // P/Invoke for method
-            var pinvokeParams = memberArgs.PInvokeParams;
+            var pinvokeParams = new List<string>(memberArgs.PInvokeParams);
+            if (errorChannel is not null)
+                pinvokeParams.Add(SimpleEnumErrorChannel.PInvokeParameter);
             csWriter.WriteLine($"[global::System.Runtime.InteropServices.LibraryImport(\"{_wrapperLibName}\", EntryPoint = \"{wrapperSymbol}\")]");
             csWriter.WriteLine($"private static {UnsafeIfPinned(memberArgs)}partial IntPtr PInvoke_{methodPascalName}({PInvokeEmitHelper.DeduplicateCSharpParamNames(string.Join(", ", pinvokeParams))});");
             csWriter.WriteLine();
@@ -2246,9 +2517,10 @@ namespace BindingsGeneration
         /// </summary>
         private void EmitStringReturnStaticPropertyAccessor(CSharpWriter csWriter, string enumName,
             string propertyPascalName, string wrapperSymbol, string moduleName, bool isNullable = false,
-            bool mainActor = false, BaseDecl? availabilityMember = null, EnumDecl? enumDecl = null)
+            bool mainActor = false, BaseDecl? availabilityMember = null, EnumDecl? enumDecl = null, bool throws = false)
         {
             var returnType = isNullable ? "string?" : "string";
+            var errorChannel = PlanErrorChannel(throws, moduleName, new SyntheticNameScope(["resultPtr", "slice"]));
             TypeAnnotationHelper.EmitMainActorMemberHeader(csWriter, mainActor);
             EmitMemberAvailabilityAttributes(csWriter, availabilityMember, enumDecl);
             csWriter.WriteLine($"public static unsafe {returnType} {propertyPascalName}");
@@ -2259,7 +2531,10 @@ namespace BindingsGeneration
             csWriter.Indent++;
             TypeAnnotationHelper.EmitMainActorGuard(csWriter, mainActor);
             EmitMemberAvailabilityGuard(csWriter, availabilityMember, enumDecl, $"{enumName}.{propertyPascalName}");
-            csWriter.WriteLine($"IntPtr resultPtr = PInvoke_Get{propertyPascalName}();");
+            errorChannel?.WriteDeclaration(csWriter);
+            csWriter.WriteLine($"IntPtr resultPtr = PInvoke_Get{propertyPascalName}({errorChannel?.CallArgument});");
+            // A thrown error comes back with no result to free.
+            errorChannel?.WriteCheck(csWriter);
             if (isNullable)
                 csWriter.WriteLine("if (resultPtr == IntPtr.Zero) return null;");
             csWriter.WriteLine("try");
@@ -2281,7 +2556,7 @@ namespace BindingsGeneration
             csWriter.WriteLine();
 
             csWriter.WriteLine($"[global::System.Runtime.InteropServices.LibraryImport(\"{_wrapperLibName}\", EntryPoint = \"{wrapperSymbol}\")]");
-            csWriter.WriteLine($"private static partial IntPtr PInvoke_Get{propertyPascalName}();");
+            csWriter.WriteLine($"private static partial IntPtr PInvoke_Get{propertyPascalName}({(errorChannel is null ? "" : SimpleEnumErrorChannel.PInvokeParameter)});");
             csWriter.WriteLine();
 
             EmitFreePInvokeIfNeeded(csWriter, moduleName);

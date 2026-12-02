@@ -835,6 +835,18 @@ internal static class OverloadNameDisambiguator
     public static void RecordProtocolAssignment(MethodDecl method, OverloadNameOutcome outcome, string nameInput)
         => RecordAssignment(method, nameInput, outcome);
 
+    /// <summary>
+    /// Ledger entry for a lane that shapes its own names (the cross-module extension lane), recorded
+    /// under the names that lane declares rather than the ones the type-body namer would give.
+    /// </summary>
+    public static void RecordLaneAssignment(MethodDecl method, OverloadNameOutcome outcome, string naturalName, string emittedName)
+        => ReportCollector.RecordOverloadRenamed(
+            method.ParentDecl?.Name ?? "<module>",
+            DescribeSwiftSignature(method),
+            naturalName,
+            emittedName,
+            outcome.ToString());
+
     private static void RecordAssignment(MethodDecl method, string nameInput, OverloadNameOutcome outcome)
         => ReportCollector.RecordOverloadRenamed(
             method.ParentDecl?.Name ?? "<module>",

@@ -1134,7 +1134,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
         csWriter.WriteLine(
             $"public static unsafe {taskType} {csMethodName}({string.Join(", ", publicParams)})");
         RecordSpecialization(emissionContext, method, parentTypeDecl, pairing, extensionClassName,
-            csMethodName, publicParams.Select(DeclaredParameterType), typeDatabase);
+            csMethodName, publicParams.Select(DeclaredParameterType), cdeclSymbol, typeDatabase);
         csWriter.WriteLine("{");
         csWriter.Indent++;
         AvailabilityAttributeEmitter.EmitRuntimeAvailabilityGuard(

@@ -1199,8 +1199,23 @@ public class ConcreteSpecializationEngine
                     RecordRejection(typeDecl, parentParam, protocol, c, missingConstraint!);
                     continue;
                 }
-                if (ConcreteProtocolSpecializationEmitter.ClassifyConformerStructurally(c, _typeDatabase)
-                    != ConcreteProtocolSpecializationEmitter.StructuralEmitReject.None) continue;
+                // A conformer no specialization can render is refused here, once for every member of
+                // the parent, so the refusal is recorded once, beside the others this filter makes:
+                // the emission report then says why the closed receiver over it is absent. Per-member
+                // rows would restate it for each member of the parent, whose open generic form is
+                // still emitted.
+                var structuralReject = ConcreteProtocolSpecializationEmitter.ClassifyConformerStructurally(c, _typeDatabase);
+                if (ConcreteProtocolSpecializationEmitter.DescribeStructuralConformerRefusal(c, structuralReject) is { } refusal)
+                {
+                    _rejectedPairings.Add(new CsmRejectedPairing(
+                        ParentType: typeDecl.SwiftTypeName?.ToString() ?? typeDecl.Name,
+                        GenericParamName: parentParam.TypeName,
+                        SelectedProtocol: protocol.ToString(),
+                        ConformerSwiftType: c.SwiftQualifiedName,
+                        MissingConstraint: structuralReject.ToString(),
+                        Reason: refusal.Details));
+                    continue;
+                }
                 if (whereClauseInterfaces.TryGetValue(parentParam.TypeName, out var requiredInterfaces)
                     && FindUnimplementedInterface(c, requiredInterfaces) is { } unimplemented)
                 {

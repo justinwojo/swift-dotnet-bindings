@@ -576,6 +576,34 @@ public class EnumHandlerOutputTests
         Assert.DoesNotContain("public partial class LogLevel", csOutput);
     }
 
+    // The raw-value helpers that call into Swift are public surface with a native symbol, so the API
+    // manifest lists each against the entry point it calls; a generator that stops declaring one is
+    // then a removal the manifest gate sees.
+    [Theory]
+    [InlineData("caseTag", "ShadeExtensions.ToRawValue(this Shade)", "ShadeExtensions.FromRawValue(long)", "SBW_TestModule_Shade_FromRawValue")]
+    [InlineData("stringCaseIdentity", "ShadeExtensions.ToRawValue(this Shade)", "ShadeExtensions.FromRawValue(string)", "SBW_TestModule_Shade_FromRawValue")]
+    [InlineData("classShaped", null, "Shade.FromRawValue(string)", "SBW_TestModule_Shade_InitWithRawValue")]
+    public void Emit_RawValueHelpersThatCallSwift_AreListedInTheApiManifest(string shape, string? toKey, string fromKey, string fromSymbol)
+    {
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var enumDecl = CreateEnumDecl("Shade", moduleDecl, isFrozen: shape != "classShaped");
+        enumDecl.RawValueTypeName = shape == "caseTag" ? "Int" : "String";
+        enumDecl.Cases.Add(CreateCase("light"));
+        enumDecl.Cases.Add(CreateCase("dark"));
+        enumDecl.Methods.Add(shape == "caseTag"
+            ? CreateRawValueInitializer(enumDecl, moduleDecl)
+            : CreateStringRawValueInitializer(enumDecl, moduleDecl));
+        var typeDatabase = shape == "caseTag" ? CreateXCFrameworkTypeDatabase() : CreateXCFrameworkTypeDatabaseWithString();
+
+        var (csOutput, _, emissionCtx) = EmitEnumWithContext(enumDecl, typeDatabase);
+
+        var helpers = emissionCtx.ApiManifestEntries.Where(e => e.Key.Contains("RawValue(", StringComparison.Ordinal)).ToList();
+        Assert.Contains(helpers, e => e.Key == fromKey && e.Value == fromSymbol);
+        if (toKey is not null)
+            Assert.Contains(helpers, e => e.Key == toKey);
+        Assert.All(helpers, e => Assert.Contains($"EntryPoint = \"{e.Value}\"", csOutput));
+    }
+
     [Fact]
     public void Emit_ClassShapedRawRepresentableEnum_EmitsWrapperBackedRawValueSurface()
     {

@@ -477,6 +477,16 @@ public static partial class ConcreteProtocolSpecializationEmitter
                     $"leaves defaulted arguments out, and without them the call to '{SwiftOverloadCallPinning.Describe(method)}' " +
                     $"can resolve to '{winner}' instead.");
             }
+            // A conformer the specialization cannot render is a member the consumer would otherwise
+            // have had, so it too gets a row, keyed on the specialization like the one above.
+            else if (FindStructuralConformerRefusal(pairing, typeDatabase) is { } structural)
+            {
+                ReportCollector.RecordMemberSkipped(
+                    surfaceOwner ?? DeclIdFactory.ForSpecialization(DeclIdFactory.ForMethod(method), SpecializationKey(pairing)),
+                    parentTypeDecl,
+                    structural.Reason,
+                    $"No concrete specialization for {string.Join(", ", pairing.Select(p => p.Conformer.SwiftQualifiedName))}: {structural.Details}.");
+            }
             return false;
         }
 
@@ -540,6 +550,35 @@ public static partial class ConcreteProtocolSpecializationEmitter
         var csMethodName = isConstructor
             ? ResolveCsmConstructorFactoryName(method, parentTypeDecl, pairing, typeDatabase) ?? BuildFactoryConstructorName(pairing)
             : NameProvider.ToPascalCase(csmNameInput);
+        // Emitted into the parent's own body, the member shares it with the parent's properties and
+        // nested types, so it moves off one it would collide with, as the open-generic member does.
+        IReadOnlySet<string>? siblingMemberNames = null;
+        if (!isExtension)
+        {
+            siblingMemberNames = NameProvider.BuildSiblingMemberNames(parentTypeDecl, typeDatabase);
+            var ownName = csMethodName;
+            csMethodName = AvoidParentMemberNames(csMethodName, method, parentTypeDecl, siblingMemberNames);
+            // The name it moves to can be another generic method's own (`render(_:)` beside a `render`
+            // property moves to `RenderMethod`, which `renderMethod(_:)` specializes under). That
+            // signature is the other member's, so this specialization is withheld with a row naming it
+            // rather than taking it from whichever of the two the walk reaches first.
+            if (!string.Equals(ownName, csMethodName, StringComparison.Ordinal)
+                && FindSiblingSpecializationNamed(csMethodName, method, parentTypeDecl, pairing, typeDatabase) is { } owner)
+            {
+                ReportCollector.RecordMemberSkipped(
+                    surfaceOwner ?? DeclIdFactory.ForSpecialization(DeclIdFactory.ForMethod(method), SpecializationKey(pairing)),
+                    parentTypeDecl,
+                    SkipReason.DuplicateSignature,
+                    $"No concrete specialization of '{SwiftOverloadCallPinning.Describe(method)}' for "
+                    + $"{string.Join(", ", pairing.Select(p => p.Conformer.SwiftQualifiedName))}: "
+                    + (siblingMemberNames.Contains(ownName)
+                        ? $"'{ownName}' is a property or nested type of {parentTypeDecl.Name}"
+                        : $"'{ownName}' is the name of {parentTypeDecl.Name} itself")
+                    + $", and the name it would move to, '{csMethodName}', is the one "
+                    + $"'{SwiftOverloadCallPinning.Describe(owner)}' specializes under with the same parameters.");
+                return false;
+            }
+        }
         var sigKey = BuildCSharpSignatureKey(csMethodName, method, pairing, typeDatabase);
         if (!emittedSignatures.TryClaim(sigKey, DescribeCsmSpecialization(method, pairing), out var signatureHolder))
         {
@@ -628,7 +667,8 @@ public static partial class ConcreteProtocolSpecializationEmitter
                 cdeclSymbol, emittedPrimaryKey, typeDatabase, emissionContext, mergedAvailability, overloadLedger, logger,
                 disambiguatedNameInput: string.Equals(csmNameInput, method.Name, StringComparison.Ordinal)
                     ? null
-                    : csmNameInput);
+                    : csmNameInput,
+                siblingMemberNames);
         }
 
         // Emission fact: this closed member recovers the open-generic declaration the member pipeline
@@ -656,6 +696,59 @@ public static partial class ConcreteProtocolSpecializationEmitter
     }
 
     /// <summary>
+    /// The name a concrete specialization declared in its parent's own body emits under:
+    /// <paramref name="csMethodName"/>, moved off a property or nested type of the parent that holds
+    /// it (CS0102, <c>Render</c> → <c>RenderMethod</c>) or off the parent's own name (CS0542,
+    /// <c>Render</c> → <c>GetRender</c>) the way the method handler moves the open-generic member the
+    /// specialization stands beside, so the two keep one name. A name that collides with neither is
+    /// returned unchanged.
+    /// </summary>
+    internal static string AvoidParentMemberNames(
+        string csMethodName, MethodDecl method, TypeDecl parentTypeDecl, IReadOnlySet<string> siblingMemberNames)
+    {
+        if (siblingMemberNames.Contains(csMethodName))
+            csMethodName = NameCollisionPolicy.ResolveMethodCollisionName(csMethodName, MethodEnvironment.IsSelfReturningMethod(method));
+        if (string.Equals(csMethodName, NameProvider.GetEnclosingTypeCollisionName(parentTypeDecl), StringComparison.Ordinal))
+            csMethodName = NameCollisionPolicy.ResolveGetPrefixedName(csMethodName);
+        return csMethodName;
+    }
+
+    /// <summary>
+    /// The synchronous generic sibling of <paramref name="method"/> whose own specialization for the
+    /// same conformers emits as <paramref name="csMethodName"/> with the parameters
+    /// <paramref name="method"/>'s does, or null. Static and instance members count alike (C# does
+    /// not overload on either), and a sibling counts only where the emission walk really emits that
+    /// specialization: discovery specialized it with these conformers and the coupling check and the
+    /// full preflight, its own sibling-family check included, admit the pairing.
+    /// </summary>
+    private static MethodDecl? FindSiblingSpecializationNamed(
+        string csMethodName,
+        MethodDecl method,
+        TypeDecl parentTypeDecl,
+        (ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)[] pairing,
+        ITypeDatabase typeDatabase)
+    {
+        var key = BuildCSharpSignatureKey(csMethodName, method, pairing, typeDatabase);
+        var discovery = ConcreteSpecializationEngine.PublishedDiscovery(parentTypeDecl);
+        foreach (var other in parentTypeDecl.Methods)
+        {
+            if (ReferenceEquals(other, method)) continue;
+            if (other.IsConstructor || other.IsAccessor || other.IsSubscriptAccessor || other.IsAsync) continue;
+            if (other.GenericParameters.Count == 0) continue;
+            if (!string.Equals(NameProvider.ToPascalCase(other.Name), csMethodName, StringComparison.Ordinal)) continue;
+            if (!IsSpecializedUnderSameConstraint(other, pairing)) continue;
+            if (!string.Equals(BuildCSharpSignatureKey(csMethodName, other, pairing, typeDatabase), key, StringComparison.Ordinal)) continue;
+            var otherPairing = RebindPairingToSibling(other, pairing, discovery);
+            if (otherPairing is null
+                || !ConformerPairingSatisfiesCoupling(otherPairing)
+                || !CanEmitConcreteOverloadForPairing(other, parentTypeDecl, otherPairing, typeDatabase, out _))
+                continue;
+            return other;
+        }
+        return null;
+    }
+
+    /// <summary>
     /// Queues the default-parameter overloads built on a CSM-sync primary in
     /// <paramref name="overloadLedger"/>.
     /// Substitutes the pairing's generic params into the original method's CSSignature
@@ -677,7 +770,8 @@ public static partial class ConcreteProtocolSpecializationEmitter
         IReadOnlyList<AvailabilityAnnotation>? mergedAvailability,
         CsmOverloadLedger overloadLedger,
         ILogger logger,
-        string? disambiguatedNameInput)
+        string? disambiguatedNameInput,
+        IReadOnlySet<string>? siblingMemberNames)
     {
         // Build conformer TypeSpecs for substitution. Mirrors IsEmittableAsyncPairing's
         // preparation step in the async path.
@@ -767,7 +861,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
             }
             var projectedPrimaryKey = DefaultParameterOverloadEmitter.GetProjectedOverloadKey(
                 DefaultParameterOverloadEmitter.BuildOverloadDeclDropping(cdeclSymbol, synthesized, omittedByPrimary),
-                typeDatabase, nameOverride: disambiguatedNameInput);
+                typeDatabase, siblingMemberNames, nameOverride: disambiguatedNameInput);
             if (string.Equals(CsmOverloadLedger.CanonicalSpelling(projectedPrimaryKey),
                     CsmOverloadLedger.CanonicalSpelling(emittedPrimaryKey), StringComparison.Ordinal))
                 overloadLedger.ReserveEmittedPrimary(projectedPrimaryKey);
@@ -778,7 +872,8 @@ public static partial class ConcreteProtocolSpecializationEmitter
         if (DefaultParameterOverloadEmitter.CountTrailingDefaults(synthesized) == 0)
             return;
 
-        var trimEnv = new MethodEnvironment(synthesized, typeDatabase);
+        // The trims share the primary's body, so they move off the same sibling members it did.
+        var trimEnv = new MethodEnvironment(synthesized, typeDatabase, siblingMemberNames);
         trimEnv.EmissionContext = emissionContext;
         // A primary emitted under a content-derived name carries it to every trimmed overload.
         trimEnv.DisambiguatedNameInput = disambiguatedNameInput;
@@ -2118,7 +2213,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
             csWriter, mergedAvailability, parentTypeDecl.AvailabilityAnnotations);
         csWriter.WriteLine($"public {unsafeStr}{staticStr}{csReturnType} {methodName}({string.Join(", ", publicParams)})");
         RecordSpecialization(emissionContext, method, parentTypeDecl, pairing, extensionClassName,
-            methodName, publicParams.Select(DeclaredParameterType), typeDatabase);
+            methodName, publicParams.Select(DeclaredParameterType), cdeclSymbol, typeDatabase);
         csWriter.WriteLine("{");
         csWriter.Indent++;
         AvailabilityAttributeEmitter.EmitRuntimeAvailabilityGuard(
@@ -2802,6 +2897,48 @@ public static partial class ConcreteProtocolSpecializationEmitter
     }
 
     /// <summary>
+    /// A conformer of <paramref name="pairing"/> no specialization can be emitted for, by its type
+    /// alone (<see cref="ClassifyConformerStructurally"/>), with the report reason and the wording
+    /// both the preflight and the refused specialization's skip row give it. Null when every
+    /// conformer can be rendered.
+    /// </summary>
+    internal static (SkipReason Reason, string Details)? FindStructuralConformerRefusal(
+        IEnumerable<(ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)> pairing,
+        ITypeDatabase typeDatabase)
+    {
+        foreach (var (_, conformer) in pairing)
+        {
+            if (DescribeStructuralConformerRefusal(conformer, ClassifyConformerStructurally(conformer, typeDatabase)) is { } refusal)
+                return refusal;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// The report reason and wording for a conformer <paramref name="reject"/> keeps out of
+    /// concrete specialization; null for <see cref="StructuralEmitReject.None"/>.
+    /// </summary>
+    internal static (SkipReason Reason, string Details)? DescribeStructuralConformerRefusal(
+        ConcreteSpecializationEngine.ConcreteConformer conformer, StructuralEmitReject reject)
+    {
+        var name = conformer.SwiftQualifiedName;
+        return reject switch
+        {
+            StructuralEmitReject.WithdrawnType => (SkipReason.SkippedTypeReference,
+                $"conformer '{name}' was withdrawn/skipped and is never declared"),
+            StructuralEmitReject.NestedType => (SkipReason.UnsupportedType,
+                $"nested type conformer '{name}' has no C# type the specialization could name"),
+            StructuralEmitReject.ObjCBridged => (SkipReason.UnsupportedType,
+                $"ObjC/native-bridged conformer '{name}' lacks the Payload accessor a specialization passes its conformer through"),
+            StructuralEmitReject.NonISwiftObjectConformer => (SkipReason.UnsupportedType,
+                $"Swift enum conformer '{name}' projects to a C# enum (or is not emitted), which a specialization has no way to pass"),
+            StructuralEmitReject.BlittableStructProjection => (SkipReason.UnsupportedType,
+                $"frozen-trivial-layout struct conformer '{name}' projects to C# value `struct` (no Payload member) — CSM emitter lacks pin-and-pass for this shape"),
+            _ => null,
+        };
+    }
+
+    /// <summary>
     /// True when a conformer's concrete type — or any nested generic argument (e.g. the element of
     /// <c>Swift.Array&lt;MusicKit.Album&gt;</c>) — was withdrawn/skipped and is therefore never
     /// declared, so naming it in a CSM overload would emit a dangling reference (CS0234/CS0426).
@@ -2844,26 +2981,10 @@ public static partial class ConcreteProtocolSpecializationEmitter
         // ARE admitted), ObjC-bridged conformers, and Swift enum conformers (their C#
         // binding either lacks ISwiftObject — simple/raw-value enums — or isn't emitted
         // at all — single-case no-payload).
-        foreach (var (_, conformer) in pairing)
+        if (FindStructuralConformerRefusal(pairing, typeDatabase) is { } structural)
         {
-            switch (ClassifyConformerStructurally(conformer, typeDatabase))
-            {
-                case StructuralEmitReject.WithdrawnType:
-                    rejectReason = $"conformer '{conformer.SwiftQualifiedName}' was withdrawn/skipped and is never declared";
-                    return false;
-                case StructuralEmitReject.NestedType:
-                    rejectReason = $"nested type conformer '{conformer.SwiftQualifiedName}'";
-                    return false;
-                case StructuralEmitReject.ObjCBridged:
-                    rejectReason = $"ObjC/native-bridged conformer '{conformer.SwiftQualifiedName}' lacks Payload accessor";
-                    return false;
-                case StructuralEmitReject.NonISwiftObjectConformer:
-                    rejectReason = $"Swift enum conformer '{conformer.SwiftQualifiedName}' does not satisfy `where T : ISwiftObject` constraint of generic parent";
-                    return false;
-                case StructuralEmitReject.BlittableStructProjection:
-                    rejectReason = $"frozen-trivial-layout struct conformer '{conformer.SwiftQualifiedName}' projects to C# value `struct` (no Payload member) — CSM emitter lacks pin-and-pass for this shape";
-                    return false;
-            }
+            rejectReason = structural.Details;
+            return false;
         }
 
         // Receiver-side projection gate. Ordinary method CSM still requires a payload-backed
@@ -5090,12 +5211,14 @@ public static partial class ConcreteProtocolSpecializationEmitter
     }
 
     /// <summary>
-    /// Records an emitted specialization in the module's Swift declaration record: keyed by the C#
-    /// member it declares (its owner, the generic type's extension class
+    /// Records an emitted specialization in the API manifest, against the wrapper entry point
+    /// <paramref name="entrySymbol"/> it calls, and in the module's Swift declaration record: keyed by
+    /// the C# member it declares (its owner, the generic type's extension class
     /// <paramref name="extensionClassName"/> or the Swift parent's C# type, its name and its parameter
     /// types as declared), and described as the generic Swift declaration it specializes and the
     /// conformers it specializes it for. A sibling Swift overload that a newer SDK specializes to the
-    /// same C# signature then reads as another declaration, which the package merge refuses.
+    /// same C# signature then reads as another declaration, which the package merge refuses; a
+    /// specialization a newer generator stops declaring is a removed member the manifest gate sees.
     /// </summary>
     internal static void RecordSpecialization(
         ModuleEmissionContext emissionContext,
@@ -5105,6 +5228,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
         string? extensionClassName,
         string methodName,
         IEnumerable<string> declaredParameterTypes,
+        string entrySymbol,
         ITypeDatabase typeDatabase)
     {
         var parameters = $"({string.Join(",", declaredParameterTypes)})";
@@ -5115,6 +5239,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
         // property (ConcreteSpecializationEngine.BuildSyntheticPropertyGetter); it stands for the property.
         BaseDecl declaration = method.IsExtensionPropertyGetter
             && parentTypeDecl.Properties.FirstOrDefault(p => p.Name == method.Name && !p.IsStatic) is { } property ? property : method;
+        emissionContext.RecordApiManifestEntry(key, entrySymbol);
         emissionContext.RecordSwiftDeclaration(key, declaration, typeDatabase,
             string.Join(", ", pairing.Select(p => p.Conformer.SwiftQualifiedName)),
             SwiftDeclarationMapEmitter.ConcreteSpecialization);

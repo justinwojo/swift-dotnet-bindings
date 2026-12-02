@@ -74,7 +74,7 @@ public static partial class CrossModuleExtensionEmitter
         string wrapperLibPath,
         string currentModule,
         ITypeDatabase typeDatabase,
-        HashSet<string> emittedSignatures,
+        ExtensionSignatureClaims emittedSignatures,
         List<ClassTrampolinePInvokeInfo> pinvokeDecls,
         TypeHandlerContext? context,
         ILogger logger)
@@ -144,12 +144,15 @@ public static partial class CrossModuleExtensionEmitter
             parameters.Add(info);
         }
 
-        // Deduplicate against the simple path's signature key shape so we don't
-        // emit a trampoline overload that conflicts with a simple-path emission.
-        var methodName = NameProvider.ToPascalCase(method.Name);
+        // Claim against the simple path's signature key shape so a trampoline overload never
+        // lands on a simple-path emission's C# signature.
         var staticPrefix = isStatic ? "static:" : "instance:";
-        var signatureKey = $"{staticPrefix}{methodName}({string.Join(",", parameters.Select(p => p.PublicCSharpType))})";
-        if (!emittedSignatures.Add(signatureKey))
+        var methodName = emittedSignatures.ClaimMethod(method, input =>
+        {
+            var name = NameProvider.ToPascalCase(input);
+            return (name, $"{staticPrefix}{name}({string.Join(",", parameters.Select(p => p.PublicCSharpType))})");
+        });
+        if (methodName is null)
             return false;
 
         // Deterministic, overload-safe symbol naming — hash the mangled name when
@@ -191,7 +194,7 @@ public static partial class CrossModuleExtensionEmitter
             publicParams.Add($"{p.PublicCSharpType} {p.Name}");
         }
         csWriter.WriteLine($"public static unsafe {publicReturnType} {methodName}({string.Join(", ", publicParams)})");
-        RecordExtensionMember(context?.GetEmissionContext(), classDecl, currentModule, methodName, publicParams, method, typeDatabase);
+        RecordExtensionMember(context?.GetEmissionContext(), classDecl, currentModule, methodName, publicParams, method, symbolName, typeDatabase);
         csWriter.WriteLine("{");
         csWriter.Indent++;
 
@@ -1055,7 +1058,7 @@ public static partial class CrossModuleExtensionEmitter
         string wrapperLibPath,
         string currentModule,
         ITypeDatabase typeDatabase,
-        HashSet<string> emittedSignatures,
+        ExtensionSignatureClaims emittedSignatures,
         List<ClassTrampolinePInvokeInfo> pinvokeDecls,
         TypeHandlerContext? context,
         ILogger logger)
@@ -1103,10 +1106,6 @@ public static partial class CrossModuleExtensionEmitter
         bool isAsync = method.IsAsync;
         bool isThrowing = method.Throws;
 
-        var methodName = NameProvider.ToPascalCase(method.Name);
-        var publicMethodName = isAsync && !methodName.EndsWith("Async", StringComparison.Ordinal)
-            ? methodName + "Async"
-            : methodName;
         var modeKey = (isAsync, isThrowing) switch
         {
             (true, true) => "asyncthrows",
@@ -1114,8 +1113,22 @@ public static partial class CrossModuleExtensionEmitter
             (false, true) => "throws",
             _ => "sync",
         };
-        var signatureKey = $"{modeKey}:instance:{publicMethodName}({string.Join(",", parameters.Select(p => p.CSharpType))})";
-        if (!emittedSignatures.Add(signatureKey))
+        // The claim key is the C# signature alone, in the shape every other path of this receiver
+        // claims: a throwing `foo(a:)` and a plain `foo(b:)` over the same parameter type declare
+        // the same C# method whatever their Swift effects. An async member's `Async` suffix is part
+        // of its name and its trailing CancellationToken part of its parameters, so a synchronous
+        // `fooAsync(_:)` over the same types declares a different method and keeps its name.
+        var claimedParameterTypes = parameters.Select(p => p.CSharpType).ToList();
+        if (isAsync)
+            claimedParameterTypes.Add("global::System.Threading.CancellationToken");
+        var publicMethodName = emittedSignatures.ClaimMethod(method, input =>
+        {
+            var name = NameProvider.ToPascalCase(input);
+            if (isAsync && !name.EndsWith("Async", StringComparison.Ordinal))
+                name += "Async";
+            return (name, $"instance:{name}({string.Join(",", claimedParameterTypes)})");
+        });
+        if (publicMethodName is null)
             return false;
 
         var hashSeed = !string.IsNullOrEmpty(method.MangledName)
@@ -1172,7 +1185,7 @@ public static partial class CrossModuleExtensionEmitter
             XmlDocCommentEmitter.EmitCancellationTokenRemarks(csWriter);
         }
         csWriter.WriteLine($"public static unsafe {publicWrapperReturn} {publicMethodName}({string.Join(", ", publicParams)})");
-        RecordExtensionMember(context?.GetEmissionContext(), classDecl, currentModule, publicMethodName, publicParams, method, typeDatabase);
+        RecordExtensionMember(context?.GetEmissionContext(), classDecl, currentModule, publicMethodName, publicParams, method, symbolName, typeDatabase);
         csWriter.WriteLine("{");
         csWriter.Indent++;
 

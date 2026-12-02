@@ -168,7 +168,7 @@ public static partial class CrossModuleExtensionEmitter
             csWriter.WriteLine("{");
             csWriter.Indent++;
 
-            var emittedSignatures = new HashSet<string>();
+            var emittedSignatures = new ExtensionSignatureClaims(methods);
             var pinvokeDecls = new List<StructPInvokeInfo>();
             var declined = new List<BaseDecl>();
             var bound = new HashSet<string>(StringComparer.Ordinal);
@@ -216,7 +216,7 @@ public static partial class CrossModuleExtensionEmitter
                     declined.Add(method);
                 }
             }
-            RecordDeclinedUnlessBound(declined, bound, structDecl, moduleDecl, context?.GetEmissionContext());
+            RecordDeclinedUnlessBound(declined, bound, emittedSignatures, structDecl, moduleDecl, context?.GetEmissionContext());
 
             if (emittedCount > 0)
             {
@@ -323,7 +323,7 @@ public static partial class CrossModuleExtensionEmitter
         string wrapperLibPath,
         string currentModule,
         ITypeDatabase typeDatabase,
-        HashSet<string> emittedSignatures,
+        ExtensionSignatureClaims emittedSignatures,
         List<StructPInvokeInfo> pinvokeDecls,
         ModuleEmissionContext? recorder,
         ILogger logger)
@@ -403,9 +403,12 @@ public static partial class CrossModuleExtensionEmitter
                     : null));
         }
 
-        var methodName = NameProvider.ToPascalCase(method.Name);
-        var signatureKey = $"instance:{methodName}({string.Join(",", parameters.Select(p => p.CSharpType))})";
-        if (!emittedSignatures.Add(signatureKey))
+        var methodName = emittedSignatures.ClaimMethod(method, input =>
+        {
+            var name = NameProvider.ToPascalCase(input);
+            return (name, $"instance:{name}({string.Join(",", parameters.Select(p => p.CSharpType))})");
+        });
+        if (methodName is null)
             return false;
 
         // Symbol and pinvoke names — deterministic and overload-safe via a hash
@@ -439,7 +442,7 @@ public static partial class CrossModuleExtensionEmitter
         csWriter.WriteLine();
         TypeAnnotationHelper.EmitMainActorMemberHeader(csWriter, mainActor);
         csWriter.WriteLine($"public static unsafe {publicReturnType} {methodName}({string.Join(", ", publicParamParts)})");
-        RecordExtensionMember(recorder, structDecl, currentModule, methodName, publicParamParts, method, typeDatabase);
+        RecordExtensionMember(recorder, structDecl, currentModule, methodName, publicParamParts, method, symbolName, typeDatabase);
         csWriter.WriteLine("{");
         csWriter.Indent++;
         TypeAnnotationHelper.EmitMainActorGuard(csWriter, mainActor);
@@ -520,7 +523,7 @@ public static partial class CrossModuleExtensionEmitter
         string wrapperLibPath,
         string currentModule,
         ITypeDatabase typeDatabase,
-        HashSet<string> emittedSignatures,
+        ExtensionSignatureClaims emittedSignatures,
         List<StructPInvokeInfo> pinvokeDecls,
         ModuleEmissionContext? recorder,
         ILogger logger)
@@ -542,14 +545,14 @@ public static partial class CrossModuleExtensionEmitter
         }
 
         var propertyName = NameProvider.GetPropertyBaseName(property);
-        if (!emittedSignatures.Add($"Get{propertyName}"))
-            return false;
-
         var csharpType = ResolveCSharpTypeName(property.SwiftTypeSpec, typeDatabase);
         var publicType = MapBoolType(csharpType);
 
         var getterAccessor = property.Accessors.OfType<GetAccessorDecl>().FirstOrDefault();
         if (getterAccessor == null)
+            return false;
+
+        if (!emittedSignatures.ClaimProperty(property, $"instance:Get{propertyName}()"))
             return false;
 
         var hashSeed = !string.IsNullOrEmpty(getterAccessor.Method.MangledName)
@@ -570,7 +573,7 @@ public static partial class CrossModuleExtensionEmitter
         csWriter.WriteLine();
         TypeAnnotationHelper.EmitMainActorMemberHeader(csWriter, mainActor);
         csWriter.WriteLine($"public static unsafe {publicType} Get{propertyName}(this {origCSharpType} {getterReceiver.ReceiverName})");
-        RecordExtensionMember(recorder, structDecl, currentModule, $"Get{propertyName}", new[] { $"this {origCSharpType} {getterReceiver.ReceiverName}" }, property, typeDatabase);
+        RecordExtensionMember(recorder, structDecl, currentModule, $"Get{propertyName}", new[] { $"this {origCSharpType} {getterReceiver.ReceiverName}" }, property, symbolName, typeDatabase);
         csWriter.WriteLine("{");
         csWriter.Indent++;
         TypeAnnotationHelper.EmitMainActorGuard(csWriter, mainActor);
@@ -634,7 +637,7 @@ public static partial class CrossModuleExtensionEmitter
             TypeAnnotationHelper.EmitMainActorMemberHeader(csWriter, mainActor);
             csWriter.WriteLine($"public static unsafe void Set{propertyName}(this ref {origCSharpType} {setterReceiver.ReceiverName}, {publicType} {SetterValueParameterName})");
             RecordExtensionMember(recorder, structDecl, currentModule, $"Set{propertyName}",
-                new[] { $"this ref {origCSharpType} {setterReceiver.ReceiverName}", $"{publicType} {SetterValueParameterName}" }, property, typeDatabase);
+                new[] { $"this ref {origCSharpType} {setterReceiver.ReceiverName}", $"{publicType} {SetterValueParameterName}" }, property, setterSymbol, typeDatabase);
             csWriter.WriteLine("{");
             csWriter.Indent++;
             TypeAnnotationHelper.EmitMainActorGuard(csWriter, mainActor);

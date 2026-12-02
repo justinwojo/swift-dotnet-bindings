@@ -36,7 +36,19 @@ public static partial class ConcreteProtocolSpecializationEmitter
             return false;
 
         if (!IsEmittableAsyncPairing(originalMethod, parentTypeDecl, pairing, typeDatabase, moduleName, out var conformerTypeSpecs, logger, originalMethod.Name))
+        {
+            // A conformer the specialization cannot render is a member the consumer would otherwise
+            // have had, so it gets a row, keyed on the specialization as on the synchronous path.
+            if (pairing.Select(p => DescribeAsyncStructuralConformerRefusal(p.Conformer, typeDatabase)).FirstOrDefault(r => r is not null) is { } structural)
+            {
+                ReportCollector.RecordMemberSkipped(
+                    surfaceOwner ?? DeclIdFactory.ForSpecialization(DeclIdFactory.ForMethod(originalMethod), SpecializationKey(pairing)),
+                    parentTypeDecl,
+                    structural.Reason,
+                    $"No concrete specialization for {string.Join(", ", pairing.Select(p => p.Conformer.SwiftQualifiedName))}: {structural.Details}.");
+            }
             return false;
+        }
 
         if (!TryBuildEmissionPlan(
                 originalMethod, parentTypeDecl, pairing, conformerTypeSpecs,
@@ -90,11 +102,14 @@ public static partial class ConcreteProtocolSpecializationEmitter
         wrapperEmitter.EmitMethod(csWriter, swiftWriter);
         PInvokeEmitter.EmitPInvoke(csWriter, env, signatureHandler);
         // The specialization's C# member, keyed as the method handler keys the members it emits,
-        // described as the generic Swift method it specializes (see RecordSpecialization).
+        // recorded in the API manifest against the async entry point it calls and described as the
+        // generic Swift method it specializes (see RecordSpecialization).
+        var manifestKey = ModuleEmissionContext.BuildApiManifestKey(parentTypeDecl, env.CSharpMethodName,
+            BaseHandler.GetProjectedCSharpMethodKey(synthesized, typeDatabase), typeDatabase,
+            emissionContext.GetEmittedApiShape(synthesized));
+        emissionContext.RecordApiManifestEntry(manifestKey, env.EmissionSymbol);
         emissionContext.RecordSwiftDeclaration(
-            ModuleEmissionContext.BuildApiManifestKey(parentTypeDecl, env.CSharpMethodName,
-                BaseHandler.GetProjectedCSharpMethodKey(synthesized, typeDatabase), typeDatabase,
-                emissionContext.GetEmittedApiShape(synthesized)),
+            manifestKey,
             originalMethod, typeDatabase,
             string.Join(", ", pairing.Select(p => p.Conformer.SwiftQualifiedName)),
             SwiftDeclarationMapEmitter.ConcreteSpecialization);
@@ -120,7 +135,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
         // once every primary of the type is reserved, so a trim cannot re-declare another
         // pairing's primary either.
         overloadLedger.ReservePrimary(synthesized, typeDatabase, nameOverride: nameInput);
-        overloadLedger.Keys.UnionWith(BuildMappableSuffixShadowKeys(synthesized, typeDatabase, nameInput));
+        overloadLedger.Keys.UnionWith(BuildMappableSuffixShadowKeys(synthesized, originalMethod, pairing.ToArray(), typeDatabase, nameInput));
         env.EmittedProjectedSignatures = overloadLedger.Keys;
         env.ReservedOverloadShapes = overloadLedger.Shapes;
 
@@ -242,7 +257,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
 
         // A conformer no parameter shows names the member, as on the sync lane.
         var csMethodName = AsyncNameInput(originalMethod, pairing, typeDatabase) ?? NameProvider.ToPascalCase(originalMethod.Name);
-        sigKey = BuildAsyncSignatureKey(csMethodName, substitutedSignature, typeDatabase);
+        sigKey = BuildAsyncSignatureKey(csMethodName, originalMethod, pairing.ToArray(), substitutedSignature);
 
         return true;
     }
@@ -587,13 +602,22 @@ public static partial class ConcreteProtocolSpecializationEmitter
     ///
     /// Stops at the first non-mappable trailing default — deeper trims drop a
     /// non-mappable param that the primary cannot omit, so they expose a genuinely
-    /// new public surface and must still emit.
+    /// new public surface and must still emit. A parameter the pairing specializes stops
+    /// the walk too: the primary takes it (<see cref="IsOmittedDefault"/>), whatever its
+    /// Swift default would map to.
     /// </summary>
     private static HashSet<string> BuildMappableSuffixShadowKeys(
-        MethodDecl synthesized, ITypeDatabase typeDatabase, string? nameOverride)
+        MethodDecl synthesized,
+        MethodDecl originalMethod,
+        (ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)[] pairing,
+        ITypeDatabase typeDatabase,
+        string? nameOverride)
     {
         var keys = new HashSet<string>(StringComparer.Ordinal);
         var args = synthesized.CSSignature.Skip(1).ToList();
+        // The synthesized signature is the generic one with the pairing substituted, index for
+        // index; whether the pairing specializes a parameter is read off the generic one.
+        var declaredArgs = originalMethod.CSSignature.Skip(1).ToList();
         var visibleGenericNames = BaseHandler.CollectVisibleGenericParamNames(synthesized);
 
         int suffixLen = 0;
@@ -601,7 +625,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
         {
             if (DefaultParameterOverloadEmitter.IsDebugParameter(args[i]))
                 continue;
-            if (!args[i].HasDefaultArg)
+            if (!IsOmittedDefault(declaredArgs[i], pairing, originalMethod))
                 break;
             if (args[i].SwiftDefaultExpression == null)
                 break;
@@ -648,17 +672,30 @@ public static partial class ConcreteProtocolSpecializationEmitter
 
     // ─── Signature key ──────────────────────────────────────────────────
 
+    /// <summary>
+    /// The dedup key of one pairing's specialization: its C# name and the substituted types of its
+    /// parameters. A defaulted parameter is left out only where no pairing changes it: one the
+    /// pairing specializes (<see cref="IsOmittedDefault"/>) or whose type mentions a specialized
+    /// parameter (<c>styles: [T] = []</c>) closes to a different type per conformer, so two pairings
+    /// that differ only there key apart rather than colliding.
+    /// </summary>
     private static string BuildAsyncSignatureKey(
         string methodName,
-        List<ArgumentDecl> substitutedSignature,
-        ITypeDatabase typeDatabase)
+        MethodDecl originalMethod,
+        (ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)[] pairing,
+        List<ArgumentDecl> substitutedSignature)
     {
+        // The substituted signature is the generic one with the pairing applied, index for index.
         var parts = new List<string> { methodName };
-        foreach (var arg in substitutedSignature.Skip(1))
+        for (int i = 1; i < substitutedSignature.Count; i++)
         {
+            var arg = substitutedSignature[i];
             if (arg.SwiftTypeSpec.IsEmptyTuple) continue;
-            if (arg.HasDefaultArg) continue;
-            parts.Add(arg.SwiftTypeSpec.ToString());
+            var substituted = arg.SwiftTypeSpec.ToString();
+            if (IsOmittedDefault(originalMethod.CSSignature[i], pairing, originalMethod)
+                && string.Equals(substituted, originalMethod.CSSignature[i].SwiftTypeSpec.ToString(), StringComparison.Ordinal))
+                continue;
+            parts.Add(substituted);
         }
         return string.Join("|", parts);
     }
@@ -784,38 +821,11 @@ public static partial class ConcreteProtocolSpecializationEmitter
                 return false;
             }
 
-            // Withdrawal-consistency guard — parity with the sync structural gate
-            // (ClassifyConformerStructurally.WithdrawnType). A hint-registered conformer whose
-            // concrete type was withdrawn/skipped (indeterminate layout, ingestion quarantine,
-            // unresolved nested type) is never declared; naming it in an async CSM overload emits a
-            // dangling reference (CS0234). The two admission mechanisms must agree, so this async
-            // path consults the SAME umbrella-remap-aware oracle rather than re-deriving skip state.
-            if (ConformerReferencesWithdrawnType(conformer))
+            if (DescribeAsyncStructuralConformerRefusal(conformer, typeDatabase) is { } structural)
             {
                 logger?.LogDebug(
-                    "CSM-async: Skipping {Method} for {Conformer} — conformer type was withdrawn/skipped.",
-                    methodNameForLog, conformer.SwiftQualifiedName);
-                return false;
-            }
-
-            // Nested-conformer guard. Unlike the synchronous CSM path — which resolves
-            // nested-type conformers and emits them by their post-rename C# name — the async
-            // path hard-rejects them. Async CSM specializes only hint-registered conformers,
-            // and no nested-type hint conformer exists; the shapes that drive nested conformers
-            // (HPKE Sender/Recipient inits) are all synchronous. Keeping the reject avoids
-            // duplicating the sync re-resolution on a surface that has nothing to name.
-            if (conformer.SwiftType != null &&
-                conformer.SwiftType.ModuleQualifiedName.Split('.').Length > 2)
-            {
-                return false;
-            }
-
-            if (conformer.SwiftType != null &&
-                typeDatabase.TryGetTypeRecord(conformer.SwiftType, out var conformerRecord) &&
-                (conformerRecord.NativeTypeName != null
-                    || MarshallingHelpers.IsObjCBridged(conformerRecord)
-                    || MarshallingHelpers.IsObjCRooted(conformerRecord)))
-            {
+                    "CSM-async: Skipping {Method} for {Conformer} — {Reason}.",
+                    methodNameForLog, conformer.SwiftQualifiedName, structural.Details);
                 return false;
             }
 
@@ -830,6 +840,43 @@ public static partial class ConcreteProtocolSpecializationEmitter
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// The report reason and wording for a conformer the async path cannot specialize by its type
+    /// alone; null when it can.
+    /// </summary>
+    private static (SkipReason Reason, string Details)? DescribeAsyncStructuralConformerRefusal(
+        ConcreteSpecializationEngine.ConcreteConformer conformer,
+        ITypeDatabase typeDatabase)
+    {
+        // Withdrawal-consistency guard — parity with the sync structural gate
+        // (ClassifyConformerStructurally.WithdrawnType). A hint-registered conformer whose
+        // concrete type was withdrawn/skipped (indeterminate layout, ingestion quarantine,
+        // unresolved nested type) is never declared; naming it in an async CSM overload emits a
+        // dangling reference (CS0234). The two admission mechanisms must agree, so this async
+        // path consults the SAME umbrella-remap-aware oracle rather than re-deriving skip state.
+        if (ConformerReferencesWithdrawnType(conformer))
+            return DescribeStructuralConformerRefusal(conformer, StructuralEmitReject.WithdrawnType);
+
+        // Nested-conformer guard. Unlike the synchronous CSM path — which resolves
+        // nested-type conformers and emits them by their post-rename C# name — the async
+        // path hard-rejects them. Async CSM specializes only hint-registered conformers,
+        // and no nested-type hint conformer exists; the shapes that drive nested conformers
+        // (HPKE Sender/Recipient inits) are all synchronous. Keeping the reject avoids
+        // duplicating the sync re-resolution on a surface that has nothing to name.
+        if (conformer.SwiftType != null &&
+            conformer.SwiftType.ModuleQualifiedName.Split('.').Length > 2)
+            return DescribeStructuralConformerRefusal(conformer, StructuralEmitReject.NestedType);
+
+        if (conformer.SwiftType != null &&
+            typeDatabase.TryGetTypeRecord(conformer.SwiftType, out var conformerRecord) &&
+            (conformerRecord.NativeTypeName != null
+                || MarshallingHelpers.IsObjCBridged(conformerRecord)
+                || MarshallingHelpers.IsObjCRooted(conformerRecord)))
+            return DescribeStructuralConformerRefusal(conformer, StructuralEmitReject.ObjCBridged);
+
+        return null;
     }
 
     // ─── Phase D eligibility (used by MemberValidationPipeline) ─────────

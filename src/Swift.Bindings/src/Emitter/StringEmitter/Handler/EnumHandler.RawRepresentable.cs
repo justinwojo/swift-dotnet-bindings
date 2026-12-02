@@ -668,6 +668,13 @@ namespace BindingsGeneration
                 EmitSimpleCaseFromTag(csWriter, enumDecl, caseDecl, enumTypeName, canCacheCases, propertyRenames, caseNameMap);
             }
 
+            // FromRawValue is public surface bound to the initializer's wrapper (or the initializer
+            // itself when there is none), so the manifest lists it like any member with a symbol.
+            if (directFromRawValueRefusal == null)
+                ctx?.RecordApiManifestEntry(
+                    ModuleEmissionContext.BuildApiManifestKey(enumDecl, fromRawValueName, $"({csharpRawType})", typeDatabase),
+                    wrapperSymbol ?? initRawValueMethod.MangledName);
+
             return (directFromRawValueRefusal == null ? initRawValueMethod : null, directFromRawValueRefusal);
         }
 
