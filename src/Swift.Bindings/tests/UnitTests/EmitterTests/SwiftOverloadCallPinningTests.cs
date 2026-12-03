@@ -221,6 +221,193 @@ public class SwiftOverloadCallPinningTests
     }
 
     [Fact]
+    public void SiblingDifferingOnlyInAnOmittedDefaultsType_ReducedCallIsAmbiguous_Refused()
+    {
+        // annotate(_:note: Int32 = 0, t1:) beside annotate(_:note: String = "auto", t1:). Swift itself
+        // rejects `annotate(subject)` as ambiguous, so a reduced binding has no meaning of its own: a
+        // spelled `note: 0` would compile, but only by picking one of two equal readings. Refused.
+        var target = Method("annotate", disfavored: false,
+            Arg("", "Swift.String"), Arg("note", "Swift.Int32", "0"), Arg("t1", "Swift.String", "String(repeating: \"a\", count: 1)"));
+        var twin = Method("annotate", disfavored: false,
+            Arg("", "Swift.String"), Arg("note", "Swift.String", "\"auto\""), Arg("t1", "Swift.String", "String(repeating: \"a\", count: 1)"));
+        Host(target, twin);
+
+        var plan = SwiftOverloadCallPinning.Plan(target, arg => arg.HasDefaultArg, typeDatabase: null);
+
+        Assert.True(plan.IsRefused);
+        Assert.True(plan.IsAmbiguous);
+        Assert.Equal(SwiftOverloadCallPinning.Describe(twin), plan.WinningSibling);
+    }
+
+    [Fact]
+    public void SiblingWithOtherDefaultedLabels_ReducedCallIsAmbiguous_Refused()
+    {
+        // f(_:a: Int = 0) beside f(_:b: Int = 0): `f(1)` fits both equally, and Swift rejects it.
+        var target = Method("f", disfavored: false, Arg("", "Swift.Int"), Arg("a", "Swift.Int", "0"));
+        var twin = Method("f", disfavored: false, Arg("", "Swift.Int"), Arg("b", "Swift.Int", "0"));
+        Host(target, twin);
+
+        var plan = SwiftOverloadCallPinning.Plan(target, arg => arg.HasDefaultArg, typeDatabase: null);
+
+        Assert.True(plan.IsAmbiguous);
+    }
+
+    [Fact]
+    public void OmittingOnlySomeDefaults_KeptArgumentTellsTheTwinsApart_IsNotAmbiguous()
+    {
+        // The same annotate pair, with `note` passed: `annotate(subject, note: n, …)` reaches one
+        // declaration by the type of `note`, so the trim omitting only `t1` is unaffected.
+        var target = Method("annotate", disfavored: false,
+            Arg("", "Swift.String"), Arg("note", "Swift.Int32", "0"), Arg("t1", "Swift.String", "String(repeating: \"a\", count: 1)"));
+        var twin = Method("annotate", disfavored: false,
+            Arg("", "Swift.String"), Arg("note", "Swift.String", "\"auto\""), Arg("t1", "Swift.String", "String(repeating: \"a\", count: 1)"));
+        Host(target, twin);
+
+        var plan = SwiftOverloadCallPinning.Plan(target, arg => arg.Name == "t1", typeDatabase: null);
+
+        Assert.False(plan.IsAmbiguous);
+    }
+
+    [Fact]
+    public void TwoShorterSiblingsTiedWithEachOther_ReducedCallIsAmbiguous_Refused()
+    {
+        // f(_:note: Bool = false, t1:) beside f(_:tag: Int32 = 0) and f(_:tag: String = ""): the two
+        // `tag` overloads need one default each, fewer than the target's two, and tie with each
+        // other, so Swift rejects `f(subject)`. Spelling `note: false` would reach the target, but the
+        // reduced binding would stand for a call Swift refuses.
+        var target = Method("f", disfavored: false,
+            Arg("", "Swift.String"), Arg("note", "Swift.Bool", "false"), Arg("t1", "Swift.String", "compute()"));
+        var intTag = Method("f", disfavored: false, Arg("", "Swift.String"), Arg("tag", "Swift.Int32", "0"));
+        var stringTag = Method("f", disfavored: false, Arg("", "Swift.String"), Arg("tag", "Swift.String", "\"\""));
+        Host(target, intTag, stringTag);
+
+        var plan = SwiftOverloadCallPinning.Plan(target, arg => arg.HasDefaultArg, typeDatabase: null);
+
+        Assert.True(plan.IsAmbiguous);
+        Assert.Contains(plan.WinningSibling, new[] { SwiftOverloadCallPinning.Describe(intTag), SwiftOverloadCallPinning.Describe(stringTag) });
+    }
+
+    [Fact]
+    public void GenericTwinsOfOneSignature_ReducedCallIsAmbiguous_Refused()
+    {
+        // fetch<T: P>(_:note: Bool = false, tail:) beside fetch<T: P>(_:note: Int32 = seed(), tail:):
+        // the passed `T` is the same type in both, so `fetch(value)` is ambiguous.
+        GenericArgumentDecl TypeParameter() => new("τ_0_0", "T",
+            new List<GenericParameterConformance> { new(["τ_0_0"], SwiftTypeName.FromModuleQualifiedName("TestLib.P"), ConformanceKind.Protocol) },
+            new List<GenericParameterConformance>());
+        MethodDecl Fetch(string noteType, string noteDefault) => Method("fetch", disfavored: false,
+            Arg("", "τ_0_0", generic: true), Arg("note", noteType, noteDefault), Arg("tail", "Swift.String", "compute()")) with
+        {
+            GenericParameters = new List<GenericArgumentDecl> { TypeParameter() },
+            RawGenericSig = "<τ_0_0 where τ_0_0 : TestLib.P>",
+        };
+        var target = Fetch("Swift.Bool", "false");
+        var twin = Fetch("Swift.Int32", "seed()");
+        Host(target, twin);
+
+        var plan = SwiftOverloadCallPinning.Plan(target, arg => arg.HasDefaultArg, typeDatabase: null);
+
+        Assert.True(plan.IsAmbiguous);
+        Assert.Equal(SwiftOverloadCallPinning.Describe(twin), plan.WinningSibling);
+    }
+
+    [Fact]
+    public void TwinUnavailableOnThePlatform_TakesNoCall_TargetIsPinned()
+    {
+        // f(_:a: Int = 0, tail:) beside an iOS-unavailable f(_:b: Int = 0, tail:): an iOS build
+        // reaches only the target, so its trim keeps the `a: 0` pin.
+        var a = Arg("a", "Swift.Int", "0");
+        var target = Method("f", disfavored: false, Arg("", "Swift.Int"), a, Arg("tail", "Swift.String", "compute()"));
+        var unavailable = Method("f", disfavored: false, Arg("", "Swift.Int"), Arg("b", "Swift.Int", "0"), Arg("tail", "Swift.String", "compute()"));
+        unavailable.AvailabilityAnnotations = new List<AvailabilityAnnotation>
+        {
+            new("iOS", null, null, null, IsUnconditionallyDeprecated: false, IsUnconditionallyUnavailable: true, null, null),
+        };
+        Host(target, unavailable);
+
+        var plan = SwiftOverloadCallPinning.Plan(target, arg => arg.HasDefaultArg, typeDatabase: null);
+
+        Assert.False(plan.IsRefused);
+        Assert.Equal("a: 0", plan.PinFor(a));
+    }
+
+    [Fact]
+    public void FavoredSiblingOutranksDisfavoredTwins_IsNotAmbiguous()
+    {
+        // Disfavored f(_:a: Int = 0, tail:) and f(_:b: Int = 0, tail:) beside a favored inherited
+        // f(_:c: Int = 0): Swift takes the favored one for `f(1)`, so the twins' tie does not make the
+        // call ambiguous, and the target's trim pins `a: 0` to stay on the target.
+        var a = Arg("a", "Swift.Int", "0");
+        var target = Method("f", disfavored: true, Arg("", "Swift.Int"), a, Arg("tail", "Swift.String", "compute()"));
+        var twin = Method("f", disfavored: true, Arg("", "Swift.Int"), Arg("b", "Swift.Int", "0"), Arg("tail", "Swift.String", "compute()"));
+        var favored = Method("f", disfavored: false, Arg("", "Swift.Int"), Arg("c", "Swift.Int", "0"));
+        var child = Host(target, twin);
+        child.ResolvedSuperclass = Host(favored);
+
+        var plan = SwiftOverloadCallPinning.Plan(target, arg => arg.HasDefaultArg, typeDatabase: null);
+
+        Assert.False(plan.IsAmbiguous);
+        Assert.Equal("a: 0", plan.PinFor(a));
+    }
+
+    [Fact]
+    public void TwoFavoredSiblingsTiedAboveADisfavoredTarget_ReducedCallIsAmbiguous_Refused()
+    {
+        // A disfavored f(_:a: Bool = false, tail:) beside favored f(_:b: Int32 = seed()) and
+        // f(_:b: String = name()): both favored overloads outrank the target and tie with each other,
+        // so Swift rejects `f(subject)`. A pinned `a: false` would compile but stand for a call Swift
+        // itself refuses.
+        var target = Method("f", disfavored: true,
+            Arg("", "Swift.String"), Arg("a", "Swift.Bool", "false"), Arg("tail", "Swift.String", "compute()"));
+        var intB = Method("f", disfavored: false, Arg("", "Swift.String"), Arg("b", "Swift.Int32", "seed()"));
+        var stringB = Method("f", disfavored: false, Arg("", "Swift.String"), Arg("b", "Swift.String", "name()"));
+        Host(target, intB, stringB);
+
+        var plan = SwiftOverloadCallPinning.Plan(target, arg => arg.HasDefaultArg, typeDatabase: null);
+
+        Assert.True(plan.IsAmbiguous);
+    }
+
+    [Fact]
+    public void InOutSiblingTakesNoByValueCall_TwinsStayAmbiguous()
+    {
+        // Disfavored twins f(_:a: Int = 0, tail:) and f(_:b: Int = 0, tail:) beside a favored
+        // f(_: inout String, c:). The wrapper passes `subject` by value, which the inout overload
+        // cannot take, so it settles nothing and `f(subject)` stays ambiguous.
+        var target = Method("f", disfavored: true,
+            Arg("", "Swift.String"), Arg("a", "Swift.Int", "0"), Arg("tail", "Swift.String", "compute()"));
+        var twin = Method("f", disfavored: true,
+            Arg("", "Swift.String"), Arg("b", "Swift.Int", "0"), Arg("tail", "Swift.String", "compute()"));
+        var inout = Method("f", disfavored: false,
+            Arg("", "Swift.String") with { IsInOut = true }, Arg("c", "Swift.Int32", "seed()"));
+        Host(target, twin, inout);
+
+        var plan = SwiftOverloadCallPinning.Plan(target, arg => arg.HasDefaultArg, typeDatabase: null);
+
+        Assert.True(plan.IsAmbiguous);
+        Assert.Equal(SwiftOverloadCallPinning.Describe(twin), plan.WinningSibling);
+    }
+
+    [Fact]
+    public void FavoredSiblingTakingTheCallThroughAConversion_SettlesIt_IsNotAmbiguous()
+    {
+        // Disfavored twins f(_: String, a: Int = 0, tail:) and f(_: String, b: Int = 0, tail:)
+        // beside a favored f(_: Any, c: Int = 0): Swift weighs favoring before the existential
+        // conversion and takes the `Any` overload for `f(subject)`, so the target's trim pins `a: 0`.
+        var a = Arg("a", "Swift.Int", "0");
+        var target = Method("f", disfavored: true, Arg("", "Swift.String"), a, Arg("tail", "Swift.String", "compute()"));
+        var twin = Method("f", disfavored: true,
+            Arg("", "Swift.String"), Arg("b", "Swift.Int", "0"), Arg("tail", "Swift.String", "compute()"));
+        var any = Method("f", disfavored: false, Arg("", "Swift.Any"), Arg("c", "Swift.Int", "0"));
+        Host(target, twin, any);
+
+        var plan = SwiftOverloadCallPinning.Plan(target, arg => arg.HasDefaultArg, typeDatabase: null);
+
+        Assert.False(plan.IsAmbiguous);
+        Assert.Equal("a: 0", plan.PinFor(a));
+    }
+
+    [Fact]
     public void InheritedSibling_Competes()
     {
         // Derived declares a disfavored run(x:flag: = false); Base declares run(x:). The inherited

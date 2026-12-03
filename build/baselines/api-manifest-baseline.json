@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "git_sha": "f71a3f25b",
+  "git_sha": "d828c2a88",
   "entries": [
     {
       "module": "SwiftBindingsTestLib",
@@ -876,11 +876,6 @@
       "module": "SwiftBindingsTestLib",
       "signature": "AnimationContainer.ValueKindForKeypath(string)",
       "symbol": "SBW_SwiftBindingsTestLib_AnimationContainer_valueKindForKeypath_8B174290"
-    },
-    {
-      "module": "SwiftBindingsTestLib",
-      "signature": "Annotate(string)",
-      "symbol": "SBW_SwiftBindingsTestLib_Free_annotate_F899ECAC"
     },
     {
       "module": "SwiftBindingsTestLib",

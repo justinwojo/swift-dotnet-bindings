@@ -1254,14 +1254,14 @@ namespace BindingsGeneration
         {
             var target = SwiftOverloadCallPinning.Describe(method);
             logger.LogInformation(
-                "Skipping '{Target}': its wrapper leaves defaulted arguments out, Swift would resolve that " +
-                "call to the same-named '{Sibling}', and no omitted default can be spelled out to keep it " +
-                "on this declaration.",
+                "Skipping '{Target}': its wrapper leaves defaulted arguments out, and Swift would resolve that " +
+                "call to the same-named '{Sibling}' or reject it as ambiguous between the two, so the " +
+                "member is not bound through that call.",
                 target, winningSibling);
             ReportCollector.RecordMemberSkipped(
                 method,
                 SkipReason.AmbiguousSwiftOverloadCall,
-                $"Without its defaulted arguments the call to '{target}' resolves to '{winningSibling}'.");
+                $"Without its defaulted arguments the call to '{target}' resolves to, or is ambiguous with, '{winningSibling}'.");
         }
 
         /// <summary>

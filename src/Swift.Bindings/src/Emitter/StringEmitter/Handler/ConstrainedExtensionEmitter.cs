@@ -557,11 +557,6 @@ public static class ConstrainedExtensionEmitter
         // member's takes `this Parent<Concrete> self`, so the two can share a name. An instance
         // property's `Get` accessor is an instance method; a static property is a C# property, which
         // no method of either kind can share a name with.
-        var accessorNames = new HashSet<string>(
-            emittedProperties.Select(p => p.IsStatic
-                ? NameProvider.GetPropertyBaseName(p)
-                : $"Get{NameProvider.GetPropertyBaseName(p)}"),
-            StringComparer.Ordinal);
         var propertyClaims = emittedProperties.SelectMany(p => p.IsStatic
                 ? new[] { (NameProvider.GetPropertyBaseName(p), true), (NameProvider.GetPropertyBaseName(p), false) }
                 : new[] { ($"Get{NameProvider.GetPropertyBaseName(p)}", false) })
@@ -570,7 +565,7 @@ public static class ConstrainedExtensionEmitter
         var methodNames = AssignMethodNames(
             methods.Where(m => m.CSSignature.Count <= 1
                 && ResolveMethodReturn(m, typeDecl, concreteTypeName, typeDatabase).SkipDetails is null),
-            accessorNames, propertyClaims);
+            propertyClaims);
         var claimedNames = new HashSet<(string Name, bool IsStatic)>(
             propertyClaims.Concat(methodNames.Select(kv => (kv.Value, kv.Key.MethodType == MethodType.Static))));
 
@@ -1913,15 +1908,21 @@ public static class ConstrainedExtensionEmitter
     /// method whose shared name a property holds: the shared rule steps around one property name
     /// (<c>GetRank</c> → <c>GetRankMethod</c>), not a second one that holds the result. A name is
     /// held per kind (<paramref name="propertyClaims"/>: an instance accessor holds the instance
-    /// kind, a static property both).
+    /// kind, a static property both), and the shared rule steps around only the names held for the
+    /// method's own kind.
     /// </summary>
     internal static Dictionary<MethodDecl, string> AssignMethodNames(
-        IEnumerable<MethodDecl> methods, IReadOnlySet<string> accessorNames,
-        IReadOnlySet<(string Name, bool IsStatic)> propertyClaims)
+        IEnumerable<MethodDecl> methods, IReadOnlySet<(string Name, bool IsStatic)> propertyClaims)
     {
         var names = new Dictionary<MethodDecl, string>(ReferenceEqualityComparer.Instance);
         var taken = new HashSet<(string Name, bool IsStatic)>(propertyClaims);
-        var ordered = methods.Select(m => (Method: m, Shared: MethodName(m, accessorNames), Own: NameProvider.ToPascalCase(m.Name)))
+        IReadOnlySet<string> HeldFor(bool isStatic) =>
+            propertyClaims.Where(c => c.IsStatic == isStatic).Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
+        var staticHeld = HeldFor(true);
+        var instanceHeld = HeldFor(false);
+        var ordered = methods.Select(m => (Method: m,
+                Shared: MethodName(m, m.MethodType == MethodType.Static ? staticHeld : instanceHeld),
+                Own: NameProvider.ToPascalCase(m.Name)))
             .OrderBy(m => string.Equals(m.Shared, m.Own, StringComparison.Ordinal) ? 0 : 1);
         foreach (var (method, shared, own) in ordered)
         {

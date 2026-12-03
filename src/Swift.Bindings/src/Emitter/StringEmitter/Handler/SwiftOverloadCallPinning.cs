@@ -19,17 +19,37 @@ internal sealed class SwiftCallPinPlan
 
     private readonly IReadOnlyDictionary<ArgumentDecl, string> _pins;
 
-    internal SwiftCallPinPlan(IReadOnlyDictionary<ArgumentDecl, string> pins, string? winningSibling)
+    internal SwiftCallPinPlan(IReadOnlyDictionary<ArgumentDecl, string> pins, string? winningSibling, bool isAmbiguous = false)
     {
         _pins = pins;
         WinningSibling = winningSibling;
+        IsAmbiguous = isAmbiguous;
     }
 
     /// <summary>
     /// The same-named declaration Swift may bind the call to instead, when no spelled-out default
-    /// can steer it back. Non-null means the call must not be emitted.
+    /// can steer it back, or that Swift cannot tell the call's declaration from
+    /// (<see cref="IsAmbiguous"/>). Non-null means the call must not be emitted.
     /// </summary>
     public string? WinningSibling { get; }
+
+    /// <summary>
+    /// True when Swift's own call, with the omitted arguments left out and nothing spelled in their
+    /// place, fits <see cref="WinningSibling"/> exactly as well as the declaration, so Swift rejects
+    /// it as ambiguous. A spelled-out default could still pick one of the two, but the reduced
+    /// binding would then stand for a choice Swift itself refuses to make.
+    /// </summary>
+    public bool IsAmbiguous { get; }
+
+    /// <summary>
+    /// Why the call was refused, as a predicate of "the Swift call", for a log line; null when the
+    /// plan is not refused.
+    /// </summary>
+    public string? RefusalReason => WinningSibling == null
+        ? null
+        : IsAmbiguous
+            ? $"fits the same-named '{WinningSibling}' exactly as well, which Swift rejects as ambiguous"
+            : $"resolves to the same-named '{WinningSibling}', and no omitted default can be spelled out to keep it on this declaration";
 
     /// <summary>True when the call cannot be made to reach its declaration.</summary>
     public bool IsRefused => WinningSibling != null;
@@ -199,6 +219,12 @@ internal static class SwiftOverloadCallPinning
         var unpinned = Competitors(declaration, siblings, args, declared, omitted, NoPins, pinnedTypes, strippedDefaults, concreteArgType, kinds);
         if (unpinned.Count == 0)
             return SwiftCallPinPlan.Unchanged;
+
+        // Swift's own reduced call may fit a sibling exactly as well as this declaration, which
+        // swiftc rejects as ambiguous. A spelled-out default could still pick one of the two, but the
+        // reduced binding would then stand for a choice Swift itself refuses to make, so it is refused.
+        if (AmbiguousTwin(declaration, siblings, args, declared, omitted, strippedDefaults, concreteArgType, kinds) is { } twin)
+            return new SwiftCallPinPlan(NoPins, Describe(twin), isAmbiguous: true);
 
         // A default read from the interface is this declaration's own even beside a sibling that
         // prints the same name: the parser keys a family's defaults by parameter types as well, and
@@ -691,6 +717,215 @@ internal static class SwiftOverloadCallPinning
         Func<ArgumentDecl, string?>? concreteArgType,
         NominalKinds kinds)
     {
+        var (call, targetDefaults) = BuildCall(args, declared, omitted, pins, pinnedTypes, strippedDefaults, concreteArgType);
+
+        var competitors = new List<MethodDecl>();
+        foreach (var sibling in siblings)
+        {
+            // A wrapper calls a synchronous target from a synchronous body, where Swift takes a
+            // synchronous declaration over an async one whatever else it weighs, variadics included.
+            // It awaits an async target, one declared async or lifted to async by its isolation,
+            // from an async body, where SurelyLoses weighs the two against each other.
+            if (!declaration.IsAsync && sibling.IsAsync)
+                continue;
+            if (!MayAccept(sibling, call, kinds, out var bound, out int siblingDefaults, out bool usesVariadic))
+                continue;
+            if (!usesVariadic && SurelyLoses(declaration, sibling, call, bound, targetDefaults, siblingDefaults))
+                continue;
+            competitors.Add(sibling);
+        }
+        return competitors;
+    }
+
+    /// <summary>
+    /// A sibling Swift cannot tell from the one it would pick on the call that leaves every omitted
+    /// argument out and spells nothing in its place, or null when Swift picks one declaration, or
+    /// when this model cannot rank the declarations in play. Swift takes a declaration that ranks
+    /// above every other one taking the call, and rejects the call as ambiguous when none does:
+    /// <c>annotate(_:note: Int32 = 0, …)</c> beside <c>annotate(_:note: String = "auto", …)</c>
+    /// leaves <c>annotate(subject)</c>. The ranking is <see cref="Ranks"/>. A sibling unavailable on
+    /// the platform the binding is built for takes no call there, and neither does one that takes a
+    /// passed argument <c>inout</c> where the call passes it by value, or the other way round.
+    /// </summary>
+    private static MethodDecl? AmbiguousTwin(
+        MethodDecl declaration,
+        IReadOnlyList<MethodDecl> siblings,
+        IReadOnlyList<ArgumentDecl> args,
+        Func<ArgumentDecl, ArgumentDecl?> declared,
+        HashSet<ArgumentDecl> omitted,
+        int strippedDefaults,
+        Func<ArgumentDecl, string?>? concreteArgType,
+        NominalKinds kinds)
+    {
+        var (call, targetDefaults) = BuildCall(args, declared, omitted, NoPins, NoPins, strippedDefaults, concreteArgType);
+        var platform = AppleTypeSurfaceIndex.AmbientPlatform ?? ApplePlatform.iOS;
+        var candidates = new List<Candidate> { new(declaration, targetDefaults, Exact: true) };
+        foreach (var sibling in siblings)
+        {
+            if (!declaration.IsAsync && sibling.IsAsync)
+                continue;
+            if (AvailabilityHelpers.DescribeUnavailability(sibling.AvailabilityAnnotations, platform) != null)
+                continue;
+            if (!MayAccept(sibling, call, kinds, out var bound, out int siblingDefaults, out bool usesVariadic))
+                continue;
+            if (Enumerable.Range(0, call.Count).Any(i => call[i].Declared is { } own && own.IsInOut != bound[i].IsInOut))
+                continue;
+            bool sameContext = SameGenericContext(declaration, sibling);
+            bool exact = !usesVariadic && Enumerable.Range(0, call.Count).All(i => PassesAtSameType(call[i], bound[i], sameContext));
+            candidates.Add(new(sibling, siblingDefaults, exact));
+        }
+        if (candidates.Count < 2)
+            return null;
+
+        // Swift picks a declaration only when it ranks above every other one.
+        if (candidates.Any(c => candidates.All(d => ReferenceEquals(c, d) || Ranks(c, d) == Rank.Above)))
+            return null;
+        // Otherwise the call is ambiguous among those nothing ranks above, provided the model
+        // knows each of them ties with each other one.
+        var unbeaten = candidates.Where(c => !candidates.Any(d => !ReferenceEquals(c, d) && Ranks(d, c) == Rank.Above)).ToList();
+        if (unbeaten.Count < 2
+            || unbeaten.Any(c => unbeaten.Any(d => !ReferenceEquals(c, d) && Ranks(c, d) != Rank.Tie)))
+            return null;
+        return unbeaten.First(c => !ReferenceEquals(c.Method, declaration)).Method;
+    }
+
+    /// <summary>
+    /// A declaration taking the call: how many of its own defaults it needs, and whether it takes
+    /// every passed argument at the declaration's own type (<see cref="PassesAtSameType"/>) with no
+    /// variadic parameter, rather than through a conversion this model does not weigh.
+    /// </summary>
+    private sealed record Candidate(MethodDecl Method, int Defaults, bool Exact);
+
+    private enum Rank { Above, Below, Tie, Unknown }
+
+    /// <summary>
+    /// How Swift ranks <paramref name="a"/> against <paramref name="b"/> for the same call. Between
+    /// two exact candidates: a more constrained twin is above; two of one generic context that rank
+    /// alike are ordered by the defaults they need, fewer above, equal a tie; otherwise
+    /// <see cref="OutranksByKind"/> decides. A candidate taking an argument through a conversion
+    /// loses to an exact one unless favoring or declared async separates them, which Swift weighs
+    /// before any conversion; two such candidates are not ranked.
+    /// </summary>
+    private static Rank Ranks(Candidate a, Candidate b)
+    {
+        if (a.Exact && b.Exact)
+        {
+            if (IsMoreConstrainedTwin(a.Method, b.Method))
+                return Rank.Above;
+            if (IsMoreConstrainedTwin(b.Method, a.Method))
+                return Rank.Below;
+            if (SameGenericContext(a.Method, b.Method) && RanksAlike(a.Method, b.Method))
+                return a.Defaults < b.Defaults ? Rank.Above : a.Defaults > b.Defaults ? Rank.Below : Rank.Tie;
+            return OutranksByKind(a.Method, b.Method) ? Rank.Above
+                : OutranksByKind(b.Method, a.Method) ? Rank.Below
+                : Rank.Unknown;
+        }
+        if (!a.Exact && !b.Exact)
+            return Rank.Unknown;
+        var (exact, converted) = a.Exact ? (a, b) : (b, a);
+        return RanksAboveAConversion(exact.Method, converted.Method) == a.Exact ? Rank.Above : Rank.Below;
+    }
+
+    /// <summary>
+    /// Whether a declaration taking the call at its own types ranks above one taking it through a
+    /// conversion: in an async body a lifted member never outranks a declared-async one, then
+    /// favoring decides, then the conversion loses.
+    /// </summary>
+    private static bool RanksAboveAConversion(MethodDecl exact, MethodDecl converted)
+    {
+        if (!IsDeclaredAsync(exact) && IsDeclaredAsync(converted))
+            return false;
+        if (exact.IsDisfavoredOverload != converted.IsDisfavoredOverload)
+            return converted.IsDisfavoredOverload;
+        return true;
+    }
+
+    /// <summary>
+    /// Whether the two declarations read their types in one generic context: both concrete, or both
+    /// generic under the same printed signature, so a type spelled alike in each is the same type.
+    /// </summary>
+    private static bool SameGenericContext(MethodDecl a, MethodDecl b) =>
+        IsFullyConcrete(a) == IsFullyConcrete(b)
+        && string.Equals(a.RawGenericSig, b.RawGenericSig, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Whether the sibling's parameter <paramref name="bound"/> takes the passed argument at exactly
+    /// the type the called declaration declares for it. A generic type counts only between
+    /// declarations of one generic context (<see cref="SameGenericContext"/>).
+    /// </summary>
+    private static bool PassesAtSameType(CallArg arg, ArgumentDecl bound, bool sameContext) =>
+        sameContext && !IsFullyConcreteArg(arg, bound)
+            ? arg.Declared is { } own && string.Equals(own.SwiftTypeSpec.ToString(), bound.SwiftTypeSpec.ToString(), StringComparison.Ordinal)
+            : PassesAtIdenticalType(arg, bound);
+
+    private static bool IsFullyConcreteArg(CallArg arg, ArgumentDecl bound) =>
+        arg.Declared is { } own && !IsGenericType(own) && !IsGenericType(bound);
+
+    /// <summary>
+    /// Whether a ranking rule other than defaults puts <paramref name="declaration"/> above a sibling
+    /// taking the call at the same types, in the order <see cref="SurelyLoses"/> weighs them: in an
+    /// async body a lifted member never outranks a declared-async one, then a favored member
+    /// outranks a disfavored one, then a declared-async member a lifted one, then a declared member
+    /// a protocol extension's, then a concrete member a generic one.
+    /// </summary>
+    private static bool OutranksByKind(MethodDecl declaration, MethodDecl sibling)
+    {
+        bool declaredAsync = IsDeclaredAsync(declaration);
+        bool siblingDeclaredAsync = IsDeclaredAsync(sibling);
+        if (!declaredAsync && siblingDeclaredAsync)
+            return false;
+        if (declaration.IsDisfavoredOverload != sibling.IsDisfavoredOverload)
+            return sibling.IsDisfavoredOverload;
+        if (declaredAsync != siblingDeclaredAsync)
+            return true;
+        if (declaration.IsProtocolExtensionMethod != sibling.IsProtocolExtensionMethod)
+            return sibling.IsProtocolExtensionMethod;
+        return !declaration.IsGeneric && sibling.IsGeneric;
+    }
+
+    /// <summary>
+    /// Whether nothing in <paramref name="method"/>'s signature is generic: no type parameter of its
+    /// own or of its type in any parameter or the result. Swift ranks a concrete declaration over a
+    /// generic one the same call reaches (<c>decode(_: Row.Type = Row.self, …)</c> over
+    /// <c>decode&lt;R&gt;(_: R.Type = R.self, …)</c>), which planning weighs instead.
+    /// </summary>
+    private static bool IsFullyConcrete(MethodDecl method) =>
+        !method.IsGeneric
+        && !IsGenericSpec(method.CSSignature[0].SwiftTypeSpec)
+        && SwiftParameters(method).All(a => !IsGenericType(a));
+
+    /// <summary>
+    /// Whether no rule beyond the arguments and defaults ranks one declaration over the other: both
+    /// favored or both disfavored, both declared async or neither, and of the same kind (a protocol
+    /// extension's member or not).
+    /// </summary>
+    private static bool RanksAlike(MethodDecl a, MethodDecl b) =>
+        a.IsDisfavoredOverload == b.IsDisfavoredOverload
+        && IsDeclaredAsync(a) == IsDeclaredAsync(b)
+        && a.IsProtocolExtensionMethod == b.IsProtocolExtensionMethod;
+
+    /// <summary>
+    /// Whether the sibling's parameter <paramref name="bound"/> takes the passed argument at exactly
+    /// the non-generic type the called declaration declares for it.
+    /// </summary>
+    private static bool PassesAtIdenticalType(CallArg arg, ArgumentDecl bound) =>
+        arg.Declared is { } own && !IsGenericType(own) && !IsGenericType(bound)
+        && string.Equals(own.SwiftTypeSpec.ToString(), bound.SwiftTypeSpec.ToString(), StringComparison.Ordinal);
+
+    /// <summary>
+    /// The call as planned: every argument it passes, each spelled-out default in
+    /// <paramref name="pins"/> as a literal (or a metatype value), and how many defaults the target
+    /// itself supplies.
+    /// </summary>
+    private static (List<CallArg> Call, int TargetDefaults) BuildCall(
+        IReadOnlyList<ArgumentDecl> args,
+        Func<ArgumentDecl, ArgumentDecl?> declared,
+        HashSet<ArgumentDecl> omitted,
+        IReadOnlyDictionary<ArgumentDecl, string> pins,
+        IReadOnlyDictionary<ArgumentDecl, string> pinnedTypes,
+        int strippedDefaults,
+        Func<ArgumentDecl, string?>? concreteArgType)
+    {
         var call = new List<CallArg>();
         int targetDefaults = strippedDefaults;
         foreach (var arg in args)
@@ -723,23 +958,7 @@ internal static class SwiftOverloadCallPinning
             else
                 call.Add(new CallArg(label, own, passed.ToString(), passed, null));
         }
-
-        var competitors = new List<MethodDecl>();
-        foreach (var sibling in siblings)
-        {
-            // A wrapper calls a synchronous target from a synchronous body, where Swift takes a
-            // synchronous declaration over an async one whatever else it weighs, variadics included.
-            // It awaits an async target, one declared async or lifted to async by its isolation,
-            // from an async body, where SurelyLoses weighs the two against each other.
-            if (!declaration.IsAsync && sibling.IsAsync)
-                continue;
-            if (!MayAccept(sibling, call, kinds, out var bound, out int siblingDefaults, out bool usesVariadic))
-                continue;
-            if (!usesVariadic && SurelyLoses(declaration, sibling, call, bound, targetDefaults, siblingDefaults))
-                continue;
-            competitors.Add(sibling);
-        }
-        return competitors;
+        return (call, targetDefaults);
     }
 
     /// <summary>
@@ -807,9 +1026,7 @@ internal static class SwiftOverloadCallPinning
         bool allIdentical = true;
         for (int i = 0; i < call.Count; i++)
         {
-            var own = call[i].Declared;
-            bool identical = own != null && !IsGenericType(own) && !IsGenericType(bound[i])
-                && string.Equals(own.SwiftTypeSpec.ToString(), bound[i].SwiftTypeSpec.ToString(), StringComparison.Ordinal);
+            bool identical = PassesAtIdenticalType(call[i], bound[i]);
             if (call[i].Literal != null && !identical)
                 return false;
             allIdentical &= identical;

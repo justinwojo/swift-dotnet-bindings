@@ -1221,10 +1221,10 @@ public static class ProtocolExtensionEmitter
             // spelled-out default keeps that call on this member, a same-named sibling would take it.
             if (DefaultParameterOverloadEmitter.DebugParamCallWinner(probe, typeDatabase) is { } debugCallWinner)
             {
-                logger.LogDebug("Skipping extension method {Type}.{Method}: its wrapper's call would reach '{Sibling}'",
+                logger.LogDebug("Skipping extension method {Type}.{Method}: its wrapper's call would reach, or be ambiguous with, '{Sibling}'",
                     typeName, extMethod.MethodName, debugCallWinner);
                 return InjectOutcome.Declined(SkipReason.AmbiguousSwiftOverloadCall,
-                    $"without its caller-location arguments the call resolves to '{debugCallWinner}'");
+                    $"without its caller-location arguments the call resolves to, or is ambiguous with, '{debugCallWinner}'");
             }
         }
 

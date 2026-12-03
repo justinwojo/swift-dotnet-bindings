@@ -2131,6 +2131,34 @@ public class DefaultParameterOverloadEmitterTests
     }
 
     [Fact]
+    public void AllDefaultsOverload_DeclinedWhenSwiftsOwnReducedCallIsAmbiguous_EvenWithASpellableDefault()
+    {
+        // As above, but the differing defaults are literals the shim could write out (`b: 0`, which
+        // the String sibling cannot take). Swift still rejects describe(a:c:) itself as ambiguous, so
+        // a C# Describe(a, c) would only stand for whichever declaration the generator picked: it is
+        // declined, and the decline is reported.
+        var (method, env) = CreateClassMethodEnvironment(
+            "Log", "describe",
+            CreateArg("a", hasDefault: false),
+            WithSwiftType(CreateArgWithDefault("b", "0"), "Swift.Int32"),
+            CreateArg("c", hasDefault: false));
+
+        AddSibling(
+            method,
+            CreateArg("a", hasDefault: false),
+            WithSwiftType(CreateArgWithDefault("b", "\"\""), "Swift.String"),
+            CreateArg("c", hasDefault: false));
+
+        var emissionContext = RunOverloads(env);
+
+        Assert.DoesNotContain(
+            emissionContext.ApiManifestEntries.Keys,
+            k => k.StartsWith("Log.Describe(", StringComparison.Ordinal));
+        var suppressed = Assert.Single(emissionContext.SuppressedAmbiguousOverloads);
+        Assert.Contains("describe(a:b:c:)", suppressed, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void AllDefaultsOverload_DeclinedOnCSharpArityCollision_IsReported()
     {
         // The C# half of the same question, and the one decline in this emitter that used to leave no

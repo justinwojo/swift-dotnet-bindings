@@ -1826,6 +1826,27 @@ public class ConstrainedExtensionEmitterTests
     }
 
     /// <summary>
+    /// An instance property's accessor holds its name for instance methods only: a static
+    /// <c>getRank()</c> beside an instance <c>rank</c> keeps <c>GetRank()</c>, which coexists with
+    /// <c>GetRank(this …)</c>, and needs no forwarder from a former spelling.
+    /// </summary>
+    [Fact]
+    public void EmitConstrainedExtensions_StaticMethodNamedLikeAnInstanceAccessor_KeepsTheSharedName()
+    {
+        var enumDecl = CreateGenericEnumDecl("Wrapper", "T");
+        enumDecl.Properties.Add(CreatePropertyWithConstraint(
+            "rank", "TestModule.ConcreteA", returnTypeSpec: new NamedTypeSpec("Swift.Int32")));
+        enumDecl.Methods.Add(CreateMethodWithConcreteConstraint(
+            "getRank", "TestModule.ConcreteA", new NamedTypeSpec("Swift.Int32"), isStatic: true));
+
+        var (csOutput, _) = RunEmitter(enumDecl);
+
+        Assert.Contains("public static int GetRank(this Wrapper<TestModule.ConcreteA> self)", csOutput);
+        Assert.Contains("public static int GetRank()", csOutput);
+        Assert.DoesNotContain("Obsolete", csOutput);
+    }
+
+    /// <summary>
     /// A method whose shared name lands on a sibling property's accessor takes the shared collision
     /// rename instead of declaring the accessor's name twice.
     /// </summary>
@@ -1862,7 +1883,7 @@ public class ConstrainedExtensionEmitterTests
             "rank", "TestModule.ConcreteA", new NamedTypeSpec("Swift.Int"), isStatic: false);
         enumDecl.Methods.AddRange(nounFirst ? new[] { rank, getRank } : new[] { getRank, rank });
 
-        var names = ConstrainedExtensionEmitter.AssignMethodNames(enumDecl.Methods, new HashSet<string>(), new HashSet<(string, bool)>());
+        var names = ConstrainedExtensionEmitter.AssignMethodNames(enumDecl.Methods, new HashSet<(string, bool)>());
         Assert.Equal("GetRank", names[getRank]);
         Assert.Equal("Rank", names[rank]);
 
@@ -1876,7 +1897,7 @@ public class ConstrainedExtensionEmitterTests
             CreateMethodWithConcreteConstraint("rank", "TestModule.ConcreteA", new NamedTypeSpec("Swift.Int"), isStatic: true),
             CreateMethodWithConcreteConstraint("rank", "TestModule.ConcreteA", new NamedTypeSpec("Swift.Int"), isStatic: false),
         };
-        var mixedNames = ConstrainedExtensionEmitter.AssignMethodNames(mixed, new HashSet<string>(), new HashSet<(string, bool)>());
+        var mixedNames = ConstrainedExtensionEmitter.AssignMethodNames(mixed, new HashSet<(string, bool)>());
         Assert.Equal("GetRank", mixedNames[mixed[0]]);
         Assert.Equal("GetRank", mixedNames[mixed[1]]);
 

@@ -259,11 +259,10 @@ public static class DefaultParameterOverloadEmitter
             {
                 logger.LogInformation(
                     "Skipping the all-defaults overload for '{Name}': omitting every defaulted " +
-                    "argument leaves a Swift call that resolves to the same-named '{Sibling}', and no " +
-                    "omitted default can be spelled out to keep it on this declaration. The primary " +
+                    "argument leaves a Swift call that {Refusal}. The primary " +
                     "signature and the trailing-trim overloads are unaffected.",
                     methodDecl.Name,
-                    allDefaultsPlan.WinningSibling);
+                    allDefaultsPlan.RefusalReason);
                 emissionContext?.TryRecordSuppressedAmbiguousOverload(
                     GetProjectedOverloadKey(
                         BuildOverloadDeclCore(GetOverloadSymbolBase(env), methodDecl, WithDebugParameters(allArgs, defaultedIndices), defaultedIndices.Count),
@@ -571,9 +570,8 @@ public static class DefaultParameterOverloadEmitter
                     {
                         logger.LogInformation(
                             "Skipping a default-parameter overload of '{Name}': without the omitted arguments the " +
-                            "Swift call resolves to the same-named '{Sibling}', and no omitted default can be " +
-                            "spelled out to keep it on this declaration: {Key}",
-                            methodDecl.Name, pinPlan.WinningSibling, projectedKey);
+                            "Swift call {Refusal}: {Key}",
+                            methodDecl.Name, pinPlan.RefusalReason, projectedKey);
                         emissionContext?.TryRecordSuppressedAmbiguousOverload(
                             projectedKey, "Swift " + pinPlan.WinningSibling, candidateWasFuller: false);
                         return;

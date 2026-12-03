@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Justin Wojciechowski.
 // Licensed under the MIT License.
 
+using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
 using RuntimeTestsApp.Infrastructure;
 using SwiftBindingsTestLib;
 
@@ -102,6 +104,7 @@ public class InteriorDefaultTests : TestBase
             "The full form must bind both arguments in declaration order");
     }
 
+    [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(TestLibFunctions))]
     public void TestAnnotate_SwiftAmbiguousReducedCallFailsClosed()
     {
         // Two `annotate` declarations differ only in the TYPE of a defaulted parameter. Omitting
@@ -119,6 +122,18 @@ public class InteriorDefaultTests : TestBase
 
         var full = TestLibFunctions.Annotate("x", 5, "1", "2", "3", "4");
         AssertEqual("n=5 x/1234", full, "The full form passes every value through");
+
+        // The reduced C# call `Annotate("x")` must not exist either: it would stand for whichever
+        // declaration the generator picked, a choice Swift itself refuses to make. The two-argument
+        // lookup is the positive control that the reflection metadata is there to look in.
+        var annotates = typeof(TestLibFunctions).GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .Where(m => m.Name == "Annotate")
+            .Select(m => m.GetParameters().Select(p => p.ParameterType).ToArray())
+            .ToList();
+        AssertTrue(annotates.Any(p => p.SequenceEqual(new[] { typeof(string), typeof(int) })),
+            "Annotate(string, int) is reflectable");
+        AssertTrue(!annotates.Any(p => p.SequenceEqual(new[] { typeof(string) })),
+            "No Annotate(string): Swift's own annotate(subject) is ambiguous");
     }
 
     #endregion

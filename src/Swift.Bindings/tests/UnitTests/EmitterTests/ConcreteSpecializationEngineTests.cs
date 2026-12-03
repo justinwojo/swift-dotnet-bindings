@@ -375,10 +375,13 @@ public class ConcreteSpecializationEngineTests
         // declares that same C# signature as its primary. Both siblings take four parameters, so
         // the same-name-same-arity guard does not separate them. The primary is the real member, so
         // it must win wherever it sits in the type: the first sibling's shorter overload declines,
-        // and only the second sibling's primary declares `(label, prefix, item)`.
+        // and only the second sibling's primary declares `(label, prefix, item)`. The second is
+        // disfavored, so Swift's own `process(label:prefix:item:)` reaches the first rather than
+        // being ambiguous between two equal readings, and the primary spells `aliases` out.
         var (typeDecl, db, engine) = CreateProcessorWithProcessOverloads(
             ProcessSignature(prefixHasDefault: true, trailingSetLabel: "tags"),
             ProcessSignature(prefixHasDefault: false, trailingSetLabel: "aliases"));
+        typeDecl.Methods[1].IsDisfavoredOverload = true;
 
         var (cs, swift) = EmitSpecializations(typeDecl, db, engine);
 
