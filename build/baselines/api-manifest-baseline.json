@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "git_sha": "d828c2a88",
+  "git_sha": "c134b8c97",
   "entries": [
     {
       "module": "SwiftBindingsTestLib",
@@ -23654,6 +23654,16 @@
     },
     {
       "module": "SwiftBindingsTestLib",
+      "signature": "GetProxyDisposeReentryKeptRetains()",
+      "symbol": "thunk_SwiftBindingsTestLib_03a8ccd8"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "GetProxyDisposeReentrySentinelDeinitCount()",
+      "symbol": "thunk_SwiftBindingsTestLib_2d894c98"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
       "signature": "GetRawGappedAll()",
       "symbol": "SBW_SwiftBindingsTestLib_Free_rawGappedAll_2E61E436"
     },
@@ -27689,6 +27699,26 @@
     },
     {
       "module": "SwiftBindingsTestLib",
+      "signature": "IProxyDisposeReentryBase.Generation",
+      "symbol": "$s20SwiftBindingsTestLib23ProxyDisposeReentryBaseP10generations5Int32Vvg|$s20SwiftBindingsTestLib23ProxyDisposeReentryBaseP10generations5Int32Vvs"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "IProxyDisposeReentryBase.Replace(int)\u00601",
+      "symbol": "$s20SwiftBindingsTestLib23ProxyDisposeReentryBaseP7replace10generationys5Int32V_tF"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "IProxyDisposeReentryChild.GetChildTag()\u00601",
+      "symbol": "$s20SwiftBindingsTestLib24ProxyDisposeReentryChildP8childTags5Int32VyF"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "IProxyDisposeReentryClassBound.Generation",
+      "symbol": "$s20SwiftBindingsTestLib29ProxyDisposeReentryClassBoundP10generations5Int32Vvg|$s20SwiftBindingsTestLib29ProxyDisposeReentryClassBoundP10generations5Int32Vvs"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
       "signature": "IProxyLifetimeReceiver.Ping(int)\u00601",
       "symbol": "$s20SwiftBindingsTestLib21ProxyLifetimeReceiverP4ping5valueys5Int32V_tF"
     },
@@ -30381,6 +30411,16 @@
       "module": "SwiftBindingsTestLib",
       "signature": "InspectThroughVendor(IFoundationObjectVending,bool)",
       "symbol": "SBW_SwiftBindingsTestLib_Free_inspectThroughVendor_68E49A80"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "InstallProxyDisposeReentryHook(global::System.Action)",
+      "symbol": "SBW_SwiftBindingsTestLib_Free_installProxyDisposeReentryHook_86E5B4F2"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "InstallProxyDisposeReentryHookAsync(System.Threading.CancellationToken)",
+      "symbol": "SBW_SwiftBindingsTestLib_Free_installProxyDisposeReentryHook_86E5B4F2"
     },
     {
       "module": "SwiftBindingsTestLib",
@@ -36611,6 +36651,21 @@
       "module": "SwiftBindingsTestLib",
       "signature": "MakeProbeScorer(global::System.Action\u003Cint\u003E)",
       "symbol": "SBW_SwiftBindingsTestLib_Free_makeProbeScorer_041461B4"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "MakeProxyDisposeReentryBase(int,int)",
+      "symbol": "SBW_SwiftBindingsTestLib_Free_makeProxyDisposeReentryBase_0FCE1CD5"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "MakeProxyDisposeReentryChild(int,int)",
+      "symbol": "SBW_SwiftBindingsTestLib_Free_makeProxyDisposeReentryChild_D790F585"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "MakeProxyDisposeReentryClassBound(int)",
+      "symbol": "SBW_SwiftBindingsTestLib_Free_makeProxyDisposeReentryClassBound_EA6059A1"
     },
     {
       "module": "SwiftBindingsTestLib",
@@ -52361,6 +52416,11 @@
       "module": "SwiftBindingsTestLib",
       "signature": "ReleaseVendedObject()",
       "symbol": "thunk_SwiftBindingsTestLib_a2a19fa8"
+    },
+    {
+      "module": "SwiftBindingsTestLib",
+      "signature": "RemoveProxyDisposeReentryHook()",
+      "symbol": "thunk_SwiftBindingsTestLib_fded9c9a"
     },
     {
       "module": "SwiftBindingsTestLib",
