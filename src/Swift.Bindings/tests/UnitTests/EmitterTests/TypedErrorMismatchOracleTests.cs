@@ -146,6 +146,7 @@ public class TypedErrorMismatchOracleTests(TypedErrorMismatchOracleTests.Compile
                 }
                 public static class Arc {
                     public static void Release(IntPtr value) => throw new Exception("Unexpected retain release");
+                    public static void UnknownObjectRelease(IntPtr value) => throw new Exception("Unexpected retain release");
                 }
             }
             public static unsafe class Generated {

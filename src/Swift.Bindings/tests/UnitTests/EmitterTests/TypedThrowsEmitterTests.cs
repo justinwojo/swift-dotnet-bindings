@@ -145,7 +145,7 @@ public class TypedThrowsEmitterTests
         Assert.Contains("Swift.Unmanaged.passRetained(typedError as Swift.AnyObject).toOpaque()", extractor);
         Assert.DoesNotContain("MemoryLayout", extractor);
         // No carrier buffer to free; a failed marshal balances the retain instead.
-        Assert.Contains("Arc.Release(_typedErrorPtr)", csOutput);
+        Assert.Contains("catch { if (_typedErrorPtr != IntPtr.Zero) global::Swift.Runtime.Arc.UnknownObjectRelease(_typedErrorPtr); throw; }", csOutput);
         Assert.DoesNotContain("SBW_Free(_typedErrorPtr)", csOutput);
     }
 
@@ -189,10 +189,11 @@ public class TypedThrowsEmitterTests
 
         Assert.Contains("Swift.Unmanaged.passRetained(typedError as Swift.AnyObject).toOpaque()",
             ExtractorBody(swiftOutput, "TestModule.ParseError"));
-        // The platform binding's peer adopts the retain; a failure releases it as an
-        // Objective-C object, never with the native-Swift-only release.
-        Assert.Contains("ObjCNativeFromPayload<TestModule.ParseError>(_typedErrorPtr, owns: true)", csOutput);
-        Assert.Contains("Arc.UnknownObjectRelease(_typedErrorPtr)", csOutput);
+        // The platform binding's peer takes its own reference, and the wire's retain is released
+        // exactly once afterwards, whether the lookup succeeds or throws (an incompatible peer
+        // would otherwise see it released twice), never with the native-Swift-only release.
+        Assert.Contains("ObjCNativeFromPayload<TestModule.ParseError>(_typedErrorPtr, owns: false)", csOutput);
+        Assert.Contains("finally { if (_typedErrorPtr != IntPtr.Zero) global::Swift.Runtime.Arc.UnknownObjectRelease(_typedErrorPtr); }", csOutput);
         Assert.DoesNotContain("MarshalFromSwift<TestModule.ParseError>", csOutput);
         Assert.DoesNotContain("Arc.Release(", csOutput);
     }
@@ -203,8 +204,8 @@ public class TypedThrowsEmitterTests
         var (csOutput, swiftOutput) = GenerateThrowingMethod(isAsync: true, hasTypedThrows: true, objcError: true);
 
         Assert.Contains("Swift.Unmanaged.passRetained(_typedError as Swift.AnyObject)", swiftOutput);
-        Assert.Contains("ObjCNativeFromPayload<TestModule.ParseError>(errorPtr, owns: true)", csOutput);
-        Assert.Contains("Arc.UnknownObjectRelease(errorPtr)", csOutput);
+        Assert.Contains("ObjCNativeFromPayload<TestModule.ParseError>(errorPtr, owns: false)", csOutput);
+        Assert.Contains("finally { if (errorPtr != IntPtr.Zero) global::Swift.Runtime.Arc.UnknownObjectRelease(errorPtr); }", csOutput);
         Assert.DoesNotContain("MarshalFromSwift<TestModule.ParseError>", csOutput);
         Assert.DoesNotContain("Arc.Release(", csOutput);
     }

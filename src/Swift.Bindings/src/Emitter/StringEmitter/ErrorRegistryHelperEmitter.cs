@@ -718,7 +718,10 @@ public static class ErrorRegistryHelperEmitter
     /// The <c>catch</c> / <c>finally</c> clause that follows <c>MarshalFromSwift</c> of an error
     /// payload, releasing exactly what the payload's shape left on the wire: a by-value buffer
     /// always; an adopted buffer only when the marshal fails; a copied-from buffer's retains and
-    /// allocation always; a retained object only when the marshal fails.
+    /// allocation always; a retained Swift object only when the marshal fails; a retained
+    /// Objective-C object always, since the platform peer takes its own reference. Both object
+    /// shapes release through <c>swift_unknownObjectRelease</c>, which is right for a native Swift
+    /// object and for an <c>NSObject</c>-rooted one alike.
     /// </summary>
     internal static string PayloadCleanupClause(ErrorPayloadShape shape, string csharpType, string pointer, string freeFunction)
         => shape switch
@@ -730,19 +733,20 @@ public static class ErrorRegistryHelperEmitter
             ErrorPayloadShape.BufferCopiedNeedsVwtDestroy =>
                 $"finally {{ if ({pointer} != IntPtr.Zero) {{ global::Swift.Runtime.InteropServices.SwiftMarshal.DestroyWireBufferRetains<{csharpType}>({pointer}); {freeFunction}({pointer}); }} }}",
             ErrorPayloadShape.ObjCObjectDirect =>
-                $"catch {{ if ({pointer} != IntPtr.Zero) global::Swift.Runtime.Arc.UnknownObjectRelease({pointer}); throw; }}",
+                $"finally {{ if ({pointer} != IntPtr.Zero) global::Swift.Runtime.Arc.UnknownObjectRelease({pointer}); }}",
             _ => // ClassPointerDirect
-                $"catch {{ if ({pointer} != IntPtr.Zero) global::Swift.Runtime.Arc.Release({pointer}); throw; }}",
+                $"catch {{ if ({pointer} != IntPtr.Zero) global::Swift.Runtime.Arc.UnknownObjectRelease({pointer}); throw; }}",
         };
 
     /// <summary>
     /// The expression that turns an error payload of this shape into its C# value. A platform
-    /// Objective-C object becomes the platform binding's own peer, adopting the retain; every other
+    /// Objective-C object becomes the platform binding's own peer, which takes its own reference
+    /// (the wire's retain is released after, whether the lookup succeeds or throws); every other
     /// shape goes through <c>MarshalFromSwift</c>.
     /// </summary>
     internal static string PayloadMarshalExpression(ErrorPayloadShape shape, string csharpType, string pointer)
         => shape == ErrorPayloadShape.ObjCObjectDirect
-            ? $"global::Swift.Runtime.InteropServices.SwiftMarshal.ObjCNativeFromPayload<{csharpType}>({pointer}, owns: true)!"
+            ? $"global::Swift.Runtime.InteropServices.SwiftMarshal.ObjCNativeFromPayload<{csharpType}>({pointer}, owns: false)!"
             : $"({csharpType})global::Swift.Runtime.InteropServices.SwiftMarshal.MarshalFromSwift<{csharpType}>({pointer})";
 
     /// <summary>True when the payload is a retained object rather than a buffer: nothing to free.</summary>
