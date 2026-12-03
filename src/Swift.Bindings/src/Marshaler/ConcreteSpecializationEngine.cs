@@ -79,13 +79,14 @@ public class ConcreteSpecializationEngine
         internal AssociatedTypePathResolver? AssociatedTypeScope { get; init; }
 
         /// <summary>
-        /// A standard-library scalar (<c>Swift.Int</c>, <c>Swift.Double</c>, …) the indexed module
-        /// itself declares conforming to one of its protocols (<c>extension Int: P</c>). Its C#
-        /// projection is a .NET primitive passed by value, which a specialization can name; a
-        /// primitive arriving any other way is still left out, see
+        /// A standard-library scalar (<c>Swift.Int</c>, <c>Swift.Double</c>, …) or <c>Swift.String</c>
+        /// the indexed module itself declares conforming to one of its protocols (<c>extension Int: P</c>,
+        /// <see cref="StdlibPassedConformers"/>). Its C# projection is a .NET primitive or <c>string</c>
+        /// the specialization passes by value, which it can name; one arriving any other way is still
+        /// left out, see
         /// <see cref="IsUsableConformerProjection"/>.
         /// </summary>
-        public bool IsModuleDeclaredStdlibScalar { get; init; }
+        public bool IsModuleDeclaredStdlibConformer { get; init; }
     }
 
     /// <summary>
@@ -265,6 +266,56 @@ public class ConcreteSpecializationEngine
             IndexProtocolDecls(typeDecl);
         foreach (var typeDecl in moduleDecl.Types)
             IndexTypeConformances(typeDecl);
+        foreach (var conformance in moduleDecl.ForeignTypeConformances)
+            IndexForeignTypeConformance(conformance);
+    }
+
+    /// <summary>
+    /// Indexes a conformance the module declares on a foreign type it keeps no declaration for
+    /// (<see cref="ModuleDecl.ForeignTypeConformances"/>). Only a standard-library conformer a
+    /// specialization can pass (<see cref="IsModuleDeclaredStdlibConformance"/>) becomes a
+    /// conformer; the others have no C# projection a specialization could name.
+    /// </summary>
+    private void IndexForeignTypeConformance(TypeConformance conformance)
+    {
+        if (!IsModuleDeclaredStdlibConformance(conformance))
+            return;
+        var typeKey = conformance.ConformingType.ToString();
+        var protocolKey = conformance.Protocol.ToString();
+        _abiIndexedTypes.Add(typeKey);
+        if (!_abiDeclaredProtocolsByType.TryGetValue(typeKey, out var declaredSet))
+        {
+            declaredSet = new HashSet<string>(StringComparer.Ordinal);
+            _abiDeclaredProtocolsByType[typeKey] = declaredSet;
+        }
+        declaredSet.Add(protocolKey);
+        // A specialization passes a String conformer as the C# `string` it is projected as in every
+        // public signature, not as the Swift.SwiftString its type record names inside generics.
+        var csName = string.Equals(typeKey, "Swift.String", StringComparison.Ordinal)
+            ? "string"
+            : ResolveCSharpName(conformance.ConformingType);
+        if (csName is null)
+            return;
+
+        Dictionary<string, string>? assocMap = null;
+        if (_indexedConformanceGraph is { } graph)
+        {
+            foreach (var (assocName, resolved) in graph.WitnessesFor(typeKey, protocolKey))
+            {
+                var witnessName = resolved.ToString(true);
+                if (string.IsNullOrEmpty(witnessName)) continue;
+                assocMap ??= new Dictionary<string, string>(StringComparer.Ordinal);
+                assocMap.TryAdd(assocName, witnessName);
+            }
+            if (assocMap != null)
+                _associatedTypeScope.AddFacts(typeKey, assocMap);
+        }
+        if (!_abiConformers.TryGetValue(protocolKey, out var conformers))
+            _abiConformers[protocolKey] = conformers = new List<ConcreteConformer>();
+        conformers.Add(new ConcreteConformer(typeKey, csName, conformance.ConformingType, AssociatedTypes: assocMap)
+        {
+            IsModuleDeclaredStdlibConformer = true,
+        });
     }
 
     /// <summary>
@@ -274,20 +325,29 @@ public class ConcreteSpecializationEngine
     /// of the module's extension members, and its conformance to the module's protocol is the
     /// module's own.
     /// </summary>
-    private bool IsModuleDeclaredStdlibScalarConformance(TypeConformance conformance)
+    private bool IsModuleDeclaredStdlibConformance(TypeConformance conformance)
         => _indexedModuleName is { } module
-            && StdlibScalarConformers.Contains(conformance.ConformingType.ToString())
+            && StdlibPassedConformers.Contains(conformance.ConformingType.ToString())
             && string.Equals(conformance.Protocol.Module, module, StringComparison.Ordinal);
 
     /// <summary>
     /// The standard-library scalars a specialization passes by value: each projects to a .NET
-    /// primitive of its own size, so the wrapper reads it from the argument's address.
+    /// primitive of its own size, so the wrapper reads it from the argument's address. A C#
+    /// <c>bool</c> is one byte holding 0 or 1, as a Swift <c>Bool</c> is.
     /// </summary>
     internal static readonly IReadOnlySet<string> StdlibScalarConformers = new HashSet<string>(StringComparer.Ordinal)
     {
-        "Swift.Int", "Swift.UInt", "Swift.Int8", "Swift.Int16", "Swift.Int32", "Swift.Int64",
+        "Swift.Bool", "Swift.Int", "Swift.UInt", "Swift.Int8", "Swift.Int16", "Swift.Int32", "Swift.Int64",
         "Swift.UInt8", "Swift.UInt16", "Swift.UInt32", "Swift.UInt64", "Swift.Double", "Swift.Float",
     };
+
+    /// <summary>
+    /// The standard-library types a specialization can pass for a conformer the module declares
+    /// (<c>extension String: P</c>): the scalars of <see cref="StdlibScalarConformers"/>, read by
+    /// value, and <c>Swift.String</c>, which crosses as its UTF-8 bytes and is rebuilt in Swift.
+    /// </summary>
+    internal static readonly IReadOnlySet<string> StdlibPassedConformers =
+        new HashSet<string>(StdlibScalarConformers.Append("Swift.String"), StringComparer.Ordinal);
 
     private void IndexProtocolDecls(TypeDecl typeDecl)
     {
@@ -405,7 +465,7 @@ public class ConcreteSpecializationEngine
                     AssociatedTypes: assocTypes,
                     AvailabilityAnnotations: CollectAvailability(typeDecl))
                 {
-                    IsModuleDeclaredStdlibScalar = IsModuleDeclaredStdlibScalarConformance(conformance),
+                    IsModuleDeclaredStdlibConformer = IsModuleDeclaredStdlibConformance(conformance),
                 });
             }
         }
@@ -1386,12 +1446,12 @@ public class ConcreteSpecializationEngine
     /// <summary>
     /// Whether a specialization can name the conformer's C# projection. A conformer with no C#
     /// type cannot be named; a .NET primitive or <c>string</c> is admitted only for a
-    /// standard-library scalar the module declares conforming to its own protocol
-    /// (<see cref="ConcreteConformer.IsModuleDeclaredStdlibScalar"/>), which the emitter passes
+    /// standard-library scalar or string the module declares conforming to its own protocol
+    /// (<see cref="ConcreteConformer.IsModuleDeclaredStdlibConformer"/>), which the emitter passes
     /// by value.
     /// </summary>
     internal static bool IsUsableConformerProjection(ConcreteConformer c)
-        => c.CSharpType != null && (!IsCSharpPrimitiveType(c.CSharpType) || c.IsModuleDeclaredStdlibScalar);
+        => c.CSharpType != null && (!IsCSharpPrimitiveType(c.CSharpType) || c.IsModuleDeclaredStdlibConformer);
 
     private static bool IsCSharpPrimitiveType(string typeName)
     {

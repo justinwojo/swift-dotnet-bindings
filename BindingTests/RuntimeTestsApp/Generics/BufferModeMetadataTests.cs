@@ -91,7 +91,7 @@ public class BufferModeMetadataTests : TestBase
         AssertEqual("struct-first", actualFirst.Label, "open-generic init: first.label");
         AssertEqual("s2", actualSecond.Id, "open-generic init: second.id");
         AssertEqual("struct-second", actualSecond.Label, "open-generic init: second.label");
-        AssertEqual("[s1] struct-first | [s2] struct-second", pair.CombinedDescription(),
+        AssertEqual("[s1] struct-first | [s2] struct-second", pair.GetCombinedDescription(),
             "open-generic init: Swift reads both fields through the Describable witness tables");
     }
 
@@ -114,7 +114,7 @@ public class BufferModeMetadataTests : TestBase
             AssertEqual("class-first", actualFirst.Description, "open-generic init: first.description");
             AssertEqual("c2", actualSecond.Id, "open-generic init: second.id");
             AssertEqual("class-second", actualSecond.Name, "open-generic init: second.name");
-            AssertEqual("class-first | [c2] class-second", pair.CombinedDescription(),
+            AssertEqual("class-first | [c2] class-second", pair.GetCombinedDescription(),
                 "open-generic init: Swift reads both class fields through the Describable witness tables");
         }
     }
@@ -131,7 +131,7 @@ public class BufferModeMetadataTests : TestBase
 
         AssertEqual("m1", actualFirst.Id, "open-generic init: first.id");
         AssertEqual("mixed-second", actualSecond.Label, "open-generic init: second.label");
-        AssertEqual("[m1] mixed-first | [m2] mixed-second", pair.CombinedDescription(),
+        AssertEqual("[m1] mixed-first | [m2] mixed-second", pair.GetCombinedDescription(),
             "open-generic init: Swift reads a class and a struct field through their witness tables");
     }
 }

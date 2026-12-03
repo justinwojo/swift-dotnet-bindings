@@ -76,7 +76,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
         {
             RecordDuplicateSpecializationSignature(
                 originalMethod, parentTypeDecl, pairing, surfaceOwner,
-                $"{AsyncMemberName(originalMethod, null)} (async signature {sigKey})",
+                $"{AsyncMemberName(originalMethod, null, NameProvider.BuildSiblingMemberNames(parentTypeDecl, typeDatabase))} (async signature {sigKey})",
                 $"a specialization of {SwiftOverloadCallPinning.Describe(contested)}, and no argument label or "
                     + "parameter type names the two apart", logger);
             return false;
@@ -92,7 +92,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
         {
             RecordDuplicateSpecializationSignature(
                 originalMethod, parentTypeDecl, pairing, surfaceOwner,
-                $"{AsyncMemberName(originalMethod, nameInput)} (async signature {sigKey})",
+                $"{AsyncMemberName(originalMethod, nameInput, NameProvider.BuildSiblingMemberNames(parentTypeDecl, typeDatabase))} (async signature {sigKey})",
                 DescribeAsyncSignatureHolder(emissionContext, sigKey, originalMethod), logger);
             return false;
         }
@@ -108,11 +108,29 @@ public static partial class ConcreteProtocolSpecializationEmitter
             return false;
         }
 
-        var env = new MethodEnvironment(synthesized, typeDatabase);
+        // Declared in the parent's own body, the member steps around its properties and nested types
+        // as the open-generic member does (the shared method name, AsyncMemberName).
+        var siblingMemberNames = NameProvider.BuildSiblingMemberNames(parentTypeDecl, typeDatabase);
+        var env = new MethodEnvironment(synthesized, typeDatabase, siblingMemberNames);
         env.EmissionContext = emissionContext;
         var naturalName = env.CSharpMethodName;
         if (nameInput != null)
             env.DisambiguatedNameInput = nameInput;
+        // The name the specialization emitted under before it took the shared method name (named by
+        // the family as it was then), kept as an obsolete forwarder when it differs, no other
+        // declaration holds it and no sibling of the family now declares it.
+        var former = ResolveAsyncNaming(originalMethod, parentTypeDecl, pairing, typeDatabase, moduleName, formerNames: true);
+        ResolveCsmAsyncMethodNameInput(originalMethod, parentTypeDecl, pairing.ToArray(), typeDatabase, moduleName, out var familyNames);
+        var legacyName = former.RefusedFor is null ? AsyncMemberName(originalMethod, former.NameInput, siblingMemberNames: null) : null;
+        if (legacyName != null
+            && !string.Equals(legacyName, env.CSharpMethodName, StringComparison.Ordinal)
+            && !familyNames.Any(kv => !ReferenceEquals(kv.Key, originalMethod) && kv.Value.NameInput is { } siblingInput
+                && string.Equals(AsyncMemberName(kv.Key, siblingInput, siblingMemberNames), legacyName, StringComparison.Ordinal))
+            && !LegacyNameHeldByAnotherMember(originalMethod, parentTypeDecl, legacyName, siblingMemberNames)
+            && sigKey.Split('|', 3) is { Length: >= 2 } keyParts
+            && emissionContext.TryCommitCsmAsyncSignature(
+                string.Join("|", new[] { keyParts[0], legacyName }.Concat(keyParts.Skip(2))), originalMethod))
+            env.CsmLegacyCSharpName = legacyName;
         if (naming.HiddenConformerSuffix)
         {
             ReportCollector.RecordOverloadRenamed(
@@ -126,6 +144,9 @@ public static partial class ConcreteProtocolSpecializationEmitter
         csWriter.WriteLine();
         var wrapperEmitter = new WrapperEmitter(env, signatureHandler, null, emissionContext);
         wrapperEmitter.EmitMethod(csWriter, swiftWriter);
+        if (env.CsmLegacyCSharpName != null)
+            wrapperEmitter.TryEmitLegacyNameForwarders(csWriter, BaseHandler.GetProjectedCSharpMethodKey(synthesized, typeDatabase),
+                new HashSet<string>(StringComparer.Ordinal), reservedOverloadShapes: null);
         PInvokeEmitter.EmitPInvoke(csWriter, env, signatureHandler);
         // The specialization's C# member, keyed as the method handler keys the members it emits,
         // recorded in the API manifest against the async entry point it calls and described as the
@@ -160,8 +181,11 @@ public static partial class ConcreteProtocolSpecializationEmitter
         // mappable defaults join the primary's own key in the type's ledger, and the trims run
         // once every primary of the type is reserved, so a trim cannot re-declare another
         // pairing's primary either.
-        overloadLedger.ReservePrimary(synthesized, typeDatabase, nameOverride: nameInput);
-        overloadLedger.Keys.UnionWith(BuildMappableSuffixShadowKeys(synthesized, originalMethod, pairing.ToArray(), typeDatabase, nameInput));
+        // Keyed as the deferred trims key themselves (DefaultParameterOverloadEmitter, from the env):
+        // under the parent's member names, so a reservation lands on the name the trim emits under.
+        overloadLedger.ReservePrimary(synthesized, typeDatabase, env.SiblingPropertyNames, nameInput);
+        overloadLedger.Keys.UnionWith(BuildMappableSuffixShadowKeys(
+            synthesized, originalMethod, pairing.ToArray(), typeDatabase, env.SiblingPropertyNames, nameInput));
         env.EmittedProjectedSignatures = overloadLedger.Keys;
         env.ReservedOverloadShapes = overloadLedger.Shapes;
 
@@ -209,7 +233,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
         // The name comes from the sibling family this pairing closes into (see
         // ResolveCsmAsyncMethodNameInput), and the key holds the member the consumer sees.
         naming = ResolveAsyncNaming(originalMethod, parentTypeDecl, pairing, typeDatabase, moduleName);
-        var csMethodName = AsyncMemberName(originalMethod, naming.NameInput);
+        var csMethodName = AsyncMemberName(originalMethod, naming.NameInput, NameProvider.BuildSiblingMemberNames(parentTypeDecl, typeDatabase));
         sigKey = BuildAsyncSignatureKey(parentTypeDecl, csMethodName, originalMethod, pairing.ToArray(), substitutedSignature);
         return true;
     }
@@ -666,6 +690,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
         MethodDecl originalMethod,
         (ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)[] pairing,
         ITypeDatabase typeDatabase,
+        IReadOnlySet<string>? siblingMemberNames,
         string? nameOverride)
     {
         var keys = new HashSet<string>(StringComparer.Ordinal);
@@ -692,7 +717,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
 
             suffixLen++;
             var trimDecl = DefaultParameterOverloadEmitter.BuildOverloadDecl(synthesized, suffixLen);
-            keys.Add(DefaultParameterOverloadEmitter.GetProjectedOverloadKey(trimDecl, typeDatabase, nameOverride: nameOverride));
+            keys.Add(DefaultParameterOverloadEmitter.GetProjectedOverloadKey(trimDecl, typeDatabase, siblingMemberNames, nameOverride));
         }
         return keys;
     }
@@ -717,9 +742,10 @@ public static partial class ConcreteProtocolSpecializationEmitter
         TypeDecl parentTypeDecl,
         IReadOnlyList<(ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)> pairing,
         ITypeDatabase typeDatabase,
-        string moduleName)
+        string moduleName,
+        bool formerNames = false)
     {
-        var family = ResolveCsmAsyncMethodNameInput(originalMethod, parentTypeDecl, pairing.ToArray(), typeDatabase, moduleName);
+        var family = ResolveCsmAsyncMethodNameInput(originalMethod, parentTypeDecl, pairing.ToArray(), typeDatabase, moduleName, out _, formerNames);
         if (family.NameInput is null)
             return new AsyncSpecializationNaming(null, false, family.Contested);
         var renamed = !string.Equals(family.NameInput, originalMethod.Name, StringComparison.Ordinal);
@@ -753,16 +779,26 @@ public static partial class ConcreteProtocolSpecializationEmitter
         TypeDecl parentTypeDecl,
         (ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)[] pairing,
         ITypeDatabase typeDatabase,
-        string moduleName)
+        string moduleName,
+        out IReadOnlyDictionary<MethodDecl, OverloadNameAssignment> familyAssignments,
+        bool formerNames = false)
     {
+        familyAssignments = new Dictionary<MethodDecl, OverloadNameAssignment>();
         var ownTypes = AsyncSpecializedParameterTypes(method, parentTypeDecl, pairing, typeDatabase, moduleName);
         if (ownTypes is null)
             return (method.Name, null);
 
+        // Every member of the family is declared in the parent's own body, a specialization as its
+        // non-generic siblings are, so each is named by the shared method name over the parent's
+        // properties and nested types (`loadFrom(_:)` beside a `loadFrom` property declares
+        // `LoadFromMethodAsync`). formerNames resolves the family as it was named before the members
+        // took the shared method name and before siblings under another constraint joined it, so a
+        // renamed member's forwarder keeps the exact name it emitted under then.
+        var siblingMemberNames = formerNames ? null : NameProvider.BuildSiblingMemberNames(parentTypeDecl, typeDatabase);
         string ProjectedKey(MethodDecl member, string nameInput, string types)
-            => AsyncProjectedKey(member, nameInput, types);
+            => AsyncProjectedKey(member, nameInput, types, siblingMemberNames);
 
-        var familyKey = ProjectedKey(method, method.Name, ownTypes) + "#"
+        var familyKey = (formerNames ? "former#" : "") + ProjectedKey(method, method.Name, ownTypes) + "#"
             + string.Join("|", pairing.Select(p => p.Param.GenericParam.TypeName + ":" + p.Param.ConstraintProtocol + "=" + p.Conformer.SwiftQualifiedName));
         var memo = s_csmAsyncFamilyAssignments.GetValue(parentTypeDecl, _ => new Dictionary<string, Dictionary<MethodDecl, OverloadNameAssignment>>(StringComparer.Ordinal));
         Dictionary<MethodDecl, OverloadNameAssignment>? assignments;
@@ -795,7 +831,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
                         nonGeneric.Add(other);
                         continue;
                     }
-                    if (!IsSpecializedUnderSameConstraint(other, pairing)) continue;
+                    if (formerNames && !IsSpecializedUnderSameConstraint(other, pairing)) continue;
                     var otherPairing = RebindPairingToSibling(other, pairing, discovery);
                     if (otherPairing is null || !ConformerPairingSatisfiesCoupling(otherPairing)) continue;
                     if (AsyncSpecializedParameterTypes(other, parentTypeDecl, otherPairing, typeDatabase, moduleName) is { } otherTypes)
@@ -803,23 +839,25 @@ public static partial class ConcreteProtocolSpecializationEmitter
                 }
 
                 // Each member's natural key; a member whose key another already holds joins its
-                // family, every other key is reserved so no rename can land on it.
-                // A non-generic member's key is under the name the type body emits it with.
-                var scope = scopeTypes.Select(e => (e.Key, ProjectedKey(e.Key,
+                // family, every other key is reserved so no rename can land on it. A non-generic
+                // member's key is under its own overload name.
+                string MemberKey(MethodDecl member, string nameInput)
+                    => ProjectedKey(member, nameInput, scopeTypes[member]);
+                var scope = scopeTypes.Select(e => (e.Key, MemberKey(e.Key,
                     nonGeneric.Contains(e.Key)
                         ? OverloadNameDisambiguator.ForMethod(e.Key, typeDatabase).NameInput ?? e.Key.Name
-                        : e.Key.Name,
-                    e.Value))).ToList();
+                        : e.Key.Name))).ToList();
                 assignments = OverloadNameDisambiguator.Resolve(
                     scope,
-                    (m, nameInput) => ProjectedKey(m, nameInput, scopeTypes[m]),
-                    m => AsyncMemberName(m, null),
+                    MemberKey,
+                    m => AsyncMemberName(m, null, siblingMemberNames),
                     // A non-generic member emits under its own name, so it keeps the signature;
                     // otherwise the first-declared member does, as on the sync lane.
                     bareNameOwner: contested => contested.FirstOrDefault(nonGeneric.Contains) ?? contested[0]);
                 memo[familyKey] = assignments;
             }
         }
+        familyAssignments = assignments;
         var assignment = assignments.TryGetValue(method, out var a) ? a : OverloadNameAssignment.Natural;
         if (!assignment.IsRefused)
             return (assignment.NameInput ?? method.Name, null);
@@ -856,19 +894,21 @@ public static partial class ConcreteProtocolSpecializationEmitter
     /// and its parameter types. The name input is shaped exactly as emission shapes it, raw, so a
     /// leading <c>async</c> is stripped (or kept) by the same rule.
     /// </summary>
-    internal static string AsyncProjectedKey(MethodDecl member, string nameInput, string types)
-        => AsyncMemberName(member, nameInput) + "(" + types + ")";
+    internal static string AsyncProjectedKey(MethodDecl member, string nameInput, string types, IReadOnlySet<string>? siblingMemberNames)
+        => AsyncMemberName(member, nameInput, siblingMemberNames) + "(" + types + ")";
 
     /// <summary>
     /// The C# name an async specialization declares, so the signature key holds the member the
-    /// consumer sees. It is shaped as the specialization's method environment shapes it (no
-    /// sibling property set): a leading <c>async</c> is dropped and the <c>Async</c> suffix added
-    /// once, so an async <c>fetch</c>, <c>fetchAsync</c> and <c>asyncFetch</c> all declare
-    /// <c>FetchAsync</c>.
+    /// consumer sees: the shared method name, as the specialization's method environment shapes it.
+    /// A leading <c>async</c> is dropped and the <c>Async</c> suffix added once, so an async
+    /// <c>fetch</c>, <c>fetchAsync</c> and <c>asyncFetch</c> all declare <c>FetchAsync</c>; with the
+    /// parent's <paramref name="siblingMemberNames"/> it steps around a property or nested type
+    /// (<c>load</c> beside a <c>load</c> property declares <c>LoadMethodAsync</c>), as the open-generic
+    /// member does. Null sibling names give the name the specialization emitted under before.
     /// </summary>
-    internal static string AsyncMemberName(MethodDecl originalMethod, string? nameInput)
+    internal static string AsyncMemberName(MethodDecl originalMethod, string? nameInput, IReadOnlySet<string>? siblingMemberNames)
         => NameProvider.GetPublicMethodName(
-            PublicMethodNameContext.ForMethod(originalMethod, siblingPropertyNames: null) with
+            PublicMethodNameContext.ForMethod(originalMethod, siblingMemberNames) with
             {
                 MethodName = nameInput ?? originalMethod.Name,
             });

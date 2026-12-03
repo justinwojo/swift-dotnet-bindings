@@ -605,6 +605,25 @@ public class EnumHandlerOutputTests
     }
 
     [Fact]
+    public void Emit_ClassShapedRawRepresentableEnum_ListsCaseByIndexAccessorsInTheApiManifest()
+    {
+        // The case accessors of a class-shaped raw-value enum are public surface bound to the
+        // CaseByIndex wrapper, so the manifest lists each one against that symbol like any property.
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var enumDecl = CreateEnumDecl("Shade", moduleDecl, isFrozen: false);
+        enumDecl.RawValueTypeName = "String";
+        enumDecl.Cases.Add(CreateCase("light"));
+        enumDecl.Cases.Add(CreateCase("dark"));
+        enumDecl.Methods.Add(CreateStringRawValueInitializer(enumDecl, moduleDecl));
+
+        var (csOutput, _, emissionCtx) = EmitEnumWithContext(enumDecl, CreateXCFrameworkTypeDatabaseWithString());
+
+        Assert.Contains("EntryPoint = \"SBW_TestModule_Shade_CaseByIndex\"", csOutput);
+        Assert.Contains(emissionCtx.ApiManifestEntries, e => e.Key == "Shade.Light" && e.Value == "SBW_TestModule_Shade_CaseByIndex");
+        Assert.Contains(emissionCtx.ApiManifestEntries, e => e.Key == "Shade.Dark" && e.Value == "SBW_TestModule_Shade_CaseByIndex");
+    }
+
+    [Fact]
     public void Emit_ClassShapedRawRepresentableEnum_EmitsWrapperBackedRawValueSurface()
     {
         // Control for the module-internal case below: the same shape with a public enum keeps its

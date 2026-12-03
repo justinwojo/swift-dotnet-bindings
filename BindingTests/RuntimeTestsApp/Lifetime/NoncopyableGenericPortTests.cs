@@ -21,7 +21,7 @@ public class NoncopyableGenericPortTests : TestBase
         var port = new NcPort<NcReceiveRight>(7);
 
         AssertEqual(7u, port.Name, "the generic initializer stored the name");
-        AssertEqual(7u, port.Peek(), "a borrowing read leaves the value in place");
+        AssertEqual(7u, port.GetPeek(), "a borrowing read leaves the value in place");
         AssertEqual(8u, port.Advance(), "the mutating member returns the new name");
         AssertEqual(8u, port.Name, "the mutation reached the caller's value");
 
@@ -30,7 +30,7 @@ public class NoncopyableGenericPortTests : TestBase
         AssertEqual(40u, port.Tag, "the getter reads the value the setter stored");
 
         AssertEqual(1020u, port.Close(), "the consuming member returns from the moved value");
-        AssertThrows<ObjectDisposedException>(() => port.Peek(),
+        AssertThrows<ObjectDisposedException>(() => port.GetPeek(),
             "a read after the consuming member must throw ObjectDisposedException");
         AssertThrows<ObjectDisposedException>(() => port.Close(),
             "a second consume must throw ObjectDisposedException");
@@ -40,7 +40,7 @@ public class NoncopyableGenericPortTests : TestBase
     {
         var port = NcPortSwiftBindingsTestLib_NcSendRightCsmExtensions.FromSwiftBindingsTestLibNcSendRight(3);
 
-        AssertEqual(3u, port.Peek(), "the borrowing read sees the stored name");
+        AssertEqual(3u, port.GetPeek(), "the borrowing read sees the stored name");
         AssertEqual(1003u, port.Close(), "the consuming member returns from the moved value");
         AssertThrows<ObjectDisposedException>(() => _ = port.Name,
             "a property read after the consuming member must throw ObjectDisposedException");

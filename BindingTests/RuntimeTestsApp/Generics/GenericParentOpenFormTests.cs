@@ -9,8 +9,8 @@ namespace RuntimeTestsApp.Generics;
 /// <summary>
 /// Instance methods of a generic parent that also get closed per-conformer extension overloads.
 /// The open-generic form is kept whenever it has a <c>@_cdecl</c> wrapper, so these call the
-/// member under its own name through that wrapper and check it against the closed overload and
-/// against state only Swift could have produced.
+/// member under its own name through that wrapper and check it against the closed overload, which
+/// takes the same name, and against state only Swift could have produced.
 /// </summary>
 public class GenericParentOpenFormTests : TestBase
 {
@@ -24,10 +24,14 @@ public class GenericParentOpenFormTests : TestBase
 
         AssertEqual((nint)2, container.GetCount(), "count() through the open-generic wrapper");
         AssertEqual((nint)7, container.GetTagBytes(), "tagBytes() through the open-generic wrapper");
-        AssertEqual(container.GetCount(), GenericContainerSongItemCsmExtensions.Count(container),
+        AssertEqual(container.GetCount(), GenericContainerSongItemCsmExtensions.GetCount(container),
             "open form and closed overload read the same count");
-        AssertEqual(container.GetTagBytes(), GenericContainerSongItemCsmExtensions.TagBytes(container),
+        AssertEqual(container.GetTagBytes(), GenericContainerSongItemCsmExtensions.GetTagBytes(container),
             "open form and closed overload read the same tag bytes");
+#pragma warning disable CS0618 // the closed overload's former name, kept as an obsolete forwarder
+        AssertEqual(container.GetTagBytes(), GenericContainerSongItemCsmExtensions.TagBytes(container),
+            "the closed overload's former name forwards to it");
+#pragma warning restore CS0618
     }
 
     public void TestGenericContainer_OpenFormOnASecondConformer_StartsEmpty()
@@ -47,7 +51,7 @@ public class GenericParentOpenFormTests : TestBase
         using var holder = new DescribableHolder<SimpleItem>(item);
 
         AssertEqual("[h1] held-struct", holder.GetHeld(), "held() through the open-generic wrapper");
-        AssertEqual(holder.GetHeld(), DescribableHolderSwiftBindingsTestLib_SimpleItemCsmExtensions.Held(holder),
+        AssertEqual(holder.GetHeld(), DescribableHolderSwiftBindingsTestLib_SimpleItemCsmExtensions.GetHeld(holder),
             "open form and closed overload agree");
     }
 
@@ -74,7 +78,7 @@ public class GenericParentOpenFormTests : TestBase
 
         AssertEqual(3, lightBox.GetPlainUnits(), "plainUnits() on LightSlot through the open-generic wrapper");
         AssertEqual(40, heavyBox.GetPlainUnits(), "plainUnits() on HeavySlot through the open-generic wrapper");
-        AssertEqual(lightBox.GetPlainUnits(), RefWeighedBoxLightSlotCsmExtensions.PlainUnits(lightBox),
+        AssertEqual(lightBox.GetPlainUnits(), RefWeighedBoxLightSlotCsmExtensions.GetPlainUnits(lightBox),
             "open form and closed overload agree");
     }
 
@@ -84,7 +88,7 @@ public class GenericParentOpenFormTests : TestBase
         using var bag = response.Items();
 
         AssertEqual((nint)3, bag.GetCount(), "count() through the open-generic wrapper");
-        AssertEqual(bag.GetCount(), TypedBagSwiftBindingsTestLib_TcpAlbumCsmExtensions.Count(bag),
+        AssertEqual(bag.GetCount(), TypedBagSwiftBindingsTestLib_TcpAlbumCsmExtensions.GetCount(bag),
             "open form and closed overload agree");
     }
 }

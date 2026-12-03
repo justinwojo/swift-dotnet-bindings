@@ -32,13 +32,13 @@ public class PatParentBoundGenericReturnTests : TestBase
     {
         using var sum = Functions.MakeMacSumAuthenticator(7);
         sum.Absorb(3);
-        using var sumTag = sum.Finalize();
+        using var sumTag = sum.FinalizeSwift();
         AssertEqual(Expected(11, 7, 3), sumTag.Value, "MacAuthenticator<MacSum>.finalize() tag value");
 
         using var xor = Functions.MakeMacXorAuthenticator(40);
         xor.Absorb(1);
         xor.Absorb(2);
-        using var xorTag = xor.Finalize();
+        using var xorTag = xor.FinalizeSwift();
         AssertEqual(Expected(5, 40, 1, 2), xorTag.Value, "MacAuthenticator<MacXor>.finalize() tag value");
     }
 

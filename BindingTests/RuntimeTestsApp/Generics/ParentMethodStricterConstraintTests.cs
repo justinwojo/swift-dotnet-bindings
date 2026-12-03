@@ -42,13 +42,13 @@ public class ParentMethodStricterConstraintTests : TestBase
         // RefinableMark clause: bump/read accumulate AND refinedLabel() survives the filter.
         using var bag = Functions.MakeFullyRefinedBag();
         AssertEqual(0, (int)bag.Read(), "FullyRefined bag starts at 0");
-        AssertEqual("refined#0", bag.RefinedLabel(), "RefinedLabel reads the initial counter");
+        AssertEqual("refined#0", bag.GetRefinedLabel(), "RefinedLabel reads the initial counter");
         bag.Bump(5);
         AssertEqual(5, (int)bag.Read(), "FullyRefined bag is 5 after Bump(5)");
-        AssertEqual("refined#5", bag.RefinedLabel(), "RefinedLabel reflects the bumped counter");
+        AssertEqual("refined#5", bag.GetRefinedLabel(), "RefinedLabel reflects the bumped counter");
         bag.Bump(3);
         AssertEqual(8, (int)bag.Read(), "FullyRefined bag accumulates to 8 after Bump(3)");
-        AssertEqual("refined#8", bag.RefinedLabel(), "RefinedLabel reflects the accumulated counter");
+        AssertEqual("refined#8", bag.GetRefinedLabel(), "RefinedLabel reflects the accumulated counter");
     }
 
     public void TestSlotOnly_BumpAndRead_RoundTrip()
@@ -76,6 +76,6 @@ public class ParentMethodStricterConstraintTests : TestBase
         slotOnly.Bump(29);
         AssertEqual(17, (int)refined.Read(), "FullyRefined bag retains its own state (17)");
         AssertEqual(29, (int)slotOnly.Read(), "SlotOnly bag retains its own state (29)");
-        AssertEqual("refined#17", refined.RefinedLabel(), "FullyRefined RefinedLabel reflects its own state");
+        AssertEqual("refined#17", refined.GetRefinedLabel(), "FullyRefined RefinedLabel reflects its own state");
     }
 }

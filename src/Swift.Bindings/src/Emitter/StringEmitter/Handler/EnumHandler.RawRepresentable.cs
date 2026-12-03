@@ -650,6 +650,11 @@ namespace BindingsGeneration
                         csWriter.WriteLine("}");
                         csWriter.WriteLine();
                     }
+                    // The accessor is public surface bound to the CaseByIndex wrapper, so the
+                    // manifest lists it like any property with a symbol.
+                    ctx?.RecordApiManifestEntry(
+                        ModuleEmissionContext.BuildPropertyApiManifestKey(enumDecl, capitalizedName, typeDatabase),
+                        caseByIndexSymbol);
                     continue;
                 }
 

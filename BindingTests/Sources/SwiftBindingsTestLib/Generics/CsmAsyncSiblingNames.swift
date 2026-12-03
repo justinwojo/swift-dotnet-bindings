@@ -65,10 +65,38 @@ public final class CsmAsyncSiblingMirror {
     }
 }
 
+/// An ordinary async method that shares its name with a property: C# moves the method off the
+/// property's name (`LoadFromMethodAsync`). `load(from:)`, named `LoadFrom` apart from `load(by:)` by
+/// its label, steps around the property the same way, as its open-generic form does, so over Beta it
+/// declares `LoadFromMethodAsync`; over Alpha that signature is the ordinary method's, and the
+/// specialization is named by its parameter (`LoadFromWithKAsync`), never refused.
+public final class CsmAsyncPropertyNameStore {
+    public init() {}
+
+    public var loadFrom: Int32 { 9 }
+
+    public func loadFrom(_ key: CsmAsyncAlphaKey) async -> Int32 {
+        await Task.yield()
+        return 6000 + key.siblingValue
+    }
+
+    public func load<K: CsmAsyncSiblingKey>(by key: K) async -> Int32 {
+        await Task.yield()
+        return 7000 + key.siblingValue
+    }
+
+    public func load<K: CsmAsyncSiblingKey>(from key: K) async -> Int32 {
+        await Task.yield()
+        return 8000 + key.siblingValue
+    }
+}
+
 /// A generic parent's async methods, specialized per parent conformer into one extension class
 /// (`DonationItem` and its hinted conformers come from PatParentAsyncVoidMethods.swift): every
 /// method takes one `String`, so `describe(by:)`, `describe(from:)` and `describe(_:)` all close to
-/// `DescribeAsync(string)` and must be named apart; `describeAsync(_:)` keeps `DescribeAsyncAsync`.
+/// `DescribeAsync(string)` and must be named apart. `describeAsync(_:)` closes there too: the
+/// shared method name drops its `Async` before adding one, so it is named `DescribeAsyncWithStringAsync`
+/// (it was `DescribeAsyncAsync`, kept as an obsolete forwarder).
 public struct CsmAsyncSiblingBox<Item: DonationItem> {
     public let base: Int32
     public init(base: Int32) { self.base = base }

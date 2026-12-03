@@ -2797,7 +2797,12 @@ public static class NameProvider
         // IDisposable/SafeHandle. A Swift method named "dispose" PascalCase's to "Dispose",
         // colliding with the inherited method (CS0111). Suffix with "Swift" to disambiguate.
         if (_inheritedMethodCollisions.Contains(name))
+        {
             name = NameCollisionPolicy.ResolveInheritedCollisionName(name);
+            // The suffixed name can be a property's in turn (`disposeSwift` beside `dispose(_:)`).
+            if (ctx.PropertyNames != null && ctx.PropertyNames.Contains(name))
+                name = NameCollisionPolicy.ResolveMethodCollisionName(name, ctx.IsSelfReturning);
+        }
 
         // 4c. Type name collision: C# forbids member names identical to the enclosing type (CS0542).
         // This can happen when a Swift type has a method whose PascalCase name matches the type name

@@ -28,6 +28,17 @@ public class OverloadPinningFollowUpsTests : TestBase
         AssertTrue(flag.IsOn, "the integer column 7 reads as a set flag");
     }
 
+    // The module's conformances of Int, Double and String specialize the reader too. String's is a
+    // conformance on a foreign standard-library struct, which the parser used to drop.
+    public void TestStandardLibraryConformersReachTheGenericReader()
+    {
+        using var reader = new PinnedCellReader();
+        AssertEqual((nint)7, reader.ReadNint(0), "the integer column");
+        AssertEqual(0.5, reader.ReadDouble(1), "the real column");
+        AssertEqual("pinned", reader.ReadString(2), "the text column");
+        AssertThrows<Exception>(() => reader.ReadString(0), "an integer column is no text");
+    }
+
     public void TestSpecializationCarriesTheGenericReadersError()
     {
         using var reader = new PinnedCellReader();

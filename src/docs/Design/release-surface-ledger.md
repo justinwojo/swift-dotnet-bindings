@@ -842,6 +842,41 @@ C# spelling, and module conformances of `Int` and `Double` are specialized. The 
 | A module's conformances of `Int` and `Double` to its own protocols were not specialized; they are, as `Measure(nint)` and `Measure(double)` beside the module's own conformers. A conformance of `String` is not specialized: the parser drops a foreign non-trivial standard-library struct's conformances before the specializer sees them. | intended (additive) | fixture `Generics/CsmStdlibConformers.swift` |
 | API-manifest lanes now listed: native-width forwarders, protocol interface members (keyed on the requirement's symbol), SwiftUI bridge session members, `Dispose()` included (read from the bridge's own C# file), key-path bag accessors and concrete specializations. Case-by-index accessors are not yet listed. | listed, no surface change | 2116 entries: SwiftUI sessions 858, interfaces 701, forwarders and other members 469, key paths 52, specializations 36 |
 
+### Specializations named by the shared method-name rule
+
+The concrete-specialization emitters (synchronous, asynchronous, and asynchronous on a generic
+parent) named methods with plain PascalCase. They now take the shared method-name rule their
+open generic methods take, as the constrained-extension emitter does since the change above: a
+zero-argument noun that returns a value takes `Get`; a name a sibling property holds takes the
+collision rename (`…Method`); `dispose` and `finalize` become `DisposeSwift` and `FinalizeSwift`;
+`Async` is dropped before it is added. Where the name a shipped binding declared changes, the
+former spelling stays as an `[Obsolete]`, `[EditorBrowsable(Never)]` forwarder. A specialization
+keeps its former name instead when another member already declares the shared name with the same
+parameters (a non-generic `dispose(with:)` owns `DisposeSwift(Key)`), and it gets no forwarder when
+another member of an overlapping arity already declares the former one. Measured by generating the
+BindingTests corpus with the base generator and with this change from one input: the API manifest
+gains 328 entries and loses none that shipped (six new-fixture signatures are respelled with the
+bare conformer name their hints give, under the same entry symbols), and the skip surface loses
+three markers, each on a new fixture's async specialization that now binds. The skip-surface
+baseline gains one marker, the open generic `CsmDisposeOverloads.dispose`, which a protocol with
+associated types keeps from binding open; its specializations are the fixture's surface.
+
+| Member | Change | Engines affected | Disposition |
+|---|---|---|---|
+| `UIKitTransitionBox` specializations `Font`, `Path` (56 each, one per conformer extension class) | Became `GetFont`, `GetPath` | none | additive-with-obsolete |
+| `BufferModeDescribablePair` `CombinedDescription` (16); `DescribableHolder` `Held` (4); `KeyVaultBox`, `DefaultedCursor` `Describe` (4, 2); `GenericContainer` `Count`, `TagBytes` (3 each); `TypedBag` `Count`; `KeyedBag`, `TaggedBag` `Length`; `NcPort` `Peek`; `AsyncRefBag` `PayloadTag`; `RefinableBag` `RefinedLabel`; `PinRange` `CoarseUnitsTwice`, `FinePerCoarseTwice`; `RefWeighedBox` `PlainUnits`, `LabelledUnitsAsync` | Became `Get…` (`GetCombinedDescription`, `GetHeld`, `GetDescribe`, `GetCount`, `GetTagBytes`, `GetLength`, `GetPeek`, `GetPayloadTag`, `GetRefinedLabel`, `GetCoarseUnitsTwice`, `GetFinePerCoarseTwice`, `GetPlainUnits`, `GetLabelledUnitsAsync`) | none | additive-with-obsolete |
+| `MacAuthenticator` specializations `Finalize` (2) | Became `FinalizeSwift` | none | additive-with-obsolete |
+| `CsmAsyncSiblingBox` `DescribeAsyncAsync` (2) | Became `DescribeAsyncWithStringAsync`: the shared rule drops `Async` before adding it, so `describeAsync(_:)` closes onto its sibling's name and is named by its parameter | none | additive-with-obsolete |
+| `CsmAsyncPropertyNameStore.LoadFromMethodAsync(CsmAsyncBetaKey)` | new fixture member: an async specialization beside a property of its name steps around it as the ordinary method does (MOP-D C12; the report row is gone) | none | intended (addition) |
+| `Measure`, `Describe`, `Echo` over `bool` and `string` on `CsmStdlibMeter`; `PinnedCellReader.ReadNint`, `ReadDouble`, `ReadString` | A module's conformance of `Bool`, and of `String` (a foreign non-trivial standard-library struct, whose conformances the parser dropped), now specializes; `echo(_:)` brings a scalar generic result back as itself (MOP-D C8, C9) | none | intended (addition) |
+| `CsmCrossConstraintStore` `Pick`, `PickFrom`, `LoadAsync`, `LoadFromAsync` | new fixture: siblings constrained to different protocols close to one signature over a key conforming to both, and the later one is named by its labels (MOP-D C3; the report row is gone) | none | intended (addition) |
+| A case-only sibling pair (`run` beside `Run`) | unchanged: the pair has no label or parameter type to name it by, and the overload-name gate forbids a numeric suffix, so the later member keeps its `DuplicateSignature` report row (MOP-D C4) | none | intended (row kept) |
+| `CsmDisposeOverloads`, `CsmDisposeBesideConcrete`, `CsmLaneSiblings`, `CsmAsyncFormerNameStore` | new fixture `Generics/CsmNameOwnership.swift` (`CsmNameOwnershipTests`): which member owns a former or a shared name | none | intended (addition) |
+| Case-by-index accessors of simple enums (83, for example `LogLevel.Critical`) | listed in the API manifest | none | listed, no surface change |
+| Members of constrained extensions bound as `…Extensions` classes (43) | listed in the API manifest | none | listed, no surface change |
+| Apple frameworks (the 15 the validation corpus binds, with their Mac Catalyst, macOS and tvOS runs), generated with the base generator and with this change from one input | `HMAC` specializations `Finalize` (8 per platform) became `FinalizeSwift`, and `MusicLibraryRequest` specializations `ResponseAsync` (7) became `GetResponseAsync`, each with its forwarder; 8 empty `…boolCsmExtensions` classes appear in AppIntents and RealityFoundation beside the existing empty `…nintCsmExtensions` and `…doubleCsmExtensions` ones; no other C# changes. The iOS manifests gain 186 entries and lose none: the 15 renamed members, 34 constrained-extension getters (StoreKit, RealityFoundation, WeatherKit) and 137 case-by-index accessors. RealityFoundation fails its compile with the same recovery non-convergence with and without this change. | none | additive-with-obsolete |
+| `From{Conformer}` factories of a generic initializer constrained to `Equatable` | unchanged: one factory per conformer the specializer knows, routed through the `@_cdecl` wrapper beside the direct initializer. The count grows linearly with the conformers, which is the surface a specialization promises. | none | intended (kept) |
+
 ## Release checkpoint on the candidate
 
 The second checkpoint packed one package set from `5ab97b23` on the `net10-xcode26` profile

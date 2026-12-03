@@ -2145,6 +2145,12 @@ namespace BindingsGeneration
                              foreignShape.Flags.HasFlag(TypeRecordFlags.RequiresMemoryManagement)))
                         {
                             _logger.LogInformation($"Skipping cross-module extension on non-frozen or non-trivial (RequiresMemoryManagement) foreign struct '{node.Name}' (canonical module: {node.ModuleName}) — only frozen value structs without managed payload are supported by the cross-module struct trampoline path.");
+                            // The members are not bound, but a conformance the extension declares to one
+                            // of this module's protocols is still the module's: keep it for the
+                            // concrete-specialization engine, which passes such a receiver by value.
+                            moduleDecl.ForeignTypeConformances.AddRange(
+                                BuildFilteredConformances(node, probeName)
+                                    .Where(c => string.Equals(c.Protocol.Module, moduleDecl.Name, StringComparison.Ordinal)));
                             RecordUnboundForeignReceiverChildren(
                                 node, probeName.ModuleQualifiedName, moduleDecl,
                                 $"it extends the foreign struct '{probeName.ModuleQualifiedName}', which is not a frozen "

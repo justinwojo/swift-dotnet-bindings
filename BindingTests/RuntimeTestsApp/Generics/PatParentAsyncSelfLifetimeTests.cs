@@ -43,7 +43,7 @@ public class PatParentAsyncSelfLifetimeTests : TestBase
         const int tag = 21;
         using var bag = Functions.MakeAsyncRefBagMockStringItem(tag);
         LifetimeTracker.AssertLiveCount(1, "the receiver's payload is live once its wrapper exists");
-        AssertEqual(tag, bag.PayloadTag(), "the receiver must read back the tag it was built with");
+        AssertEqual(tag, bag.GetPayloadTag(), "the receiver must read back the tag it was built with");
 
         Task<StringResponse> pending;
         ArmSuspension(tag);
@@ -198,7 +198,7 @@ public class PatParentAsyncSelfLifetimeTests : TestBase
             using var bag = Functions.MakeAsyncRefBagMockStringItem(i);
             var response = await WithTimeout(bag.RespondImmediatelyAsync(), DefaultAsyncTimeout);
             AssertEqual("ok", response.S.ToString(), "each awaited body must produce its payload");
-            AssertEqual(i, bag.PayloadTag(), "the receiver must survive its own async call intact");
+            AssertEqual(i, bag.GetPayloadTag(), "the receiver must survive its own async call intact");
         }
 
         LifetimeTracker.AssertLiveCount(0, "sixteen async calls must leave no receiver copy stranded");

@@ -798,6 +798,36 @@ public class ConcreteSpecializationEngineTests
     }
 
     /// <summary>
+    /// <c>extension String: P</c> in the bound module: the parser keeps no declaration for the
+    /// standard-library receiver, but records the conformance on the module, and the engine offers
+    /// String as a conformer the specialization passes as a C# <c>string</c>. A conformance of
+    /// another foreign type, or to another module's protocol, is not offered.
+    /// </summary>
+    [Fact]
+    public void IndexModuleConformances_ModuleDeclaredStringConformance_IsAUsableConformer()
+    {
+        var db = new ResolvingTypeDatabase();
+        var engine = new ConcreteSpecializationEngine(db);
+        var moduleDecl = CreateModuleWithConformer("TestLib", "TestLib.Own", "TestLib.Measurable");
+        var protocol = SwiftTypeName.FromModuleQualifiedName("TestLib.Measurable");
+        moduleDecl.ForeignTypeConformances.Add(new TypeConformance(
+            SwiftTypeName.FromModuleQualifiedName("Swift.String"), protocol, ProtocolConformanceDescriptor: string.Empty));
+        moduleDecl.ForeignTypeConformances.Add(new TypeConformance(
+            SwiftTypeName.FromModuleQualifiedName("Foundation.URL"), protocol, ProtocolConformanceDescriptor: string.Empty));
+        moduleDecl.ForeignTypeConformances.Add(new TypeConformance(
+            SwiftTypeName.FromModuleQualifiedName("Swift.String"),
+            SwiftTypeName.FromModuleQualifiedName("OtherLib.Measurable"), ProtocolConformanceDescriptor: string.Empty));
+
+        engine.IndexModuleConformances(moduleDecl);
+
+        var stringConformer = Assert.Single(engine.GetConformers(protocol), c => c.SwiftQualifiedName == "Swift.String");
+        Assert.Equal("string", stringConformer.CSharpType);
+        Assert.True(ConcreteSpecializationEngine.IsUsableConformerProjection(stringConformer));
+        Assert.DoesNotContain(engine.GetConformers(protocol), c => c.SwiftQualifiedName == "Foundation.URL");
+        Assert.Empty(engine.GetConformers(SwiftTypeName.FromModuleQualifiedName("OtherLib.Measurable")));
+    }
+
+    /// <summary>
     /// A generic parent's conformer no specialization can render is refused once, for every member of
     /// the parent, by the engine's parent filter. The refusal must reach the emission report's
     /// conformer rejections with the reason, beside the constraint rejections that filter records.

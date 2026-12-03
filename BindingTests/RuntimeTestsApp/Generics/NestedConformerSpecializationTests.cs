@@ -88,7 +88,7 @@ public class NestedConformerSpecializationTests : TestBase
             using var seed = new FlatKeyMaterial(tag: "f");
             using var box = KeyVaultBoxSwiftBindingsTestLib_FlatKeyMaterialCsmExtensions
                 .FromSwiftBindingsTestLibFlatKeyMaterial(seed);
-            AssertEqual("box[flat:f]", box.Describe(),
+            AssertEqual("box[flat:f]", box.GetDescribe(),
                 "KeyVaultBox<FlatKeyMaterial>.Describe extension");
         }
 
@@ -96,7 +96,7 @@ public class NestedConformerSpecializationTests : TestBase
             using var seed = new SwiftBindingsTestLib.KeyVault.VaultKey(tag: "v");
             using var box = KeyVaultBoxSwiftBindingsTestLib_KeyVault_VaultKeyCsmExtensions
                 .FromSwiftBindingsTestLibKeyVaultVaultKey(seed);
-            AssertEqual("box[vault:v]", box.Describe(),
+            AssertEqual("box[vault:v]", box.GetDescribe(),
                 "KeyVaultBox<KeyVault.VaultKey>.Describe extension");
         }
 
@@ -104,7 +104,7 @@ public class NestedConformerSpecializationTests : TestBase
             using var seed = new SwiftBindingsTestLib.KeyVault.Agreement.PublicKey(tag: "p");
             using var box = KeyVaultBoxSwiftBindingsTestLib_KeyVault_Agreement_PublicKeyCsmExtensions
                 .FromSwiftBindingsTestLibKeyVaultAgreementPublicKey(seed);
-            AssertEqual("box[agree-pub:p]", box.Describe(),
+            AssertEqual("box[agree-pub:p]", box.GetDescribe(),
                 "KeyVaultBox<KeyVault.Agreement.PublicKey>.Describe extension");
         }
     }
@@ -158,7 +158,7 @@ public class NestedConformerSpecializationTests : TestBase
         using var seed = new SwiftBindingsTestLib.CollisionVault.EntryInfo(tag: "c");
         using var box = KeyVaultBoxSwiftBindingsTestLib_CollisionVault_EntryCsmExtensions
             .FromSwiftBindingsTestLibCollisionVaultEntry(seed);
-        AssertEqual("box[collision-entry:c]", box.Describe(),
+        AssertEqual("box[collision-entry:c]", box.GetDescribe(),
             "KeyVaultBox<CollisionVault.EntryInfo>.Describe extension");
     }
 

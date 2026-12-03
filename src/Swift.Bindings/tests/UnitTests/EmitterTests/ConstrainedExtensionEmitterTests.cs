@@ -1803,6 +1803,60 @@ public class ConstrainedExtensionEmitterTests
     }
 
     /// <summary>
+    /// A closed constrained-extension member is public surface bound to its own wrapper, so the API
+    /// manifest lists it against that symbol: a method, the obsolete forwarder that keeps its former
+    /// name, and a static property.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EmitConstrainedExtensions_ClosedMembers_AreListedInTheApiManifest(bool isStatic)
+    {
+        var tdb = BuildEmissionTypeDatabase(extraTypes: null);
+        var enumDecl = CreateGenericEnumDecl("Wrapper", "T");
+        enumDecl.Methods.Add(CreateMethodWithConcreteConstraint(
+            "rank", "TestModule.ConcreteA", new NamedTypeSpec("Swift.Int"), isStatic));
+        enumDecl.Properties.Add(CreateStaticPropertyWithConstraint(
+            "level", "TestModule.ConcreteA", new NamedTypeSpec("Swift.Int32")));
+        var emissionContext = new ModuleEmissionContext();
+
+        ConstrainedExtensionEmitter.EmitConstrainedExtensions(
+            new CSharpWriter(new StringWriter()), new SwiftWriter(new StringWriter()), enumDecl, tdb, emissionContext,
+            NullLogger<ConstrainedExtensionEmitterTests>.Instance);
+
+        var self = isStatic ? "" : "this Wrapper<TestModule.ConcreteA>";
+        var entries = emissionContext.ApiManifestEntries;
+        Assert.Contains(entries, e => e.Key.EndsWith($".GetRank({self})", StringComparison.Ordinal)
+            && e.Value.StartsWith("SBW_CEMethod_", StringComparison.Ordinal));
+        Assert.Contains(entries, e => e.Key.EndsWith($".Rank({self})", StringComparison.Ordinal)
+            && e.Value.StartsWith("SBW_CEMethod_", StringComparison.Ordinal));
+        Assert.Contains(entries, e => e.Key.EndsWith(".Level", StringComparison.Ordinal)
+            && e.Value.StartsWith("SBW_CEGet_", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Two methods of one name that differ only by result (<c>rank() -&gt; Int</c> and
+    /// <c>rank() -&gt; Int32</c>) close to one wrapper identity, so only the first is emitted. The
+    /// second holds no name: the emitted one keeps its former spelling as a forwarder rather than
+    /// losing it to a member that is never declared.
+    /// </summary>
+    [Fact]
+    public void EmitConstrainedExtensions_MethodThatLosesItsWrapperClaim_HoldsNoName()
+    {
+        var enumDecl = CreateGenericEnumDecl("Wrapper", "T");
+        enumDecl.Methods.Add(CreateMethodWithConcreteConstraint(
+            "rank", "TestModule.ConcreteA", new NamedTypeSpec("Swift.Int"), isStatic: false));
+        enumDecl.Methods.Add(CreateMethodWithConcreteConstraint(
+            "rank", "TestModule.ConcreteA", new NamedTypeSpec("Swift.Int32"), isStatic: false));
+
+        var (csOutput, _) = RunEmitter(enumDecl);
+
+        Assert.Contains("public static nint GetRank(this Wrapper<TestModule.ConcreteA> self)", csOutput);
+        Assert.Contains("public static nint Rank(this Wrapper<TestModule.ConcreteA> self) => GetRank(self);", csOutput);
+        Assert.DoesNotContain("public static int ", csOutput);
+    }
+
+    /// <summary>
     /// A method whose name already is the shared one (a verb, or a void method) gets no forwarder,
     /// and neither does a keyword-named method: its wrapper never compiled before it took its Swift
     /// name, so its former name was never part of a binding.

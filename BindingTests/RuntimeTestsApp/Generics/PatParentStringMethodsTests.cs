@@ -42,21 +42,21 @@ public class PatParentStringMethodsTests : TestBase
         // Tag uses Utf8Slice alone. TagWithBonus crosses the same bridge with an additional Int32
         // and returns the computed length while also mutating self.
         using var bag = Functions.MakeTaggedBagStringTagger();
-        AssertEqual(0, bag.Length(), "StringTagger default length");
+        AssertEqual(0, bag.GetLength(), "StringTagger default length");
 
         using var hello = new SwiftString("hello");
         bag.Tag(hello);
-        AssertEqual(5, bag.Length(), "StringTagger length after Tag(hello)");
+        AssertEqual(5, bag.GetLength(), "StringTagger length after Tag(hello)");
         using var hi = new SwiftString("hi");
         bag.Tag(hi);
-        AssertEqual(2, bag.Length(), "StringTagger length after Tag(hi)");
+        AssertEqual(2, bag.GetLength(), "StringTagger length after Tag(hi)");
 
         using var abc = new SwiftString("abc");
         AssertEqual(13, bag.TagWithBonus(abc, 10), "StringTagger TagWithBonus(abc, 10) result");
-        AssertEqual(13, bag.Length(), "StringTagger length after TagWithBonus(abc, 10)");
+        AssertEqual(13, bag.GetLength(), "StringTagger length after TagWithBonus(abc, 10)");
         using var helloWorld = new SwiftString("hello world");
         AssertEqual(12, bag.TagWithBonus(helloWorld, 1), "StringTagger TagWithBonus(hello world, 1) result");
-        AssertEqual(12, bag.Length(), "StringTagger length after TagWithBonus(hello world, 1)");
+        AssertEqual(12, bag.GetLength(), "StringTagger length after TagWithBonus(hello world, 1)");
     }
 
     public void TestTaggedBagIntTagger_SecondConformerAdmitsUtf8SliceIndependently()
@@ -68,12 +68,12 @@ public class PatParentStringMethodsTests : TestBase
         // depends on the param's ABI category) and not coincidentally
         // gated on the conformer's own associated-type shape.
         using var bag = Functions.MakeTaggedBagIntTagger();
-        AssertEqual(0, bag.Length(), "IntTagger bag default length is 0");
+        AssertEqual(0, bag.GetLength(), "IntTagger bag default length is 0");
         bag.Tag(new SwiftString("test"));
-        AssertEqual(4, bag.Length(), "IntTagger bag length after Tag(\"test\") is 4");
+        AssertEqual(4, bag.GetLength(), "IntTagger bag length after Tag(\"test\") is 4");
         var ret = bag.TagWithBonus(new SwiftString("ok"), 100);
         AssertEqual(102, ret, "IntTagger TagWithBonus(\"ok\", 100) returns 102");
-        AssertEqual(102, bag.Length(), "IntTagger length after TagWithBonus is 102");
+        AssertEqual(102, bag.GetLength(), "IntTagger length after TagWithBonus is 102");
     }
 
     public void TestTaggedBag_CrossConformerInstancesAreIndependent()
@@ -85,8 +85,8 @@ public class PatParentStringMethodsTests : TestBase
         using var i = Functions.MakeTaggedBagIntTagger();
         s.Tag(new SwiftString("alpha"));
         i.Tag(new SwiftString("beta-gamma"));
-        AssertEqual(5, s.Length(), "StringTagger bag retains 5 independently");
-        AssertEqual(10, i.Length(), "IntTagger bag retains 10 independently");
+        AssertEqual(5, s.GetLength(), "StringTagger bag retains 5 independently");
+        AssertEqual(10, i.GetLength(), "IntTagger bag retains 10 independently");
     }
 
     public async Task TestTaggedBagStringTagger_MeasureAsyncWithUtf8SlicePassthrough()

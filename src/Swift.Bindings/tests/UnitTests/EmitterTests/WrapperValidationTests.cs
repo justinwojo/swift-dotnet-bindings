@@ -367,6 +367,31 @@ public class ParentModuleInternalGateTests
     }
 
     [Fact]
+    public void DeclinedMethodWithDebugParameter_LeavesNoDebugParameterShim()
+    {
+        // The member installs its debug-parameter shim before the async-closure gate declines it.
+        // The shim is written only for a member that is emitted, so nothing is left that no caller
+        // reaches.
+        var (module, typeDb) = XcframeworkEnv();
+        var parent = PublicClass("Host", module);
+        var method = MethodWithClosure("configure", parent, module, BaselineThrowingClosure());
+        method.CSSignature.Add(DebugFileParameter(module));
+        parent.Methods.Add(method);
+
+        var csOutput = new StringWriter();
+        var csWriter = new CSharpWriter(csOutput);
+        var swiftOutput = new StringWriter();
+        var handler = new MethodHandler(new Microsoft.Extensions.Logging.Abstractions.NullLogger<MethodHandler>());
+        handler.Emit(csWriter, new SwiftWriter(swiftOutput), new MethodEnvironment(method, typeDb),
+            new Conductor(new Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory()),
+            new TypeHandlerContext(null, new(), null, EmissionContext: new ModuleEmissionContext()));
+
+        Assert.Contains("unbridgeable async-throwing closure", csOutput.ToString());
+        Assert.DoesNotContain("DBG_", swiftOutput.ToString());
+        Assert.DoesNotContain("_dbg_", swiftOutput.ToString());
+    }
+
+    [Fact]
     public void HasUnbridgeableAsyncThrowingClosure_SyncMethod_NonThrowingBaseline_True()
     {
         var (module, typeDb) = XcframeworkEnv();

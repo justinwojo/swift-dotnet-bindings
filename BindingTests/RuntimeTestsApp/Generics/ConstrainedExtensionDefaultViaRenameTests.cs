@@ -64,7 +64,7 @@ public class ConstrainedExtensionDefaultViaRenameTests : TestBase
         // extension default's describe() routes through rawValue.describe(), which
         // prints "DefaultRawValue value=<n>". The `kind` we passed in is dropped by
         // MakeCursor — its value=3 is just to prove the parameter wiring round-trips.
-        AssertEqual("via:DefaultRawValue value=1", cursor.Describe(),
-            "DefaultedCursor<KindInfo>.Describe() routes through the constrained-extension default");
+        AssertEqual("via:DefaultRawValue value=1", cursor.GetDescribe(),
+            "DefaultedCursor<KindInfo>.GetDescribe() routes through the constrained-extension default");
     }
 }

@@ -197,6 +197,20 @@
       ]
     },
     {
+      "protocol": "SwiftBindingsTestLib.CsmCrossByName",
+      "conformers": [
+        { "swiftType": "SwiftBindingsTestLib.CsmCrossBothKey", "csharpType": "CsmCrossBothKey" },
+        { "swiftType": "SwiftBindingsTestLib.CsmCrossNameKey", "csharpType": "CsmCrossNameKey" }
+      ]
+    },
+    {
+      "protocol": "SwiftBindingsTestLib.CsmCrossByIndex",
+      "conformers": [
+        { "swiftType": "SwiftBindingsTestLib.CsmCrossBothKey", "csharpType": "CsmCrossBothKey" },
+        { "swiftType": "SwiftBindingsTestLib.CsmCrossIndexKey", "csharpType": "CsmCrossIndexKey" }
+      ]
+    },
+    {
       "protocol": "SwiftBindingsTestLib.ProtocolBag_Filterable",
       "conformers": [
         {

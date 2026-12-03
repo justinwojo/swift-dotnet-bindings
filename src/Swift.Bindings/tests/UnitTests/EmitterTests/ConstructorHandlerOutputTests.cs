@@ -648,6 +648,43 @@ public class ConstructorHandlerOutputTests
     }
 
     [Fact]
+    public void Emit_DeclinedConstructor_WithDebugParameter_LeavesNoDebugParameterShim()
+    {
+        // A failable class initializer with neither a constructor wrapper nor a thunk is declined
+        // after its debug-parameter shim is installed. The shim is written only for an initializer
+        // that is emitted, so the declined one leaves nothing no caller reaches.
+        var typeDatabase = CreateTypeDatabase();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var parentDecl = CreateClassDecl("Logger", moduleDecl, typeDatabase);
+        var constructor = CreateConstructorDeclForClass(
+            "init",
+            parentDecl,
+            moduleDecl,
+            isFailable: true,
+            parameters: new List<ArgumentDecl>
+            {
+                CreateArgument("seed", new NamedTypeSpec("Swift.Int"), moduleDecl),
+                new ArgumentDecl
+                {
+                    SwiftTypeSpec = new NamedTypeSpec("Swift.StaticString"),
+                    Name = "file",
+                    PrivateName = "file",
+                    HasDefaultArg = true,
+                    IsInOut = false,
+                    IsGeneric = false,
+                    ParentDecl = null,
+                    ModuleDecl = moduleDecl
+                },
+            });
+
+        var (csOutput, swiftOutput) = EmitConstructor(constructor, typeDatabase);
+
+        Assert.Contains("failable class initializer without a @_cdecl wrapper", csOutput);
+        Assert.DoesNotContain("DBG_", swiftOutput);
+        Assert.DoesNotContain("_dbg_", swiftOutput);
+    }
+
+    [Fact]
     public void Emit_ConventionCConstructorOverloads_EachKeepsItsOwnCallbackSlot()
     {
         // Two initializers of one class that both take a C callback under the same label. Each

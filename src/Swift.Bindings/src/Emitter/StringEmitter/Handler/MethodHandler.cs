@@ -452,7 +452,6 @@ namespace BindingsGeneration
                 if (methodEnv.MethodDecl.CSSignature.Skip(1).Any(methodEnv.ClosureHandler.IsClosure))
                     methodEnv.MethodDecl.HasClosureParams = true;
             }
-            MethodHandler.WriteDebugParamShimUnlessClaimed(swiftWriter, methodEnv, writeDebugParamShim);
 
             // Variadic constructors cannot be wrapped by @_cdecl: Swift represents T...
             // as Array<T> in ABI JSON, but the Swift call site `Type(values: arr)` is
@@ -848,6 +847,11 @@ namespace BindingsGeneration
                 return;
             }
 
+            // The debug-parameter shim is written only now: every gate that can still decline the
+            // initializer has passed, and the route that calls it is settled (a later @_cdecl
+            // promotion or a native thunk that fell back changes whether anything reaches the shim).
+            MethodHandler.WriteDebugParamShimUnlessClaimed(swiftWriter, methodEnv, writeDebugParamShim);
+
             // C2: Emit Swift typed error extractor for ALL throwing constructors
             // (covers both failable EmitFailableFactory and non-failable EmitConstructor paths)
             wrapperEmitter.EmitTypedErrorExtractor(swiftWriter);
@@ -1238,7 +1242,8 @@ namespace BindingsGeneration
     /// installed, unless a constructor route has claimed the initializer: the native thunk branches to
     /// the initializer's own symbol and the <c>@_cdecl</c> constructor wrapper calls it by name, leaving
     /// the debug parameters to Swift, so neither reaches the shim and writing it would ship dead code.
-    /// A method's shim is always written; its <c>@_cdecl</c> wrapper calls the shim.
+    /// A method's shim is always written; its <c>@_cdecl</c> wrapper calls the shim. Callers write it
+    /// only once the member is past every gate that can still decline it, with its route settled.
     /// </summary>
     internal static void WriteDebugParamShimUnlessClaimed(SwiftWriter swiftWriter, MethodEnvironment methodEnv, Action<SwiftWriter>? writeDebugParamShim)
     {
@@ -1525,7 +1530,6 @@ namespace BindingsGeneration
                 if (methodEnv.MethodDecl.CSSignature.Skip(1).Any(methodEnv.ClosureHandler.IsClosure))
                     methodEnv.MethodDecl.HasClosureParams = true;
             }
-            WriteDebugParamShimUnlessClaimed(swiftWriter, methodEnv, writeDebugParamShim);
 
             // Debug param + @_cdecl: check if the debug-param-wrapped method qualifies for @_cdecl.
             // EmitDebugParamWrapper already set UsesWrapperLibrary=true which blocks ShouldEmitWrapper,
@@ -2070,6 +2074,11 @@ namespace BindingsGeneration
                         context.GetEmissionContext().IncrementWrapperSkipReason(skipReason);
                 }
             }
+
+            // The debug-parameter shim is written only now, past every gate that can still decline
+            // the member (an async closure no bridge carries, a placeholder signature, …) and once
+            // the route that calls it is settled, so a declined member leaves no shim nothing calls.
+            WriteDebugParamShimUnlessClaimed(swiftWriter, methodEnv, writeDebugParamShim);
 
             // Emit Swift @_cdecl method wrapper AFTER signature validation, BEFORE WrapperEmitter.
             // Only for standard method wrappers — closure, optional-pointer, and async paths

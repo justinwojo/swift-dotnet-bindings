@@ -48,9 +48,9 @@ public class ConstrainedGenericUIKitTransitionTests : TestBase
         using var box = MakeBox(13);
         for (int i = 0; i < 5; i++)
         {
-            using var font = box.Font();
+            using var font = box.GetFont();
             AssertApproxEqual(13.0, (double)font.PointSize, 0.0001, $"font() returns the font Swift built (call {i})");
-            using var path = box.Path();
+            using var path = box.GetPath();
             AssertApproxEqual(13.0, (double)path.Bounds.Width, 0.0001, $"path() returns the path Swift built (call {i})");
         }
     }

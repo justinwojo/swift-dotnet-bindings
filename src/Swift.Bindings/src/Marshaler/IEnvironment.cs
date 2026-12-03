@@ -396,6 +396,13 @@ namespace BindingsGeneration
         }
 
         /// <summary>
+        /// The name a concrete specialization of a generic method emitted under before it took the
+        /// shared method name, set by the specialization emitter when that name differs and no other
+        /// declaration holds it; the only spelling <see cref="LegacyCSharpNames"/> keeps for it.
+        /// </summary>
+        internal string? CsmLegacyCSharpName { get; set; }
+
+        /// <summary>
         /// The spellings a member emitted under before a rename, each kept as an obsolete forwarder.
         /// A keyword-renamed extension default (<see cref="KeywordRenamedSwiftName"/>) keeps what it
         /// emitted as from its Swift name: its own name and, for a reduced-arity overload, the
@@ -409,6 +416,11 @@ namespace BindingsGeneration
         {
             get
             {
+                // A concrete specialization knows its own former name (CsmLegacyCSharpName).
+                if (CsmLegacyCSharpName is { } specializationLegacy)
+                    return string.Equals(specializationLegacy, CSharpMethodName, StringComparison.Ordinal)
+                        ? Array.Empty<string>()
+                        : new[] { specializationLegacy };
                 if (KeywordSpelledExtensionDefaultName is not { } swiftName)
                 {
                     var legacy = new List<string>();

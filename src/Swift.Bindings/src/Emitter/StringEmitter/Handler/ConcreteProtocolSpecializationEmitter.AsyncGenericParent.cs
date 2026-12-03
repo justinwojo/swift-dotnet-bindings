@@ -185,8 +185,20 @@ public static partial class ConcreteProtocolSpecializationEmitter
         return true;
     }
 
-    /// <summary>The C# name a parent-only async specialization declares for a Swift base name.</summary>
-    private static string ParentOnlyAsyncMemberName(string nameInput) => NameProvider.ToPascalCase(nameInput) + "Async";
+    /// <summary>
+    /// The C# name a parent-only async specialization declares for a Swift base name: the shared
+    /// method name (<see cref="NameProvider.GetPublicMethodName(in PublicMethodNameContext)"/>), as
+    /// the open-generic member and the method-generic async lane name it. The extension class holds
+    /// no properties, so there is nothing of the parent's to step around.
+    /// </summary>
+    private static string ParentOnlyAsyncMemberName(MethodDecl method, string nameInput)
+        => NameProvider.GetPublicMethodName(PublicMethodNameContext.ForMethod(method, siblingPropertyNames: null) with { MethodName = nameInput });
+
+    /// <summary>
+    /// The name a parent-only async specialization emitted under before it took the shared method
+    /// name: its Swift base name in PascalCase with <c>Async</c> appended.
+    /// </summary>
+    private static string LegacyParentOnlyAsyncMemberName(string nameInput) => NameProvider.ToPascalCase(nameInput) + "Async";
 
     /// <summary>
     /// The C# parameter types of a parent-only async specialization: every admitted parameter is a
@@ -214,12 +226,19 @@ public static partial class ConcreteProtocolSpecializationEmitter
         (ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)[] pairing,
         ITypeDatabase typeDatabase,
         string moduleName,
-        ConcreteSpecializationEngine? engine)
+        ConcreteSpecializationEngine? engine,
+        out IReadOnlyDictionary<MethodDecl, OverloadNameAssignment> familyAssignments,
+        bool formerNames = false)
     {
-        static string ProjectedKey(MethodDecl member, string nameInput)
-            => ParentOnlyAsyncMemberName(nameInput) + "(" + ParentOnlyAsyncParameterTypes(member) + ")";
+        // formerNames resolves the family under the names its members emitted under before they
+        // took the shared method name, so a renamed member's forwarder keeps the exact name the
+        // ladder gave it then.
+        string MemberName(MethodDecl member, string nameInput)
+            => formerNames ? LegacyParentOnlyAsyncMemberName(nameInput) : ParentOnlyAsyncMemberName(member, nameInput);
+        string ProjectedKey(MethodDecl member, string nameInput)
+            => MemberName(member, nameInput) + "(" + ParentOnlyAsyncParameterTypes(member) + ")";
 
-        var familyKey = ProjectedKey(method, method.Name) + "#"
+        var familyKey = (formerNames ? "former#" : "") + ProjectedKey(method, method.Name) + "#"
             + string.Join("|", pairing.Select(p => p.Param.GenericParam.TypeName + "=" + p.Conformer.SwiftQualifiedName));
         var memo = s_parentOnlyAsyncFamilyAssignments.GetValue(parentTypeDecl,
             _ => new Dictionary<string, Dictionary<MethodDecl, OverloadNameAssignment>>(StringComparer.Ordinal));
@@ -246,13 +265,14 @@ public static partial class ConcreteProtocolSpecializationEmitter
                 assignments = OverloadNameDisambiguator.Resolve(
                     scope,
                     ProjectedKey,
-                    m => ParentOnlyAsyncMemberName(m.Name),
+                    m => MemberName(m, m.Name),
                     // The first-declared member keeps the name it had before its siblings were
                     // named apart, as on the sync and method-generic async lanes.
                     bareNameOwner: contested => contested[0]);
                 memo[familyKey] = assignments;
             }
         }
+        familyAssignments = assignments;
         var assignment = assignments.TryGetValue(method, out var a) ? a : OverloadNameAssignment.Natural;
         if (!assignment.IsRefused)
             return (assignment.NameInput ?? method.Name, null);
@@ -337,18 +357,18 @@ public static partial class ConcreteProtocolSpecializationEmitter
         // into the same extension class (ResolveParentOnlyAsyncNameInput): `describe(by:)` and
         // `describe(from:)` both close to `DescribeAsync(string)`, so the later one takes the name
         // its label gives it rather than being withheld.
-        var naming = ResolveParentOnlyAsyncNameInput(method, parentTypeDecl, pairing, typeDatabase, moduleName, engine);
+        var naming = ResolveParentOnlyAsyncNameInput(method, parentTypeDecl, pairing, typeDatabase, moduleName, engine, out var familyNames);
         var paramSig = ParentOnlyAsyncParameterTypes(method);
         if (naming.NameInput is null)
         {
             RecordDuplicateSpecializationSignature(
                 method, parentTypeDecl, pairing, surfaceOwner,
-                $"{ParentOnlyAsyncMemberName(method.Name)}({paramSig.Replace(",", ", ")})",
+                $"{ParentOnlyAsyncMemberName(method, method.Name)}({paramSig.Replace(",", ", ")})",
                 $"a specialization of {SwiftOverloadCallPinning.Describe(naming.Contested!)}, and no argument label or parameter type names the two apart",
                 logger);
             return false;
         }
-        var csMethodName = ParentOnlyAsyncMemberName(naming.NameInput);
+        var csMethodName = ParentOnlyAsyncMemberName(method, naming.NameInput);
         var sigKey = $"async|{csMethodName}|{paramSig}";
         if (!emittedSignatures.TryClaim(sigKey, DescribeCsmSpecialization(method, pairing), out var signatureHolder))
         {
@@ -357,6 +377,19 @@ public static partial class ConcreteProtocolSpecializationEmitter
                 $"{csMethodName}({paramSig.Replace(",", ", ")})", signatureHolder, logger);
             return false;
         }
+        // The name it emitted under before it took the shared method name stays as an obsolete
+        // forwarder, unless another declaration owns that name, a sibling the ladder renamed now
+        // declares it, or the name ladder of the time refused this member.
+        var formerNaming = ResolveParentOnlyAsyncNameInput(method, parentTypeDecl, pairing, typeDatabase, moduleName, engine, out _, formerNames: true);
+        string? legacyCsMethodName = formerNaming.NameInput is { } formerInput ? LegacyParentOnlyAsyncMemberName(formerInput) : null;
+        if (legacyCsMethodName is null
+            || string.Equals(legacyCsMethodName, csMethodName, StringComparison.Ordinal)
+            || familyNames.Any(kv => !ReferenceEquals(kv.Key, method) && kv.Value.NameInput is { } siblingInput
+                && string.Equals(ParentOnlyAsyncMemberName(kv.Key, siblingInput), legacyCsMethodName, StringComparison.Ordinal))
+            || LegacyNameHeldByAnotherMember(method, parentTypeDecl, legacyCsMethodName, siblingMemberNames: null)
+            || !emittedSignatures.TryClaim($"async|{legacyCsMethodName}|{paramSig}",
+                DescribeCsmSpecialization(method, pairing) + " (former name)", out _))
+            legacyCsMethodName = null;
 
         // Wrapper-symbol registry guard. Same `SBW_CSM_` prefix as the sync path, but the
         // `_async` suffix on the hash seed + symbol means a sync and async wrapper for the
@@ -462,7 +495,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
             csWriter, method, parentCsName, returnCsType,
             cdeclSymbol, csMethodName, wrapperLibPath, throws,
             mergedAvailability, parentTypeDecl, typeDatabase, emissionContext, returnIsBlittable, isVoid,
-            pairing, extensionClassName);
+            pairing, extensionClassName, legacyCsMethodName);
 
         method.MarkEmitted();
 
@@ -903,7 +936,8 @@ public static partial class ConcreteProtocolSpecializationEmitter
         bool returnIsBlittable,
         bool isVoid,
         (ConcreteSpecializationEngine.SpecializableParam Param, ConcreteSpecializationEngine.ConcreteConformer Conformer)[] pairing,
-        string? extensionClassName)
+        string? extensionClassName,
+        string? legacyCsMethodName)
     {
         // Void shape: a non-generic TaskCompletionSource/Task, a context-only success
         // completion callback, and NO result buffer (no alloc, no marshal, no free). The
@@ -1419,5 +1453,11 @@ public static partial class ConcreteProtocolSpecializationEmitter
         csWriter.WriteLine($"return {tcsName}.Task;");
         csWriter.Indent--;
         csWriter.WriteLine("}");
+
+        if (legacyCsMethodName != null)
+        {
+            EmitLegacyNameForwarder(csWriter, method, parentTypeDecl, extensionClassName, csMethodName, legacyCsMethodName,
+                $"public static {taskType}", publicParams, cdeclSymbol, emissionContext, mergedAvailability, typeDatabase);
+        }
     }
 }

@@ -104,6 +104,15 @@ namespace BindingsGeneration
         public ConformanceGraph ConformanceGraph { get; set; } = new();
 
         /// <summary>
+        /// Conformances this module declares to its own protocols on a foreign type the parser keeps
+        /// no declaration for (<c>extension String: P</c>: a standard-library struct that is not a
+        /// trivial value, so the extension members on it are not bound). The conformance is still
+        /// the module's own, so the concrete-specialization engine indexes it beside those of the
+        /// module's types.
+        /// </summary>
+        public List<TypeConformance> ForeignTypeConformances { get; } = new();
+
+        /// <summary>
         /// ProtocolDecls parsed from <c>--framework-dependency</c> modules, keyed by the
         /// dependency module's name. Lets the bound module's EveryProtocol emission reach
         /// the full member list of cross-module parent protocols when the bound module's

@@ -35,10 +35,10 @@ public class PatParentCtorWithArgTests : TestBase
         // Both closed factory overloads dispatch through SBW_CSM_..._init_*.
         // Length witnesses the string and, for the mixed String + Int32 route, the bonus.
         using var single = KeyedBagStringKeyTagCsmExtensions.FromStringKeyTag("alpha");
-        AssertEqual(5, single.Length(), "FromStringKeyTag(\"alpha\") seedLength is 5");
+        AssertEqual(5, single.GetLength(), "FromStringKeyTag(\"alpha\") seedLength is 5");
 
         using var withBonus = KeyedBagStringKeyTagCsmExtensions.FromStringKeyTag("alpha", 7);
-        AssertEqual(12, withBonus.Length(), "FromStringKeyTag(\"alpha\", 7) length is 12");
+        AssertEqual(12, withBonus.GetLength(), "FromStringKeyTag(\"alpha\", 7) length is 12");
     }
 
     public void TestKeyedBagIntKeyTag_SecondConformerEmitsIndependently()
@@ -48,7 +48,7 @@ public class PatParentCtorWithArgTests : TestBase
         // independently of the StringKeyTag specialization. Each closed
         // conformer's ctor must dispatch to its own @_cdecl wrapper.
         using var bag = KeyedBagIntKeyTagCsmExtensions.FromIntKeyTag("beta", 4);
-        AssertEqual(8, bag.Length(), "FromIntKeyTag(\"beta\", 4) length() is 8");
+        AssertEqual(8, bag.GetLength(), "FromIntKeyTag(\"beta\", 4) length() is 8");
     }
 
     public void TestKeyedBag_CrossConformerInstancesAreIndependent()
@@ -59,8 +59,8 @@ public class PatParentCtorWithArgTests : TestBase
         // conformers' factories could share a stale specialization payload.
         using var s = KeyedBagStringKeyTagCsmExtensions.FromStringKeyTag("xx", 1);
         using var i = KeyedBagIntKeyTagCsmExtensions.FromIntKeyTag("yyyy", 2);
-        AssertEqual(3, s.Length(), "StringKeyTag bag length() is 3");
-        AssertEqual(6, i.Length(), "IntKeyTag bag length() is 6");
+        AssertEqual(3, s.GetLength(), "StringKeyTag bag length() is 3");
+        AssertEqual(6, i.GetLength(), "IntKeyTag bag length() is 6");
     }
 
     public void TestKeyedBag_MultipleInstancesPerConformerAreInstanceLocal()
@@ -70,7 +70,7 @@ public class PatParentCtorWithArgTests : TestBase
         // CSM ctor wrapper, not return aliased storage.
         using var a = KeyedBagStringKeyTagCsmExtensions.FromStringKeyTag("abc");
         using var b = KeyedBagStringKeyTagCsmExtensions.FromStringKeyTag("longer");
-        AssertEqual(3, a.Length(), "Instance A length() is 3");
-        AssertEqual(6, b.Length(), "Instance B length() is 6");
+        AssertEqual(3, a.GetLength(), "Instance A length() is 3");
+        AssertEqual(6, b.GetLength(), "Instance B length() is 6");
     }
 }

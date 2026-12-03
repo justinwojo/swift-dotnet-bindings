@@ -164,9 +164,9 @@ public class CsmClaimKeyTests
         var load = BuildSort(store, "from", "ascending", "$sStore4load") with { Name = "load", IsAsync = true };
         var asyncLoadFrom = BuildSort(store, "from", "ascending", "$sStore13asyncLoadFrom") with { Name = "asyncLoadFrom", IsAsync = true };
 
-        Assert.Equal("LoadFromAsync", ConcreteProtocolSpecializationEmitter.AsyncMemberName(asyncLoadFrom, null));
-        Assert.Equal("LoadFromAsync", ConcreteProtocolSpecializationEmitter.AsyncMemberName(load, "LoadFrom"));
-        Assert.Equal("LoadAsync", ConcreteProtocolSpecializationEmitter.AsyncMemberName(load, null));
+        Assert.Equal("LoadFromAsync", ConcreteProtocolSpecializationEmitter.AsyncMemberName(asyncLoadFrom, null, null));
+        Assert.Equal("LoadFromAsync", ConcreteProtocolSpecializationEmitter.AsyncMemberName(load, "LoadFrom", null));
+        Assert.Equal("LoadAsync", ConcreteProtocolSpecializationEmitter.AsyncMemberName(load, null, null));
     }
 
     [Fact]
@@ -178,11 +178,270 @@ public class CsmClaimKeyTests
         var loadFrom = BuildSort(store, "by", "ascending", "$sStore8loadFrom") with { Name = "loadFrom", IsAsync = true };
         var shouty = BuildSort(store, "from", "ascending", "$sStore15ASYNC_LOAD_FROM") with { Name = "ASYNC_LOAD_FROM", IsAsync = true };
 
-        Assert.StartsWith(ConcreteProtocolSpecializationEmitter.AsyncMemberName(shouty, null) + "(",
-            ConcreteProtocolSpecializationEmitter.AsyncProjectedKey(shouty, shouty.Name, "K"));
+        Assert.StartsWith(ConcreteProtocolSpecializationEmitter.AsyncMemberName(shouty, null, null) + "(",
+            ConcreteProtocolSpecializationEmitter.AsyncProjectedKey(shouty, shouty.Name, "K", null));
         Assert.NotEqual(
-            ConcreteProtocolSpecializationEmitter.AsyncProjectedKey(loadFrom, loadFrom.Name, "K"),
-            ConcreteProtocolSpecializationEmitter.AsyncProjectedKey(shouty, shouty.Name, "K"));
+            ConcreteProtocolSpecializationEmitter.AsyncProjectedKey(loadFrom, loadFrom.Name, "K", null),
+            ConcreteProtocolSpecializationEmitter.AsyncProjectedKey(shouty, shouty.Name, "K", null));
+    }
+
+    // ---- Shared method naming -----------------------------------------------------------------
+
+    [Fact]
+    public void CsmMethodName_IsTheSharedMethodName_WithTheFormerNameKeptForAForwarder()
+    {
+        // dispose(_:) is DisposeSwift wherever the shared naming function names it (the generic
+        // method, its trim overloads); its specializations emitted it as Dispose before.
+        var store = BuildParent("Store");
+        var dispose = BuildSort(store, "by", "ascending", "$sStore7dispose") with { Name = "dispose" };
+        store.Methods[^1] = dispose;
+
+        var (name, legacy) = ConcreteProtocolSpecializationEmitter.CsmMethodNames(
+            dispose, store, dispose.Name, new HashSet<string>(), isExtension: false);
+
+        Assert.Equal(NameProvider.GetPublicMethodName(PublicMethodNameContext.ForMethod(dispose, new HashSet<string>())), name);
+        Assert.Equal("DisposeSwift", name);
+        Assert.Equal("Dispose", legacy);
+    }
+
+    [Fact]
+    public void CsmMethodName_AGetterShapedMember_TakesTheGetPrefixItsGenericMethodHas()
+    {
+        var store = BuildParent("Store");
+        var total = BuildNullary(store, "total", "$sStore5total");
+
+        var (name, legacy) = ConcreteProtocolSpecializationEmitter.CsmMethodNames(
+            total, store, total.Name, new HashSet<string>(), isExtension: false);
+
+        Assert.Equal("GetTotal", name);
+        Assert.Equal("Total", legacy);
+    }
+
+    [Fact]
+    public void CsmMethodName_YieldsTheSharedNameToAMethodSpelledThatWay()
+    {
+        // disposeSwift(by:ascending:) owns DisposeSwift with two parameters, so
+        // dispose(by:ascending:)'s specialization keeps Dispose.
+        var store = BuildParent("Store");
+        var dispose = BuildSort(store, "by", "ascending", "$sStore7dispose") with { Name = "dispose" };
+        store.Methods[^1] = dispose;
+        var disposeSwift = BuildSort(store, "by", "ascending", "$sStore12disposeSwift") with { Name = "disposeSwift" };
+        store.Methods[^1] = disposeSwift;
+
+        var (name, legacy) = ConcreteProtocolSpecializationEmitter.CsmMethodNames(
+            dispose, store, dispose.Name, new HashSet<string>(), isExtension: false);
+
+        Assert.Equal("Dispose", name);
+        Assert.Null(legacy);
+    }
+
+    [Fact]
+    public void CsmMethodName_AMethodOfAnotherParameterCountSpelledTheSharedName_DoesNotKeepItFromTheSpecialization()
+    {
+        // disposeSwift() declares DisposeSwift() with no parameters; C# overloads it with the
+        // two-parameter DisposeSwift the specialization of dispose(by:ascending:) declares.
+        var store = BuildParent("Store");
+        var dispose = BuildSort(store, "by", "ascending", "$sStore7dispose") with { Name = "dispose" };
+        store.Methods[^1] = dispose;
+        BuildNullary(store, "disposeSwift", "$sStore12disposeSwift");
+
+        var (name, legacy) = ConcreteProtocolSpecializationEmitter.CsmMethodNames(
+            dispose, store, dispose.Name, new HashSet<string>(), isExtension: false);
+
+        Assert.Equal("DisposeSwift", name);
+        Assert.Equal("Dispose", legacy);
+    }
+
+    [Fact]
+    public void CsmMethodName_TheFormerName_IsTheOneMovedOffAProperty()
+    {
+        // A property spelled Total moved the specialization's own name to TotalMethod before; that
+        // is the name its forwarder keeps.
+        var store = BuildParent("Store");
+        var total = BuildNullary(store, "total", "$sStore5total");
+        var siblings = new HashSet<string> { "Total" };
+
+        Assert.True(ConcreteProtocolSpecializationEmitter.LegacyNameHeldByAnotherMember(total, store, "Total", siblings));
+        var (name, legacy) = ConcreteProtocolSpecializationEmitter.CsmMethodNames(total, store, total.Name, siblings, isExtension: false);
+        Assert.Equal(NameProvider.GetPublicMethodName(PublicMethodNameContext.ForMethod(total, siblings)), name);
+        Assert.Equal("TotalMethod", legacy);
+    }
+
+    [Fact]
+    public void CsmMethodName_NeverForwardsFromANameAnotherMethodOfItsArityOwns()
+    {
+        // dispose(using:ascending:) is also Dispose with two parameters, so dispose(by:ascending:)'s
+        // specialization gives up its former name rather than forward under a name and arity
+        // another Swift declaration declares.
+        var store = BuildParent("Store");
+        var by = BuildSort(store, "by", "ascending", "$sStore7dispose2by") with { Name = "dispose" };
+        store.Methods[^1] = by;
+        var usingLabel = BuildSort(store, "using", "ascending", "$sStore7dispose5using") with { Name = "dispose" };
+        store.Methods[^1] = usingLabel;
+
+        var (name, legacy) = ConcreteProtocolSpecializationEmitter.CsmMethodNames(by, store, by.Name, new HashSet<string>(), isExtension: false);
+        Assert.Equal("DisposeSwift", name);
+        Assert.Null(legacy);
+    }
+
+    [Fact]
+    public void CsmMethodName_AnOverloadOfAnotherArity_DoesNotHoldTheFormerName()
+    {
+        // total() declared Total beside total(by:ascending:)'s Total before; they cannot collide, so
+        // the nullary specialization keeps Total as its forwarder.
+        var store = BuildParent("Store");
+        var total = BuildNullary(store, "total", "$sStore5total");
+        var sorted = BuildSort(store, "by", "ascending", "$sStore5total2by") with { Name = "total" };
+        store.Methods[^1] = sorted;
+
+        var (name, legacy) = ConcreteProtocolSpecializationEmitter.CsmMethodNames(total, store, total.Name, new HashSet<string>(), isExtension: false);
+        Assert.Equal("GetTotal", name);
+        Assert.Equal("Total", legacy);
+    }
+
+    [Fact]
+    public void CsmMethodName_AMethodOutsideThePublicInterface_HoldsNoName()
+    {
+        // An SPI or module-internal disposeSwift(by:ascending:) is never emitted, so it does not
+        // keep DisposeSwift from dispose(by:ascending:)'s specialization.
+        foreach (var hidden in new System.Action<MethodDecl>[] { m => m.IsSpiProtected = true, m => m.IsModuleInternal = true })
+        {
+            var store = BuildParent("Store");
+            var dispose = BuildSort(store, "by", "ascending", "$sStore7dispose") with { Name = "dispose" };
+            store.Methods[^1] = dispose;
+            var disposeSwift = BuildSort(store, "by", "ascending", "$sStore12disposeSwift") with { Name = "disposeSwift" };
+            hidden(disposeSwift);
+            store.Methods[^1] = disposeSwift;
+
+            var (name, legacy) = ConcreteProtocolSpecializationEmitter.CsmMethodNames(
+                dispose, store, dispose.Name, new HashSet<string>(), isExtension: false);
+
+            Assert.Equal("DisposeSwift", name);
+            Assert.Equal("Dispose", legacy);
+        }
+    }
+
+    [Fact]
+    public void LegacyName_AnAsyncSibling_HoldsOnlyTheAsyncNameItEmits()
+    {
+        // An async dispose(using:ascending:) declares DisposeSwiftAsync with a trailing
+        // CancellationToken, so it never holds the synchronous specialization's former Dispose.
+        var store = BuildParent("Store");
+        var dispose = BuildSort(store, "by", "ascending", "$sStore7dispose2by") with { Name = "dispose" };
+        store.Methods[^1] = dispose;
+        var asyncDispose = BuildSort(store, "using", "ascending", "$sStore7dispose5using") with { Name = "dispose", IsAsync = true };
+        store.Methods[^1] = asyncDispose;
+
+        Assert.False(ConcreteProtocolSpecializationEmitter.LegacyNameHeldByAnotherMember(
+            dispose, store, "Dispose", new HashSet<string>()));
+        var (_, legacy) = ConcreteProtocolSpecializationEmitter.CsmMethodNames(dispose, store, dispose.Name, new HashSet<string>(), isExtension: false);
+        Assert.Equal("Dispose", legacy);
+
+        // An async specialization's former name is held by the async sibling that emits under it.
+        var asyncLoad = BuildSort(store, "by", "ascending", "$sStore4load2by") with { Name = "load", IsAsync = true };
+        store.Methods[^1] = asyncLoad;
+        var asyncLoadSibling = BuildSort(store, "from", "ascending", "$sStore4load4from") with { Name = "load", IsAsync = true };
+        store.Methods[^1] = asyncLoadSibling;
+        Assert.True(ConcreteProtocolSpecializationEmitter.LegacyNameHeldByAnotherMember(
+            asyncLoad, store, "LoadAsync", new HashSet<string>()));
+        Assert.False(ConcreteProtocolSpecializationEmitter.LegacyNameHeldByAnotherMember(
+            asyncLoad, store, "Load", new HashSet<string>()));
+
+        // describeAsync(_:ascending:) declares DescribeAsync, never DescribeAsyncAsync, so it does
+        // not hold the former name of describeAsync's specialization.
+        var describe = BuildSort(store, "by", "ascending", "$sStore13describeAsync2by") with { Name = "describeAsync", IsAsync = true };
+        store.Methods[^1] = describe;
+        var describeSibling = BuildSort(store, "from", "ascending", "$sStore13describeAsync4from") with
+        {
+            Name = "describeAsync", IsAsync = true, GenericParameters = new List<GenericArgumentDecl>(),
+        };
+        store.Methods[^1] = describeSibling;
+        Assert.False(ConcreteProtocolSpecializationEmitter.LegacyNameHeldByAnotherMember(
+            describe, store, "DescribeAsyncAsync", new HashSet<string>()));
+    }
+
+    [Fact]
+    public void SharedMethodName_TheInheritedNameRename_StepsOffAProperty()
+    {
+        // dispose(_:) takes DisposeSwift off the inherited Dispose(); a disposeSwift property owns
+        // that name, so the method moves off it as off any property.
+        var name = NameProvider.GetPublicMethodName(new PublicMethodNameContext(
+            "dispose", false, false, new HashSet<string> { "DisposeSwift" }, false, null, 1, false));
+        Assert.NotEqual("DisposeSwift", name);
+        Assert.NotEqual("Dispose", name);
+        Assert.Equal("DisposeSwift", NameProvider.GetPublicMethodName(new PublicMethodNameContext(
+            "dispose", false, false, new HashSet<string>(), false, null, 1, false)));
+    }
+
+    // ---- Signature keys --------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("global::TestModule.Album", "Album")]
+    [InlineData("TestModule.Album", "Album")]
+    [InlineData("Album", "Album")]
+    [InlineData("SwiftArray<global::TestModule.Album>", "SwiftArray<Album>")]
+    [InlineData("OtherTestModule.Album", "OtherTestModule.Album")]
+    [InlineData("Other.TestModule.Album", "Other.TestModule.Album")]
+    [InlineData("global::Swift.Foundation.Data", "Swift.Foundation.Data")]
+    public void SignatureKeyType_SpellsOneTypeOneWay(string spelled, string canonical)
+        => Assert.Equal(canonical, ConcreteProtocolSpecializationEmitter.CanonicalSignatureKeyType(spelled, "TestModule"));
+
+    [Fact]
+    public void Seed_KeysAnOrdinaryParameterAsTheTypeItsMethodDeclares()
+    {
+        // dispose(with: Data) declares DisposeSwift(byte[]), the signature a [UInt8] specialization
+        // of dispose<D: DataProtocol>(by:) declares too, so the seed must claim it under byte[].
+        var store = BuildParent("Store");
+        var dispose = BuildNullary(store, "dispose", "$sStore7dispose4with");
+        dispose.CSSignature.Add(new ArgumentDecl
+        {
+            SwiftTypeSpec = new NamedTypeSpec("Foundation.Data"), Name = "with", PrivateName = "data",
+            IsInOut = false, IsGeneric = false, ParentDecl = null, ModuleDecl = null,
+        });
+
+        var keys = ConcreteProtocolSpecializationEmitter.BuildCSharpSignatureKeysForNonGeneric(
+            "DisposeSwift", dispose, new TypeDatabase()).ToList();
+
+        Assert.Contains("DisposeSwift|byte[]", keys);
+    }
+
+    [Fact]
+    public void Seed_KeysTheIntConvenienceOverloadBesideAnIntParameter()
+    {
+        // dispose(with: Int, count: Int) also declares DisposeSwift(int, int), which a specialization
+        // over an Int32 conformer would declare again; the convenience overload converts every Int
+        // parameter at once, so no mixed signature is seeded.
+        var store = BuildParent("Store");
+        var dispose = BuildNullary(store, "dispose", "$sStore7dispose4with");
+        foreach (var label in new[] { "with", "count" })
+        {
+            dispose.CSSignature.Add(new ArgumentDecl
+            {
+                SwiftTypeSpec = new NamedTypeSpec("Swift.Int"), Name = label, PrivateName = label,
+                IsInOut = false, IsGeneric = false, ParentDecl = null, ModuleDecl = null,
+            });
+        }
+
+        var keys = ConcreteProtocolSpecializationEmitter.BuildCSharpSignatureKeysForNonGeneric(
+            "DisposeSwift", dispose, new TypeDatabase()).ToList();
+
+        Assert.Contains("DisposeSwift|int|int", keys);
+        Assert.DoesNotContain("DisposeSwift|nint|int", keys);
+        Assert.DoesNotContain("DisposeSwift|int|nint", keys);
+    }
+
+    [Fact]
+    public void AsyncMemberName_MovesOffAPropertyOfTheParent()
+    {
+        // A property spelled LoadAsync owns that name; the async specialization of load(_:) takes
+        // the name the shared method naming gives it, as the generic method does.
+        var store = BuildParent("Store");
+        var load = BuildSort(store, "from", "ascending", "$sStore4load") with { Name = "load", IsAsync = true };
+        var siblings = new HashSet<string> { "LoadAsync" };
+
+        var name = ConcreteProtocolSpecializationEmitter.AsyncMemberName(load, null, siblings);
+        Assert.NotEqual("LoadAsync", name);
+        Assert.Equal(NameProvider.GetPublicMethodName(PublicMethodNameContext.ForMethod(load, siblings)), name);
     }
 
     // ---- Standard-library scalar conformers --------------------------------------------------
@@ -193,6 +452,7 @@ public class CsmClaimKeyTests
     [InlineData("Swift.Int32", "int")]
     [InlineData("Swift.Double", "double")]
     [InlineData("Swift.Float", "float")]
+    [InlineData("Swift.Bool", "bool")]
     public void StdlibScalarConformer_PassesByValueAsItsPrimitive(string swift, string cs)
         => Assert.Equal(cs, ConcreteProtocolSpecializationEmitter.GetStdlibScalarConformerCSharpTypeForTesting(swift));
 
@@ -200,7 +460,7 @@ public class CsmClaimKeyTests
     public void StdlibScalarConformer_IsUsableOnlyWhenTheModuleDeclaredIt()
     {
         var foreign = new ConcreteSpecializationEngine.ConcreteConformer("Swift.Int", "nint");
-        var declared = foreign with { IsModuleDeclaredStdlibScalar = true };
+        var declared = foreign with { IsModuleDeclaredStdlibConformer = true };
         var moduleType = new ConcreteSpecializationEngine.ConcreteConformer("TestModule.Album", "global::TestModule.Album");
 
         Assert.False(ConcreteSpecializationEngine.IsUsableConformerProjection(foreign));
@@ -285,6 +545,34 @@ public class CsmClaimKeyTests
             MetadataAccessor = $"$s{name}Ma",
             SwiftTypeName = SwiftTypeName.FromModuleQualifiedName($"TestModule.{name}"),
         };
+    }
+
+    private static MethodDecl BuildNullary(StructDecl parent, string name, string mangled)
+    {
+        var method = new MethodDecl
+        {
+            Name = name,
+            MangledName = mangled,
+            MethodType = MethodType.Instance,
+            IsConstructor = false,
+            CSSignature = new List<ArgumentDecl>
+            {
+                new()
+                {
+                    SwiftTypeSpec = new NamedTypeSpec("Swift.Int"), Name = string.Empty, PrivateName = string.Empty,
+                    IsInOut = false, IsGeneric = false, ParentDecl = null, ModuleDecl = null,
+                },
+            },
+            GenericParameters = new List<GenericArgumentDecl>(),
+            ParentDecl = parent,
+            ModuleDecl = null,
+            Throws = false,
+            IsAsync = false,
+            IsMutating = false,
+            IsSynthesizedAccessor = false,
+        };
+        parent.Methods.Add(method);
+        return method;
     }
 
     private static MethodDecl BuildSort(StructDecl parent, string keyPathLabel, string flagLabel, string mangled)

@@ -20,6 +20,13 @@ namespace BindingsGeneration
             $"Renamed to {currentName}: a Swift method named with a C# keyword takes the same C# name wherever it is bound.";
 
         /// <summary>
+        /// The <c>[Obsolete]</c> message on a forwarder that keeps a concrete specialization's old
+        /// spelling (<see cref="MethodEnvironment.CsmLegacyCSharpName"/>).
+        /// </summary>
+        internal static string LegacySpecializationNameObsoleteMessage(string currentName) =>
+            $"Renamed to {currentName}: a concrete specialization takes the name its generic method takes.";
+
+        /// <summary>
         /// Keeps a renamed member reachable under the names it emitted as before
         /// (<see cref="MethodEnvironment.LegacyCSharpNames"/>: a reduced-arity overload whose <c>Get</c>
         /// prefix is now decided from the full Swift declaration, or a keyword-named protocol-extension
@@ -137,7 +144,7 @@ namespace BindingsGeneration
             if (producesThrow)
                 EmitSuppressedProxyReadPoison(csWriter);
             else
-                csWriter.WriteLine($"[Obsolete(\"{UnsupportedSwiftTypeSupport.EscapeStringLiteral(_env.KeywordRenamedSwiftName == null ? LegacyNameObsoleteMessage(currentName) : LegacyKeywordNameObsoleteMessage(currentName))}\")]");
+                csWriter.WriteLine($"[Obsolete(\"{UnsupportedSwiftTypeSupport.EscapeStringLiteral(_env.CsmLegacyCSharpName != null ? LegacySpecializationNameObsoleteMessage(currentName) : _env.KeywordRenamedSwiftName == null ? LegacyNameObsoleteMessage(currentName) : LegacyKeywordNameObsoleteMessage(currentName))}\")]");
             csWriter.WriteLine("[global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]");
 
             // The forwarder is not virtual, so a derived class's forwarder of the same name hides its
@@ -215,6 +222,10 @@ namespace BindingsGeneration
             foreach (var method in methods)
             {
                 if (ReferenceEquals(method, own) || method.IsAccessor || method.IsConstructor || method.IsSpiProtected)
+                    continue;
+                // A concrete specialization's former name sits beside overloads of other parameter
+                // counts, as it did before it was renamed; only one it can share a signature with holds it.
+                if (_env.CsmLegacyCSharpName != null && !ConcreteProtocolSpecializationEmitter.ParameterCountsOverlap(own, method))
                     continue;
                 var name = NameProvider.GetPublicMethodName(PublicMethodNameContext.ForMethod(method, _env.SiblingPropertyNames));
                 if (string.Equals(name, legacyName, StringComparison.Ordinal))

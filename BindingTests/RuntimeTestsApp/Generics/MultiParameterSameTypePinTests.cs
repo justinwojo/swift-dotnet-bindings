@@ -56,8 +56,8 @@ public class MultiParameterSameTypePinTests : TestBase
     public void TestPinnedMethodsOnMultiParameterParentDispatch()
     {
         using var range = Functions.MakeFineCoarsePinRange(41);
-        AssertEqual((nint)82000, range.CoarseUnitsTwice(), "coarseUnitsTwice on PinRange<PinFine, PinCoarse>");
-        AssertEqual((nint)96, range.FinePerCoarseTwice(), "finePerCoarseTwice on PinRange<PinFine, PinCoarse>");
+        AssertEqual((nint)82000, range.GetCoarseUnitsTwice(), "coarseUnitsTwice on PinRange<PinFine, PinCoarse>");
+        AssertEqual((nint)96, range.GetFinePerCoarseTwice(), "finePerCoarseTwice on PinRange<PinFine, PinCoarse>");
     }
 
     /// <summary>

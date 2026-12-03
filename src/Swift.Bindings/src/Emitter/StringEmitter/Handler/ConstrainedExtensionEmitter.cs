@@ -561,10 +561,19 @@ public static class ConstrainedExtensionEmitter
                 ? new[] { (NameProvider.GetPropertyBaseName(p), true), (NameProvider.GetPropertyBaseName(p), false) }
                 : new[] { ($"Get{NameProvider.GetPropertyBaseName(p)}", false) })
             .ToHashSet();
-        // Only a method whose return the emitter binds takes a name; one it refuses below holds none.
+        // Only a method the emitter declares takes a name; one it refuses below holds none: a method
+        // recovery withdrew, one whose return it cannot bind, and one that loses its wrapper identity
+        // (claimed before this class, or by an earlier method of the same name and kind, a sibling
+        // differing only by result).
+        var identitiesWon = new HashSet<(string, string, string)>();
         var methodNames = AssignMethodNames(
             methods.Where(m => m.CSSignature.Count <= 1
-                && ResolveMethodReturn(m, typeDecl, concreteTypeName, typeDatabase).SkipDetails is null),
+                && !(DeclIdFactory.ForDecl(m) is { } memberId
+                    && EmissionAttempt.TryGetFault(DeclIdFactory.ForSpecialization(memberId, specializationKey), out _))
+                && ResolveMethodReturn(m, typeDecl, concreteTypeName, typeDatabase).SkipDetails is null
+                && MethodWrapperIdentity(m, typeDecl, concreteTypeName) is var identity
+                && !emissionContext.IsWrapperStructuralIdentityClaimed(identity.TypeName, identity.MethodName, identity.SourceKey)
+                && identitiesWon.Add(identity)),
             propertyClaims);
         var claimedNames = new HashSet<(string Name, bool IsStatic)>(
             propertyClaims.Concat(methodNames.Select(kv => (kv.Value, kv.Key.MethodType == MethodType.Static))));
@@ -737,7 +746,8 @@ public static class ConstrainedExtensionEmitter
         {
             csWriter.WriteLine($"public static {csharpReturnType} {propertyName}");
             emissionContext.RecordSwiftDeclarationAt(ExtensionClassName(parentTypeDecl, concreteTypeName), propertyName, null,
-                property, typeDatabase, via: qualifiedConcrete, viaKind: SwiftDeclarationMapEmitter.ConcreteSpecialization);
+                property, typeDatabase, via: qualifiedConcrete, viaKind: SwiftDeclarationMapEmitter.ConcreteSpecialization,
+                entrySymbol: symbolName);
             csWriter.WriteLine("{");
             csWriter.Indent++;
             csWriter.WriteLine("get");
@@ -748,7 +758,8 @@ public static class ConstrainedExtensionEmitter
         {
             csWriter.WriteLine($"public static {csharpReturnType} Get{propertyName}(this {closedGenericCsType} self)");
             emissionContext.RecordSwiftDeclarationAt(ExtensionClassName(parentTypeDecl, concreteTypeName), $"Get{propertyName}", new[] { $"this {closedGenericCsType}" },
-                property, typeDatabase, via: qualifiedConcrete, viaKind: SwiftDeclarationMapEmitter.ConcreteSpecialization);
+                property, typeDatabase, via: qualifiedConcrete, viaKind: SwiftDeclarationMapEmitter.ConcreteSpecialization,
+                entrySymbol: symbolName);
             csWriter.WriteLine("{");
             csWriter.Indent++;
             EmitConsumedSelfGuard(csWriter, parentTypeDecl);
@@ -1654,13 +1665,10 @@ public static class ConstrainedExtensionEmitter
         // parent, never the closed generic concretizations this emitter synthesizes — so
         // the structural identity is intentionally intra-emitter (constrained-extension →
         // constrained-extension only).
-        var qualifiedParent = parentTypeDecl.SwiftTypeName.ModuleQualifiedName;
         var qualifiedConcrete = concreteTypeName.ModuleQualifiedName;
-        var dispatchMarker = isStatic ? "static" : "instance";
+        var identity = MethodWrapperIdentity(method, parentTypeDecl, concreteTypeName);
         if (!emissionContext.TryClaimWrapperSymbol(
-                $"{qualifiedParent}<{qualifiedConcrete}>",
-                $"{method.Name}::{dispatchMarker}",
-                $"constrained-extension::method::{qualifiedParent}::{qualifiedConcrete}::{dispatchMarker}::{method.Name}",
+                identity.TypeName, identity.MethodName, identity.SourceKey,
                 symbolName,
                 DeclIdFactory.ForSpecialization(DeclIdFactory.ForMethod(method), qualifiedConcrete)))
             return false;
@@ -1678,7 +1686,8 @@ public static class ConstrainedExtensionEmitter
         // The extension member stands for the constrained-extension method, closed over the concrete type.
         emissionContext.RecordSwiftDeclarationAt(ExtensionClassName(parentTypeDecl, concreteTypeName), methodPublicName,
             isStatic ? Array.Empty<string>() : new[] { $"this {closedGenericCsType}" },
-            method, typeDatabase, via: qualifiedConcrete, viaKind: SwiftDeclarationMapEmitter.ConcreteSpecialization);
+            method, typeDatabase, via: qualifiedConcrete, viaKind: SwiftDeclarationMapEmitter.ConcreteSpecialization,
+            entrySymbol: symbolName);
         csWriter.WriteLine("{");
         csWriter.Indent++;
 
@@ -1828,7 +1837,7 @@ public static class ConstrainedExtensionEmitter
         csWriter.WriteLine("}");
 
         EmitLegacyNameForwarder(csWriter, method, parentTypeDecl, concreteTypeName, closedGenericCsType,
-            csharpReturnType, isStatic, methodPublicName, claimedNames, emissionContext, typeDatabase);
+            csharpReturnType, isStatic, methodPublicName, symbolName, claimedNames, emissionContext, typeDatabase);
 
         // ----- Swift @_cdecl wrapper -----
         EmitSwiftMethodWrapper(swiftWriter, method, parentTypeDecl, concreteTypeName,
@@ -1936,6 +1945,22 @@ public static class ConstrainedExtensionEmitter
     }
 
     /// <summary>
+    /// The structural identity a constrained-extension method claims its wrapper under: the closed
+    /// parent, the method's name and kind (static or instance), and this emitter's source key. Two
+    /// methods of one name and kind that differ only by result share it, so only the first binds.
+    /// </summary>
+    private static (string TypeName, string MethodName, string SourceKey) MethodWrapperIdentity(
+        MethodDecl method, TypeDecl parentTypeDecl, SwiftTypeName concreteTypeName)
+    {
+        var qualifiedParent = parentTypeDecl.SwiftTypeName.ModuleQualifiedName;
+        var qualifiedConcrete = concreteTypeName.ModuleQualifiedName;
+        var dispatchMarker = method.MethodType == MethodType.Static ? "static" : "instance";
+        return ($"{qualifiedParent}<{qualifiedConcrete}>",
+            $"{method.Name}::{dispatchMarker}",
+            $"constrained-extension::method::{qualifiedParent}::{qualifiedConcrete}::{dispatchMarker}::{method.Name}");
+    }
+
+    /// <summary>
     /// Keeps a constrained-extension method reachable under the name it emitted as before it took the
     /// shared method name (<see cref="MethodName"/>): its Swift name in PascalCase. Writes an obsolete
     /// forwarder of that name next to the member, inside the member's fragment, so a withdrawal of the
@@ -1944,7 +1969,7 @@ public static class ConstrainedExtensionEmitter
     /// </summary>
     private static void EmitLegacyNameForwarder(
         CSharpWriter csWriter, MethodDecl method, TypeDecl parentTypeDecl, SwiftTypeName concreteTypeName,
-        string closedGenericCsType, string csharpReturnType, bool isStatic, string currentName,
+        string closedGenericCsType, string csharpReturnType, bool isStatic, string currentName, string symbolName,
         IReadOnlySet<(string Name, bool IsStatic)> claimedNames, ModuleEmissionContext emissionContext,
         ITypeDatabase typeDatabase)
     {
@@ -1969,7 +1994,8 @@ public static class ConstrainedExtensionEmitter
         var parameterTypes = isStatic ? Array.Empty<string>() : new[] { $"this {closedGenericCsType}" };
         emissionContext.RecordSwiftDeclarationAt(ExtensionClassName(parentTypeDecl, concreteTypeName), legacyName,
             parameterTypes, method, typeDatabase,
-            via: $"{currentName}({string.Join(",", parameterTypes)})", viaKind: SwiftDeclarationMapEmitter.RenamedForwarder);
+            via: $"{currentName}({string.Join(",", parameterTypes)})", viaKind: SwiftDeclarationMapEmitter.RenamedForwarder,
+            entrySymbol: symbolName);
     }
 
     private static void EmitSwiftMethodWrapper(

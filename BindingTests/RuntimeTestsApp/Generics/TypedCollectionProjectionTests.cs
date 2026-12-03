@@ -32,7 +32,7 @@ public class TypedCollectionProjectionTests : TestBase
         // could not reach the response's items.
         using var resp = Functions.MakeAlbumLibraryResponse();
         using var bag = resp.Items();
-        AssertEqual(3, (int)bag.Count(), "Items() must project a TypedBag<AlbumItem> of count 3");
+        AssertEqual(3, (int)bag.GetCount(), "Items() must project a TypedBag<AlbumItem> of count 3");
     }
 
     public void TestAlbumResponse_Items_ElementIdentityRoundTrips()
@@ -55,7 +55,7 @@ public class TypedCollectionProjectionTests : TestBase
         // first conformer's element type.
         using var resp = Functions.MakeSongLibraryResponse();
         using var bag = resp.Items();
-        AssertEqual(1, (int)bag.Count(), "Second conformer: Items() must project a TypedBag<SongItem> of count 1");
+        AssertEqual(1, (int)bag.GetCount(), "Second conformer: Items() must project a TypedBag<SongItem> of count 1");
         using var s0 = bag.Element(0);
         AssertEqual("s1", s0.ItemId, "Second conformer: Items() element[0] identity must round-trip");
     }
