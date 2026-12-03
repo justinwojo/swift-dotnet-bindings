@@ -33,6 +33,7 @@ public class WorkaroundRecommendationsTests
             SkipReason.UnderscorePrefixInternal,
             SkipReason.MissingHandler,
             SkipReason.UnsupportedType,
+            SkipReason.ClangImporterSynthesizedType,
             SkipReason.Unknown,
         ];
         Assert.All(expected, reason =>

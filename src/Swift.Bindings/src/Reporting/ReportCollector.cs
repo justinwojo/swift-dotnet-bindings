@@ -232,6 +232,48 @@ public static class ReportCollector
         Session.Value = session;
 
         ProjectIngestDroppedDeclarations(session, moduleDecl);
+        ProjectClangImporterSynthesizedTypes(session, moduleDecl);
+    }
+
+    /// <summary>
+    /// Publishes the types the parser skipped because the Swift compiler synthesizes them in each
+    /// client from a C declaration (parked on <see cref="ModuleDecl.ClangImporterSynthesizedTypes"/>)
+    /// as skip rows, and counts each in the type total: a Swift client sees the type, so the binding
+    /// reports it rather than leaving it out of the denominator. The type key is recorded as skipped
+    /// so a signature that names it is pruned like one naming any other skipped type.
+    /// </summary>
+    private static void ProjectClangImporterSynthesizedTypes(ReportSession session, ModuleDecl moduleDecl)
+    {
+        var report = session.Report;
+        lock (session.Sync)
+        {
+            foreach (var synthesized in moduleDecl.ClangImporterSynthesizedTypes)
+            {
+                var containing = synthesized.ContainingTypeQualifiedName;
+                var key = containing is null ? $"{moduleDecl.Name}.{synthesized.Name}" : $"{containing}.{synthesized.Name}";
+                // A Swift declaration of the same name that the parser kept owns the name: it is
+                // counted and reported as itself, and marking its key skipped would prune it.
+                if (FindType(moduleDecl.Types, key) is not null || !session.SkippedTypeKeys.Add(key))
+                    continue;
+                report.TotalTypes++;
+                // The identity a parsed type of the same name would carry (DeclIdFactory.ForType), so
+                // a consumer keyed on type identity finds this row where it would find the type.
+                var firstDot = containing?.IndexOf('.') ?? -1;
+                var (module, declPath) = containing is null ? (moduleDecl.Name, string.Empty)
+                    : firstDot < 0 ? (containing, string.Empty)
+                    : (containing[..firstDot], containing[(firstDot + 1)..]);
+                report.SkippedItems.Add(new SkippedItem
+                {
+                    Kind = BindingItemKind.Type,
+                    Name = synthesized.Name,
+                    ContainingType = containing,
+                    Reason = SkipReason.ClangImporterSynthesizedType,
+                    Details = synthesized.Details,
+                    RecommendedWorkaround = WorkaroundRecommendations.GetRecommendation(SkipReason.ClangImporterSynthesizedType),
+                    DeclId = DeclId.Create(module, declPath, BindingItemKind.Type, synthesized.Name).Canonical,
+                });
+            }
+        }
     }
 
     /// <summary>
@@ -350,18 +392,19 @@ public static class ReportCollector
             BindingItemKind.Subscript => container is ProtocolDecl { Subscripts.Count: > 0 },
             _ => false,
         };
+    }
 
-        static TypeDecl? FindType(IEnumerable<TypeDecl> types, string qualifiedName)
+    /// <summary>The parsed type with this module-qualified name, searching nested types; null when none.</summary>
+    private static TypeDecl? FindType(IEnumerable<TypeDecl> types, string qualifiedName)
+    {
+        foreach (var type in types)
         {
-            foreach (var type in types)
-            {
-                if (type.SwiftTypeName.ModuleQualifiedName == qualifiedName)
-                    return type;
-                if (FindType(type.Types, qualifiedName) is { } nested)
-                    return nested;
-            }
-            return null;
+            if (type.SwiftTypeName.ModuleQualifiedName == qualifiedName)
+                return type;
+            if (FindType(type.Types, qualifiedName) is { } nested)
+                return nested;
         }
+        return null;
     }
 
     public static BindingReport? Complete()

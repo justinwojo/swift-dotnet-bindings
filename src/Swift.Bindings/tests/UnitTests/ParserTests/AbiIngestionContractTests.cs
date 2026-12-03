@@ -513,6 +513,195 @@ public class AbiIngestionContractTests
     }
 
     /// <summary>
+    /// The error struct the Swift compiler synthesizes over a module's own NS_ERROR_ENUM, as the
+    /// digester dumps it: a Struct the module owns (not external) with the
+    /// <c>ClangImporterSynthesizedType</c> attribute, the C enum's <c>c:@E@…</c> USR and no mangled
+    /// name; implicit members whose symbols live under the client-side <c>$sSC…LeV</c> context; and
+    /// the imported C enum nested as an Objective-C <c>Code</c>. The fixture is that dump cut down.
+    /// </summary>
+    private const string SynthesizedErrorStructAbi = """
+        {
+          "ABIRoot": {
+            "kind": "Root", "name": "TopLevel", "printedName": "TopLevel", "json_format_version": 8,
+            "children": [
+              {
+                "kind": "TypeDecl", "name": "WidgetError", "printedName": "WidgetError",
+                "declKind": "Struct", "usr": "c:@E@WidgetErrorCode", "moduleName": "TestModule",
+                "declAttributes": ["Available", "SynthesizedProtocol", "ClangImporterSynthesizedType", "Frozen"],
+                "children": [
+                  {
+                    "kind": "Var", "name": "_nsError", "printedName": "_nsError", "declKind": "Var",
+                    "usr": "s:SC15WidgetErrorCodeLeV8_nsErrorSo7NSErrorCvp",
+                    "mangledName": "$sSC15WidgetErrorCodeLeV8_nsErrorSo7NSErrorCvp",
+                    "moduleName": "TestModule", "implicit": true, "isLet": true, "hasStorage": true,
+                    "children": [
+                      { "kind": "TypeNominal", "name": "NSError", "printedName": "Foundation.NSError", "usr": "c:objc(cs)NSError" }
+                    ]
+                  },
+                  {
+                    "kind": "Constructor", "name": "init", "printedName": "init(_nsError:)", "declKind": "Constructor",
+                    "usr": "s:SC15WidgetErrorCodeLeV8_nsErrorABSo7NSErrorC_tcfc",
+                    "mangledName": "$sSC15WidgetErrorCodeLeV8_nsErrorABSo7NSErrorC_tcfc",
+                    "moduleName": "TestModule", "declAttributes": ["Transparent"], "init_kind": "Designated",
+                    "children": [
+                      { "kind": "TypeNominal", "name": "WidgetError", "printedName": "TestModule.WidgetError", "usr": "c:@E@WidgetErrorCode" },
+                      { "kind": "TypeNominal", "name": "NSError", "printedName": "Foundation.NSError", "usr": "c:objc(cs)NSError" }
+                    ]
+                  },
+                  {
+                    "kind": "TypeDecl", "name": "Code", "printedName": "Code", "declKind": "Enum",
+                    "usr": "c:@E@WidgetErrorCode", "moduleName": "TestModule", "objc_name": "WidgetErrorCode",
+                    "declAttributes": ["Available", "ObjC", "Sendable", "Dynamic"], "enumRawTypeName": "Int",
+                    "children": [
+                      {
+                        "kind": "Var", "name": "jammed", "printedName": "jammed", "declKind": "EnumElement",
+                        "usr": "c:@E@WidgetErrorCode@WidgetErrorJammed", "moduleName": "TestModule",
+                        "declAttributes": ["ObjC"],
+                        "children": [
+                          {
+                            "kind": "TypeFunc", "name": "Function",
+                            "printedName": "(TestModule.WidgetError.Code.Type) -> TestModule.WidgetError.Code",
+                            "children": [
+                              { "kind": "TypeNominal", "name": "Code", "printedName": "TestModule.WidgetError.Code", "usr": "c:@E@WidgetErrorCode" },
+                              {
+                                "kind": "TypeNominal", "name": "Metatype", "printedName": "TestModule.WidgetError.Code.Type",
+                                "children": [
+                                  { "kind": "TypeNominal", "name": "Code", "printedName": "TestModule.WidgetError.Code", "usr": "c:@E@WidgetErrorCode" }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "kind": "TypeDecl", "name": "Widget", "printedName": "Widget", "declKind": "Struct",
+                "usr": "s:10TestModule6WidgetV", "mangledName": "$s10TestModule6WidgetV",
+                "moduleName": "TestModule", "declAttributes": [], "children": []
+              }
+            ]
+          }
+        }
+        """;
+
+    /// <summary>
+    /// A type the Swift compiler synthesizes from a C declaration is not a malformed record: its
+    /// missing mangled name is its expected shape, because the compiler builds it, its metadata and
+    /// its members inside each client and the framework exports none of them. So it is skipped,
+    /// never quarantined (no SWIFTBIND046, no malformed-record ledger entry, nothing for the
+    /// withdrawal walk), and the skip is published as a structural row the type total counts, since
+    /// a Swift client does see the type. The ordinary Swift struct beside it binds as before.
+    /// </summary>
+    [Fact]
+    public void ParseModule_ClangImporterSynthesizedErrorStruct_SkippedWithAStructuralRow_NotQuarantined()
+    {
+        InputResolutionReport.Reset();
+        var logger = new CapturingLogger();
+        var filePath = Path.GetTempFileName();
+        File.WriteAllText(filePath, SynthesizedErrorStructAbi);
+        using var fixture = new ParserFixture(
+            new SwiftABIParser(filePath, new TypeDatabase(), CreateEmptyDemanglingResults(), logger, SwiftInterfaceFacts.Empty),
+            filePath);
+
+        var result = fixture.Parser.ParseModule();
+
+        Assert.DoesNotContain(logger.Entries, e => e.Message.Contains("SWIFTBIND046"));
+        Assert.DoesNotContain(InputResolutionReport.Ledger, e => e.Cause == IngestionCause.MalformedTypeRecord);
+        Assert.DoesNotContain(result.ModuleDecl.Types, t => t.Name == "WidgetError");
+        Assert.DoesNotContain(result.ModuleDecl.Types, t => t.IsIngestionQuarantined);
+        Assert.Contains(result.ModuleDecl.Types, t => t.Name == "Widget");
+        Assert.Equal(0, result.Reconciliation.DroppedWithError);
+        Assert.True(result.Reconciliation.IsBalanced);
+        var parked = Assert.Single(result.ModuleDecl.ClangImporterSynthesizedTypes);
+        Assert.Equal("WidgetError", parked.Name);
+        Assert.Null(parked.ContainingTypeQualifiedName);
+
+        try
+        {
+            ReportCollector.Start(result.ModuleDecl);
+            var report = ReportCollector.Complete()!;
+
+            var row = Assert.Single(report.SkippedItems, i => i.Name == "WidgetError");
+            Assert.Equal(BindingItemKind.Type, row.Kind);
+            Assert.Equal(SkipReason.ClangImporterSynthesizedType, row.Reason);
+            Assert.Equal(SkipDisposition.ExpectedStructural, SkipDispositionClassifier.Classify(row));
+            Assert.Contains("WidgetErrorCode", row.Details);
+            Assert.False(string.IsNullOrWhiteSpace(row.RecommendedWorkaround));
+            Assert.Equal(DeclId.Create("TestModule", string.Empty, BindingItemKind.Type, "WidgetError").Canonical, row.DeclId);
+            // WidgetError and Widget: the synthesized type is reported, so the total counts it.
+            Assert.Equal(2, report.TotalTypes);
+            Assert.True(ReportCollector.IsTypeSkipped("TestModule.WidgetError"));
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
+    }
+
+    /// <summary>
+    /// Negative control for the synthesized-type skip: the attribute is only trusted beside a Clang
+    /// USR that names a declaration. A Swift-USR node that carries it and has lost its mangled name
+    /// is still a malformed record of a Swift declaration, and a bare <c>c:</c> names nothing, so
+    /// both still quarantine.
+    /// </summary>
+    [Theory]
+    [InlineData("s:10TestModule5GhostV")]
+    [InlineData("c:")]
+    public void ParseModule_SynthesizedAttributeWithoutAClangDeclarationUsr_StillQuarantined(string usr)
+    {
+        InputResolutionReport.Reset();
+        var logger = new CapturingLogger();
+        var node = CreateNode(
+            "TypeDecl", declKind: "Struct", name: "Ghost", moduleName: "TestModule", mangledName: "",
+            usr: usr, declAttributes: ["ClangImporterSynthesizedType"]);
+        using var fixture = CreateParser(jsonFormatVersion: ExpectedVersion, logger, node);
+
+        var result = fixture.Parser.ParseModule();
+
+        Assert.Contains(logger.Entries, e => e.Message.Contains("SWIFTBIND046") && e.Message.Contains("Ghost"));
+        Assert.Empty(result.ModuleDecl.ClangImporterSynthesizedTypes);
+    }
+
+    /// <summary>
+    /// A Swift declaration the parser kept owns its name over a synthesized type of the same name:
+    /// the synthesized row is not published, and the kept type's key is not marked skipped, which
+    /// would otherwise prune every signature that names it.
+    /// </summary>
+    [Fact]
+    public void Report_SynthesizedTypeBesideAKeptSwiftTypeOfTheSameName_LeavesTheSwiftTypeUnskipped()
+    {
+        InputResolutionReport.Reset();
+        var logger = new CapturingLogger();
+        var synthesized = CreateNode(
+            "TypeDecl", declKind: "Struct", name: "WidgetError", moduleName: "TestModule", mangledName: "",
+            usr: "c:@E@WidgetErrorCode", declAttributes: ["ClangImporterSynthesizedType"]);
+        var swiftType = CreateNode(
+            "TypeDecl", declKind: "Struct", name: "WidgetError", moduleName: "TestModule",
+            mangledName: "$s10TestModule11WidgetErrorV", usr: "s:10TestModule11WidgetErrorV");
+        using var fixture = CreateParser(jsonFormatVersion: ExpectedVersion, logger, synthesized, swiftType);
+
+        var result = fixture.Parser.ParseModule();
+        Assert.Contains(result.ModuleDecl.Types, t => t.Name == "WidgetError");
+
+        try
+        {
+            ReportCollector.Start(result.ModuleDecl);
+            var report = ReportCollector.Complete()!;
+
+            Assert.DoesNotContain(report.SkippedItems, i => i.Reason == SkipReason.ClangImporterSynthesizedType);
+            Assert.False(ReportCollector.IsTypeSkipped("TestModule.WidgetError"));
+            Assert.Equal(1, report.TotalTypes);
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
+    }
+
+    /// <summary>
     /// The digester writes a type-declaration node for every foreign type the module extends, with
     /// the type's real kind. The parser keeps that kind by module-qualified name whatever it does with
     /// the node afterwards (a third-party re-export is dropped, a system one is kept under its own

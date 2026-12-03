@@ -2317,6 +2317,30 @@ namespace BindingsGeneration
                         + "by walking this node.",
                         node.Name, node.ModuleName, node.usr, moduleDecl.Name);
                 }
+                // A type the Swift compiler synthesizes when it imports a C declaration — the error
+                // struct it builds around an NS_ERROR_ENUM is the common one — is not a Swift
+                // declaration of this module either. The compiler emits it, its metadata and its
+                // members into each client that uses it; the framework exports none of them, and the
+                // public interface does not declare it. A missing mangled name is its expected shape,
+                // and a name recovered from Clang's naming rules would name a metadata accessor the
+                // framework does not export. Nothing here can be bound, so skip it and publish why,
+                // rather than quarantining a well-formed record as malformed.
+                else if (IsClangImporterSynthesizedType(node))
+                {
+                    _logger.LogInformation(
+                        "Skipping '{Name}' (module '{Module}', USR '{Usr}'): the Swift compiler synthesizes it "
+                        + "in each client from a C declaration, and the framework exports nothing to bind.",
+                        node.Name, node.ModuleName, node.usr);
+                    // Only this module's surface is reported; another module's type is that module's row.
+                    if (string.IsNullOrEmpty(node.ModuleName) || node.ModuleName == moduleDecl.Name)
+                    {
+                        moduleDecl.ClangImporterSynthesizedTypes.Add(new ClangImporterSynthesizedTypeSkip(
+                            (parentDecl as TypeDecl)?.SwiftTypeName.ModuleQualifiedName,
+                            node.Name,
+                            node.usr!));
+                    }
+                    return null;
+                }
                 else
                 {
                     quarantineMalformedType = true;
@@ -6382,6 +6406,20 @@ namespace BindingsGeneration
         private static bool IsForeignClangReexportStub(Node node)
             => node.isExternal == true
                 && node.usr is { } usr
+                && usr.StartsWith("c:", StringComparison.Ordinal);
+
+        /// <summary>
+        /// True when an ABI node is a type the Swift compiler synthesizes on importing a C
+        /// declaration rather than one a Swift source declares: the digester marks it with the
+        /// <c>ClangImporterSynthesizedType</c> decl attribute, and its identity is the Clang USR of
+        /// the declaration it was built from (the error struct over an NS_ERROR_ENUM carries the
+        /// enum's <c>c:@E@…</c> USR). Both facts have to hold: the attribute alone on a node with a
+        /// Swift USR, or a Clang USR without the attribute, is not this shape.
+        /// </summary>
+        private static bool IsClangImporterSynthesizedType(Node node)
+            => node.DeclAttributes is { } attributes
+                && Array.IndexOf(attributes, "ClangImporterSynthesizedType") >= 0
+                && node.usr is { Length: > 2 } usr
                 && usr.StartsWith("c:", StringComparison.Ordinal);
 
         /// <summary>

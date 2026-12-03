@@ -335,6 +335,9 @@ public static class SkipCauseClassifier
         Add(SkipReason.ObjCVariadicFunction, CauseOwner.Generator, RecoveryStage.Plan, AttributionConfidence.High);
         Add(SkipReason.ObjCEmptyCategory, CauseOwner.LibraryAuthor, RecoveryStage.Parse, AttributionConfidence.High);
         Add(SkipReason.ObjCMissingNativeSymbol, CauseOwner.LibraryAuthor, RecoveryStage.SymbolValidation, AttributionConfidence.Medium);
+        // The compiler, not the library, decides that this type lives in each client rather than in
+        // the framework; the ABI node's attribute and Clang USR say so outright.
+        Add(SkipReason.ClangImporterSynthesizedType, CauseOwner.SwiftToolchain, RecoveryStage.Parse, AttributionConfidence.High);
         Add(SkipReason.ObjCDuplicateSelector, CauseOwner.Generator, RecoveryStage.Plan, AttributionConfidence.Medium);
 
         // ── Rows whose own reason carries no attribution ─────────────────────────────────────────

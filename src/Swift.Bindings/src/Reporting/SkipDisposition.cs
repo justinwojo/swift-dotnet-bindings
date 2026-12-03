@@ -205,6 +205,9 @@ public static class SkipDispositionClassifier
             [SkipReason.ObjCEmptyCategory] = SkipDisposition.ExpectedStructural,
             [SkipReason.ObjCDuplicateSelector] = SkipDisposition.ExpectedStructural,
             [SkipReason.ObjCMissingNativeSymbol] = SkipDisposition.ExpectedStructural,
+            // Nothing of the type is exported to bind, and the C declaration it wraps belongs to the
+            // module's Objective-C surface, so the row is a fact about the input, not a gap to close.
+            [SkipReason.ClangImporterSynthesizedType] = SkipDisposition.ExpectedStructural,
 
             // A member accounted for because its declaring type was suppressed as a whole is
             // context-dependent, like the EveryProtocol row below: a member of a never-public parent

@@ -48,6 +48,7 @@ public class SkipDispositionClassifierTests
                 SkipReason.ObjCEmptyCategory,
                 SkipReason.ObjCDuplicateSelector,
                 SkipReason.ObjCMissingNativeSymbol,
+                SkipReason.ClangImporterSynthesizedType,
             ]),
             (SkipDisposition.KnownLimitation,
             [

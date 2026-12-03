@@ -850,6 +850,15 @@ public enum SkipReason
     /// which.
     /// </summary>
     ProtocolExtensionUncarried,
+
+    /// <summary>
+    /// A type the Swift compiler synthesizes on importing a C declaration, such as the error struct
+    /// it builds around an NS_ERROR_ENUM. The compiler emits the type, its metadata and its members
+    /// into each client; the framework exports none of them and its public interface does not
+    /// declare the type, so the binding has nothing to call. The C declaration it was built from
+    /// belongs to the module's Objective-C surface.
+    /// </summary>
+    ClangImporterSynthesizedType,
 }
 
 /// <summary>

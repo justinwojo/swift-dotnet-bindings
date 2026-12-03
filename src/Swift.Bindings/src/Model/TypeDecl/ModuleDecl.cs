@@ -169,6 +169,43 @@ namespace BindingsGeneration
         /// the coverage denominator and the API surface.
         /// </summary>
         public List<IngestDroppedDeclaration> IngestDroppedDeclarations { get; } = new();
+
+        /// <summary>
+        /// Types of this module the Swift compiler synthesizes on importing a C declaration (the
+        /// error struct over an NS_ERROR_ENUM), which the parser skips because the framework exports
+        /// nothing to bind. The parser runs before the report session exists, so it parks each one
+        /// here and <c>ReportCollector.Start</c> publishes it as a skip row and counts it in the
+        /// coverage totals: a Swift client sees the type, so the binding has to say why it does not.
+        /// </summary>
+        public List<ClangImporterSynthesizedTypeSkip> ClangImporterSynthesizedTypes { get; } = new();
+    }
+
+    /// <summary>
+    /// One type of the module being bound that the Swift compiler synthesizes from a C declaration.
+    /// </summary>
+    /// <param name="ContainingTypeQualifiedName">The declaring type, module-qualified, or null for a
+    /// module-scope type.</param>
+    /// <param name="Name">The type's Swift name.</param>
+    /// <param name="Usr">The Clang USR of the C declaration it was synthesized from
+    /// (<c>c:@E@…</c> for an NS_ERROR_ENUM), which is the type's only identity in the ABI.</param>
+    public sealed record ClangImporterSynthesizedTypeSkip(
+        string? ContainingTypeQualifiedName,
+        string Name,
+        string Usr)
+    {
+        /// <summary>The skip-row details: what the type is and why nothing of it can be bound.</summary>
+        public string Details
+        {
+            get
+            {
+                var at = Usr.LastIndexOf('@');
+                var source = at >= 0 && at < Usr.Length - 1 ? Usr[(at + 1)..] : Usr;
+                return $"'{Name}' is synthesized by the Swift compiler from the C declaration '{source}' "
+                    + "in each client that uses it. The framework exports no metadata or member symbols "
+                    + "for it and its public interface does not declare it, so there is nothing to bind. "
+                    + $"'{source}' itself is part of the module's Objective-C surface.";
+            }
+        }
     }
 
     /// <summary>

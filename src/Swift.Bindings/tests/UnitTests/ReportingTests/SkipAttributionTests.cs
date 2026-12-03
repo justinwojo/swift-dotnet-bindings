@@ -74,6 +74,7 @@ public class SkipAttributionTests
             (SkipReason.OwnedByAppleSupplement, CauseOwner.InputConfiguration),
             (SkipReason.NetUnavailableType, CauseOwner.DotNetToolchain),
             (SkipReason.AbsentFrameworkType, CauseOwner.Environment),
+            (SkipReason.ClangImporterSynthesizedType, CauseOwner.SwiftToolchain),
         ];
         Assert.All(expected, entry => Assert.Equal(entry.Owner, SkipCauseClassifier.Classify(entry.Reason).Owner));
         Assert.Equal(RecoveryStage.SymbolValidation, SkipCauseClassifier.Classify(SkipReason.MissingWrapperSymbol).Stage);

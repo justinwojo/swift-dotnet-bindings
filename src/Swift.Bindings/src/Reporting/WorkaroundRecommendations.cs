@@ -112,6 +112,8 @@ public static class WorkaroundRecommendations
             "The ObjC category contributed no bindable members, so nothing was emitted; no action needed.",
         SkipReason.ObjCMissingNativeSymbol =>
             "The ObjC declaration has no matching exported native symbol in any linked binary (header-only / static-inline / unexported global); binding it would fail to link.",
+        SkipReason.ClangImporterSynthesizedType =>
+            "The Swift compiler builds this type inside each client from a C declaration, so the framework has no symbol for it to bind. Use the C declaration it was built from (named in Details) through the module's Objective-C binding; for an Apple framework that is the platform binding.",
         SkipReason.ObjCDuplicateSelector =>
             "Duplicate selectors across the ObjC type hierarchy are flattened to a single member by design; no action needed.",
         SkipReason.ConformanceNotFullyImplementable =>
@@ -239,6 +241,8 @@ public static class WorkaroundRecommendations
             "ObjC category contributed no bindable members",
         SkipReason.ObjCMissingNativeSymbol =>
             "ObjC declaration has no exported native symbol",
+        SkipReason.ClangImporterSynthesizedType =>
+            "type the Swift compiler synthesizes in each client from a C declaration (nothing exported to bind)",
         SkipReason.ObjCDuplicateSelector =>
             "ObjC duplicate selector flattened by design",
         SkipReason.ConformanceNotFullyImplementable =>
