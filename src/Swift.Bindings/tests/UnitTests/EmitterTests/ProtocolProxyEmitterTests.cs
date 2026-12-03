@@ -3238,6 +3238,32 @@ public class ProtocolProxyEmitterTests
     }
 
     [Fact]
+    public void EmitCompositionMembers_AStaticRequirementTheInterfaceDropped_HoldsNoInstanceSlot()
+    {
+        // `static metric()` then `static metric() -> Int`: the interface keeps the first and drops
+        // the second on its raw signature before reserving its projected `GetMetric()`, so the
+        // instance `getMetric() -> Int` declared after them keeps that slot in IMeter and needs its
+        // forwarder.
+        var (module, _, _) = CreateCompositionMembers();
+        RegisterProtocolWithFlags("Meter", TypeRecordFlags.None);
+        var meter = CreateSimpleProtocol("Meter");
+        meter.ModuleDecl = module;
+        var staticVoid = CreateMethodDecl("metric");
+        staticVoid.MethodType = MethodType.Static;
+        var staticValued = CreateMethodDecl("metric");
+        staticValued.MethodType = MethodType.Static;
+        staticValued.CSSignature[0] = staticValued.CSSignature[0] with { SwiftTypeSpec = new NamedTypeSpec("Swift.Int") };
+        var instance = CreateMethodDecl("getMetric");
+        instance.CSSignature[0] = instance.CSSignature[0] with { SwiftTypeSpec = new NamedTypeSpec("Swift.Int") };
+        meter.Methods.AddRange(new[] { staticVoid, staticValued, instance });
+        module.Protocols.Add(meter);
+
+        var output = EmitCompositionMembers(module, "IForwardBase", "IMeter");
+
+        Assert.Contains("__view.GetMetric()", output);
+    }
+
+    [Fact]
     public void EmitCompositionMembers_UpCastingReturnsWithoutViews_StubRatherThanCastAnotherProtocolsWitness()
     {
         // `DerivedMaker.make() -> Derived` and `Maker.make() -> Base` in a composition whose

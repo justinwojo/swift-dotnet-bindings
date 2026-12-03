@@ -248,11 +248,14 @@ internal static class OverloadAmbiguityGuard
         }
         return false;
 
+        // A verbatim prefix is not part of a C# name: a call names `@for2` as `for2:`.
         static int IndexOf(IReadOnlyList<string?> names, string name)
         {
+            var bare = NameProvider.StripVerbatimPrefix(name);
             for (int k = 0; k < names.Count; k++)
             {
-                if (string.Equals(names[k], name, StringComparison.Ordinal))
+                if (names[k] is { } candidate
+                    && string.Equals(NameProvider.StripVerbatimPrefix(candidate), bare, StringComparison.Ordinal))
                     return k;
             }
             return -1;

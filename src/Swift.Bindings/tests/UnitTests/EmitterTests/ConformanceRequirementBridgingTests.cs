@@ -186,16 +186,22 @@ public class ConformanceRequirementBridgingTests
     /// <summary>
     /// The C16 shape moved onto an inherited witness: its declaring class has a sibling predicting the
     /// witness's name, so that class's emission moves the witness off it or drops it. A bridge to the
-    /// predicted name could reach the sibling, so the requirement is not bridged.
+    /// predicted name could reach the sibling, so the requirement is not bridged. A static sibling
+    /// contests the name too: the class's static and instance methods take their C# names from one set.
     /// </summary>
-    [Fact]
-    public void InheritedWitnessWhoseNameASiblingContests_IsNotBridged()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InheritedWitnessWhoseNameASiblingContests_IsNotBridged(bool siblingIsStatic)
     {
         var (module, db) = CreateModule("Measuring", Array.Empty<string>(), new[] { "BaseGauge", "Gauge" });
         var protocol = CreateProtocol("Measuring", module, CreateMethod("reading", module, Int, ("scaledBy", Int)));
         var baseGauge = CreateClass("BaseGauge", module);
         baseGauge.Properties.Add(CreateGetOnlyProperty("reading", Int, module, baseGauge));
-        AddWitness(baseGauge, CreateMethod("readingMethod", module, Int, ("_", Int)));
+        var sibling = CreateMethod("readingMethod", module, Int, ("_", Int));
+        if (siblingIsStatic)
+            sibling.MethodType = MethodType.Static;
+        AddWitness(baseGauge, sibling);
         AddWitness(baseGauge, CreateMethod("reading", module, Int, ("scaledBy", Int)));
         var gauge = CreateClass("Gauge", module);
         gauge.ResolvedSuperclass = baseGauge;

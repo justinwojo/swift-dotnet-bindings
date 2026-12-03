@@ -82,6 +82,9 @@ public class OverloadSeparationTests
     // The other member has no parameter of the name, so a named call reaches only one side.
     [InlineData(new[] { "model", "options" }, new[] { "frame", "options" }, true)]
     [InlineData(new[] { "a", "b" }, new[] { "a", "b" }, true)]
+    // A verbatim prefix is not part of the name: `@for2` and `for2` name one parameter, so
+    // T(for2: model, @for: frame) binds both sides as the plain spellings do.
+    [InlineData(new[] { "for2", "@for" }, new[] { "@for", "@for2" }, false)]
     public void NamedArguments_SeparateOnlyWhereTheNamedParameterIsDisjointToo(string[] leftNames, string[] rightNames, bool expected)
     {
         var db = CreateTypeDatabase();

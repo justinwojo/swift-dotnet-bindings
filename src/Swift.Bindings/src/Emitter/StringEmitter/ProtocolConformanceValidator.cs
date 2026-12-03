@@ -1457,13 +1457,14 @@ public class ProtocolConformanceValidator
 
     /// <summary>
     /// Whether another method of <paramref name="owner"/> with the witness's arity predicts the same
-    /// public C# name, so the owner's emission could place the witness elsewhere or drop it.
+    /// public C# name, so the owner's emission could place the witness elsewhere or drop it. A static
+    /// sibling counts: the owner's static and instance methods reserve their C# signatures in one set.
     /// </summary>
     private bool IsPredictedNameContested(MethodDecl witness, TypeDecl owner, HashSet<string> ownerPropertyNames, string predictedName)
     {
         foreach (var sibling in owner.Methods)
         {
-            if (ReferenceEquals(sibling, witness) || sibling.IsConstructor || sibling.MethodType != witness.MethodType
+            if (ReferenceEquals(sibling, witness) || sibling.IsConstructor
                 || sibling.CSSignature.Count != witness.CSSignature.Count)
                 continue;
             var siblingOverloadName = OverloadNameDisambiguator.ForMethod(sibling, _typeDatabase);

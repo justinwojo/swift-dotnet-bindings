@@ -628,9 +628,10 @@ public partial class ProtocolProxyEmitter
                     continue;
                 if (method.MethodType == MethodType.Static)
                 {
-                    // A static requirement reserves its keys in the interface like any other.
-                    interfaceRawKeys.Add(ProtocolSignatureHelper.GetMethodSignatureKey(method, _typeDatabase, inheritedProto));
-                    interfaceProjectedKeys.Add(ProtocolSignatureHelper.GetProjectedCSharpMethodKey(method, _typeDatabase, inheritedProto));
+                    // A static requirement reserves its keys in the interface like any other, and
+                    // like any other reserves no projected key once its raw key is a duplicate.
+                    if (interfaceRawKeys.Add(ProtocolSignatureHelper.GetMethodSignatureKey(method, _typeDatabase, inheritedProto)))
+                        interfaceProjectedKeys.Add(ProtocolSignatureHelper.GetProjectedCSharpMethodKey(method, _typeDatabase, inheritedProto));
                     continue;
                 }
                 if (!interfaceRawKeys.Add(ProtocolMethodDisambiguator.EffectiveRawKey(method, inheritedProto, _typeDatabase))

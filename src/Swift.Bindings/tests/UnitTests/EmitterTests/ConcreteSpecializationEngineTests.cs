@@ -3671,6 +3671,47 @@ public class ConcreteSpecializationEngineTests
             ConcreteProtocolSpecializationEmitter.ResolveCsmMethodNameInput(salt, parent, both, CreateEmptyTypeDatabase())!));
     }
 
+    /// <summary>
+    /// `deriveKey(material:info:)` and `deriveKey(material:salt:)` over one Bytes conformer form a
+    /// family, and the second takes a label-derived name. A sibling under another constraint
+    /// (`Digest`), spelled that name and specialized over the same conformer, holds the name only
+    /// if its own specialization emits: one the preflight refuses (an Optional return) reserves
+    /// nothing, so the family member keeps the name it shipped under.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CsmSiblingFamily_ACrossConstraintSiblingHoldsTheLabelDerivedNameOnlyIfItEmits(bool siblingEmits)
+    {
+        var db = CreateEmptyTypeDatabase();
+        var shipped = ShippedSaltName();
+        Assert.NotEqual("deriveKey", shipped);
+
+        var (parent, _, salt, _) = BuildDeriveKeyFamily();
+        var sibling = DeriveKeyOverload(parent, "salt", "TestLib.Digest", name: shipped);
+        if (!siblingEmits)
+            sibling.CSSignature[0] = sibling.CSSignature[0] with { SwiftTypeSpec = new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("Swift.Int32")) };
+        parent.Methods.Add(sibling);
+        PublishDeriveKeyDiscovery(parent, new Dictionary<MethodDecl, string[]>
+        {
+            [sibling] = new[] { "TestLib.Conformer" },
+        });
+        Assert.Equal(siblingEmits, ConcreteProtocolSpecializationEmitter.CanEmitConcreteOverloadForPairing(
+            sibling, parent, DeriveKeyPairing(sibling, "TestLib.Digest", "TestLib.Conformer"), db, out _, checkSiblingCollision: false));
+
+        var name = ConcreteProtocolSpecializationEmitter.ResolveCsmMethodNameInput(
+            salt, parent, DeriveKeyPairing(salt, "TestLib.Bytes", "TestLib.Conformer"), db);
+
+        Assert.Equal(!siblingEmits, name == shipped);
+
+        static string ShippedSaltName()
+        {
+            var (parent, _, salt, _) = BuildDeriveKeyFamily();
+            return ConcreteProtocolSpecializationEmitter.ResolveCsmMethodNameInput(
+                salt, parent, DeriveKeyPairing(salt, "TestLib.Bytes", "TestLib.Conformer"), CreateEmptyTypeDatabase())!;
+        }
+    }
+
     private static (StructDecl Parent, MethodDecl Info, MethodDecl Salt, MethodDecl Digest) BuildDeriveKeyFamily()
     {
         var parent = CreateGenericStructDecl("Deriver", "τ_0_0");
