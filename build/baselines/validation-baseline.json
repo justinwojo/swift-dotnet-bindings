@@ -329,278 +329,7 @@
         "withdrawal_policy": {
           "schemaVersion": 1,
           "profile": "RealityFoundation/ios/arm64/arm64-apple-ios15.0-simulator/iphonesimulator26.2(23C57)+Xcode(17C529)+swiftlang-6.2.4.1.4+clang-1700.6.4.2",
-          "exceptions": [
-            {
-              "unitId": "RealityFoundation|BlendTreeAnimation|Property|blendLayer||None|||!accessor-group",
-              "reason": "Recovered generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter RealityFoundation",
-              "diagnostic": "swiftc stderr sha256=6d454e50ca16371ed77b364fb85201f8c3d479ca6256bf990244a342910922c2",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; iPhoneSimulator SDK 26.2; arm64-apple-ios15.0-simulator"
-            },
-            {
-              "unitId": "RealityFoundation|BlendTreeAnimation|Property|delay||None|||!accessor-group",
-              "reason": "Recovered generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter RealityFoundation",
-              "diagnostic": "swiftc stderr sha256=6d454e50ca16371ed77b364fb85201f8c3d479ca6256bf990244a342910922c2",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; iPhoneSimulator SDK 26.2; arm64-apple-ios15.0-simulator"
-            },
-            {
-              "unitId": "RealityFoundation|BlendTreeAnimation|Property|offset||None|||!accessor-group",
-              "reason": "Recovered generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter RealityFoundation",
-              "diagnostic": "swiftc stderr sha256=6d454e50ca16371ed77b364fb85201f8c3d479ca6256bf990244a342910922c2",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; iPhoneSimulator SDK 26.2; arm64-apple-ios15.0-simulator"
-            },
-            {
-              "unitId": "RealityFoundation|BlendTreeAnimation|Property|speed||None|||!accessor-group",
-              "reason": "Recovered generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter RealityFoundation",
-              "diagnostic": "swiftc stderr sha256=6d454e50ca16371ed77b364fb85201f8c3d479ca6256bf990244a342910922c2",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; iPhoneSimulator SDK 26.2; arm64-apple-ios15.0-simulator"
-            },
-            {
-              "unitId": "RealityFoundation|ForceEffectEvent|Property|parameters||None|||!accessor-group",
-              "reason": "Recovered generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter RealityFoundation",
-              "diagnostic": "swiftc stderr sha256=6d454e50ca16371ed77b364fb85201f8c3d479ca6256bf990244a342910922c2",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; iPhoneSimulator SDK 26.2; arm64-apple-ios15.0-simulator"
-            },
-            {
-              "unitId": "RealityFoundation|ForceEffect|Property|spatialFalloff||None|||!accessor-group",
-              "reason": "Recovered generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter RealityFoundation",
-              "diagnostic": "swiftc stderr sha256=6d454e50ca16371ed77b364fb85201f8c3d479ca6256bf990244a342910922c2",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; iPhoneSimulator SDK 26.2; arm64-apple-ios15.0-simulator"
-            },
-            {
-              "unitId": "RealityFoundation|ForceEffect|Property|strengthScale||None|||!accessor-group",
-              "reason": "Recovered generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter RealityFoundation",
-              "diagnostic": "swiftc stderr sha256=6d454e50ca16371ed77b364fb85201f8c3d479ca6256bf990244a342910922c2",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; iPhoneSimulator SDK 26.2; arm64-apple-ios15.0-simulator"
-            },
-            {
-              "unitId": "RealityFoundation|ForceEffect|Property|timedFalloff||None|||!accessor-group",
-              "reason": "Recovered generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter RealityFoundation",
-              "diagnostic": "swiftc stderr sha256=6d454e50ca16371ed77b364fb85201f8c3d479ca6256bf990244a342910922c2",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; iPhoneSimulator SDK 26.2; arm64-apple-ios15.0-simulator"
-            },
-            {
-              "unitId": "RealityFoundation|FromToByAnimation|Property|blendLayer||None|||!accessor-group",
-              "reason": "Recovered generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter RealityFoundation",
-              "diagnostic": "swiftc stderr sha256=6d454e50ca16371ed77b364fb85201f8c3d479ca6256bf990244a342910922c2",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; iPhoneSimulator SDK 26.2; arm64-apple-ios15.0-simulator"
-            },
-            {
-              "unitId": "RealityFoundation|FromToByAnimation|Property|delay||None|||!accessor-group",
-              "reason": "Recovered generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter RealityFoundation",
-              "diagnostic": "swiftc stderr sha256=6d454e50ca16371ed77b364fb85201f8c3d479ca6256bf990244a342910922c2",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; iPhoneSimulator SDK 26.2; arm64-apple-ios15.0-simulator"
-            },
-            {
-              "unitId": "RealityFoundation|FromToByAnimation|Property|duration||None|||!accessor-group",
-              "reason": "Recovered generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter RealityFoundation",
-              "diagnostic": "swiftc stderr sha256=6d454e50ca16371ed77b364fb85201f8c3d479ca6256bf990244a342910922c2",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; iPhoneSimulator SDK 26.2; arm64-apple-ios15.0-simulator"
-            },
-            {
-              "unitId": "RealityFoundation|FromToByAnimation|Property|offset||None|||!accessor-group",
-              "reason": "Recovered generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter RealityFoundation",
-              "diagnostic": "swiftc stderr sha256=6d454e50ca16371ed77b364fb85201f8c3d479ca6256bf990244a342910922c2",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; iPhoneSimulator SDK 26.2; arm64-apple-ios15.0-simulator"
-            },
-            {
-              "unitId": "RealityFoundation|FromToByAnimation|Property|speed||None|||!accessor-group",
-              "reason": "Recovered generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter RealityFoundation",
-              "diagnostic": "swiftc stderr sha256=6d454e50ca16371ed77b364fb85201f8c3d479ca6256bf990244a342910922c2",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; iPhoneSimulator SDK 26.2; arm64-apple-ios15.0-simulator"
-            },
-            {
-              "unitId": "RealityFoundation|PostProcessEffectContext|Property|device||None|||!accessor-group",
-              "reason": "Recovered generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter RealityFoundation",
-              "diagnostic": "swiftc stderr sha256=6d454e50ca16371ed77b364fb85201f8c3d479ca6256bf990244a342910922c2",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; iPhoneSimulator SDK 26.2; arm64-apple-ios15.0-simulator"
-            },
-            {
-              "unitId": "RealityFoundation|PostProcessEffectContext|Property|projection||None|||!accessor-group",
-              "reason": "Recovered generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter RealityFoundation",
-              "diagnostic": "swiftc stderr sha256=6d454e50ca16371ed77b364fb85201f8c3d479ca6256bf990244a342910922c2",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; iPhoneSimulator SDK 26.2; arm64-apple-ios15.0-simulator"
-            },
-            {
-              "unitId": "RealityFoundation|PostProcessEffectContext|Property|sourceColorTexture||None|||!accessor-group",
-              "reason": "Recovered generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter RealityFoundation",
-              "diagnostic": "swiftc stderr sha256=6d454e50ca16371ed77b364fb85201f8c3d479ca6256bf990244a342910922c2",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; iPhoneSimulator SDK 26.2; arm64-apple-ios15.0-simulator"
-            },
-            {
-              "unitId": "RealityFoundation|PostProcessEffectContext|Property|sourceDepthTexture||None|||!accessor-group",
-              "reason": "Recovered generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter RealityFoundation",
-              "diagnostic": "swiftc stderr sha256=6d454e50ca16371ed77b364fb85201f8c3d479ca6256bf990244a342910922c2",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; iPhoneSimulator SDK 26.2; arm64-apple-ios15.0-simulator"
-            },
-            {
-              "unitId": "RealityFoundation|PostProcessEffectContext|Property|targetColorTexture||None|||!accessor-group",
-              "reason": "Recovered generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter RealityFoundation",
-              "diagnostic": "swiftc stderr sha256=6d454e50ca16371ed77b364fb85201f8c3d479ca6256bf990244a342910922c2",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; iPhoneSimulator SDK 26.2; arm64-apple-ios15.0-simulator"
-            },
-            {
-              "unitId": "RealityFoundation|PostProcessEffectContext|Property|time||None|||!accessor-group",
-              "reason": "Recovered generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter RealityFoundation",
-              "diagnostic": "swiftc stderr sha256=6d454e50ca16371ed77b364fb85201f8c3d479ca6256bf990244a342910922c2",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; iPhoneSimulator SDK 26.2; arm64-apple-ios15.0-simulator"
-            },
-            {
-              "unitId": "RealityFoundation|SampledAnimation|Property|blendLayer||None|||!accessor-group",
-              "reason": "Recovered generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter RealityFoundation",
-              "diagnostic": "swiftc stderr sha256=6d454e50ca16371ed77b364fb85201f8c3d479ca6256bf990244a342910922c2",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; iPhoneSimulator SDK 26.2; arm64-apple-ios15.0-simulator"
-            },
-            {
-              "unitId": "RealityFoundation|SampledAnimation|Property|delay||None|||!accessor-group",
-              "reason": "Recovered generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter RealityFoundation",
-              "diagnostic": "swiftc stderr sha256=6d454e50ca16371ed77b364fb85201f8c3d479ca6256bf990244a342910922c2",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; iPhoneSimulator SDK 26.2; arm64-apple-ios15.0-simulator"
-            },
-            {
-              "unitId": "RealityFoundation|SampledAnimation|Property|duration||None|||!accessor-group",
-              "reason": "Recovered generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter RealityFoundation",
-              "diagnostic": "swiftc stderr sha256=6d454e50ca16371ed77b364fb85201f8c3d479ca6256bf990244a342910922c2",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; iPhoneSimulator SDK 26.2; arm64-apple-ios15.0-simulator"
-            },
-            {
-              "unitId": "RealityFoundation|SampledAnimation|Property|end||None|||!accessor-group",
-              "reason": "Recovered generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter RealityFoundation",
-              "diagnostic": "swiftc stderr sha256=6d454e50ca16371ed77b364fb85201f8c3d479ca6256bf990244a342910922c2",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; iPhoneSimulator SDK 26.2; arm64-apple-ios15.0-simulator"
-            },
-            {
-              "unitId": "RealityFoundation|SampledAnimation|Property|frameInterval||None|||!accessor-group",
-              "reason": "Recovered generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter RealityFoundation",
-              "diagnostic": "swiftc stderr sha256=6d454e50ca16371ed77b364fb85201f8c3d479ca6256bf990244a342910922c2",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; iPhoneSimulator SDK 26.2; arm64-apple-ios15.0-simulator"
-            },
-            {
-              "unitId": "RealityFoundation|SampledAnimation|Property|offset||None|||!accessor-group",
-              "reason": "Recovered generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter RealityFoundation",
-              "diagnostic": "swiftc stderr sha256=6d454e50ca16371ed77b364fb85201f8c3d479ca6256bf990244a342910922c2",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; iPhoneSimulator SDK 26.2; arm64-apple-ios15.0-simulator"
-            },
-            {
-              "unitId": "RealityFoundation|SampledAnimation|Property|speed||None|||!accessor-group",
-              "reason": "Recovered generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter RealityFoundation",
-              "diagnostic": "swiftc stderr sha256=6d454e50ca16371ed77b364fb85201f8c3d479ca6256bf990244a342910922c2",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; iPhoneSimulator SDK 26.2; arm64-apple-ios15.0-simulator"
-            },
-            {
-              "unitId": "RealityFoundation|SampledAnimation|Property|start||None|||!accessor-group",
-              "reason": "Recovered generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter RealityFoundation",
-              "diagnostic": "swiftc stderr sha256=6d454e50ca16371ed77b364fb85201f8c3d479ca6256bf990244a342910922c2",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; iPhoneSimulator SDK 26.2; arm64-apple-ios15.0-simulator"
-            }
-          ]
+          "exceptions": []
         },
         "compile": "ok",
         "errors": 0,
@@ -1297,18 +1026,7 @@
         "withdrawal_policy": {
           "schemaVersion": 1,
           "profile": "WeatherKit/ios/arm64/arm64-apple-ios15.0-simulator/iphonesimulator26.2(23C57)+Xcode(17C529)+swiftlang-6.2.4.1.4+clang-1700.6.4.2",
-          "exceptions": [
-            {
-              "unitId": "WeatherKit|Trend|Property|deviation||None|||!accessor-group",
-              "reason": "Availability-sensitive generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter WeatherKit",
-              "diagnostic": "swiftc stderr sha256=56a02ae43b006ab94cfe7d35137ecb6914426003d662040673e4354922a1ad87; Deviation is only available in iOS 18 or newer",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies availability-correct public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; iPhoneSimulator SDK 26.2; arm64-apple-ios15.0-simulator"
-            }
-          ]
+          "exceptions": []
         },
         "compile": "ok",
         "errors": 0,
@@ -1327,18 +1045,7 @@
         "withdrawal_policy": {
           "schemaVersion": 1,
           "profile": "WeatherKit@macos/macos/arm64/arm64-apple-macos12.0/macosx26.2(25C58)+Xcode(17C529)+swiftlang-6.2.4.1.4+clang-1700.6.4.2",
-          "exceptions": [
-            {
-              "unitId": "WeatherKit|Trend|Property|deviation||None|||!accessor-group",
-              "reason": "Availability-sensitive generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter WeatherKit",
-              "diagnostic": "swiftc stderr sha256=221fbf94b25f26a21434251865fffa521e2bc481cebe99e5e20ea2eb1cfe1860; Deviation is only available in macOS 15 or newer",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies availability-correct public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; macOS SDK 26.2; arm64-apple-macos12.0"
-            }
-          ]
+          "exceptions": []
         },
         "compile": "ok",
         "errors": 0,
@@ -1357,18 +1064,7 @@
         "withdrawal_policy": {
           "schemaVersion": 1,
           "profile": "WeatherKit@maccatalyst/maccatalyst/arm64/arm64-apple-ios15.0-macabi/macosx26.2(25C58)+Xcode(17C529)+swiftlang-6.2.4.1.4+clang-1700.6.4.2",
-          "exceptions": [
-            {
-              "unitId": "WeatherKit|Trend|Property|deviation||None|||!accessor-group",
-              "reason": "Availability-sensitive generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter WeatherKit",
-              "diagnostic": "swiftc stderr sha256=9b0525d1e6375ef5b25f80f43fc768dedb2f39d045b4cf72b03f7119097f2f27; Deviation is only available in iOS 18 or newer",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies availability-correct public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; MacCatalyst SDK 26.2; arm64-apple-ios15.0-macabi"
-            }
-          ]
+          "exceptions": []
         },
         "compile": "ok",
         "errors": 0,
@@ -1387,18 +1083,7 @@
         "withdrawal_policy": {
           "schemaVersion": 1,
           "profile": "WeatherKit@tvos/tvos/arm64/arm64-apple-tvos15.0-simulator/appletvsimulator26.2(23K50)+Xcode(17C529)+swiftlang-6.2.4.1.4+clang-1700.6.4.2",
-          "exceptions": [
-            {
-              "unitId": "WeatherKit|Trend|Property|deviation||None|||!accessor-group",
-              "reason": "Availability-sensitive generic-property accessor remains outside the P2 repair slice.",
-              "reproducer": "nuke validate --filter WeatherKit",
-              "diagnostic": "swiftc stderr sha256=54fdec204854e798373006a95d357cf4c38224759299a6415272cd34ffe722d3; Deviation is only available in tvOS 18 or newer",
-              "disposition": "active-transfer:P5",
-              "acceptance": "0.20.0 P2 R2 exact-profile acceptance",
-              "reopenTrigger": "P5 supplies availability-correct public/accessor/route/runtime proof for this identity.",
-              "toolchainScope": "Xcode 26.3; Swift 6.2.4; AppleTVSimulator SDK 26.2; arm64-apple-tvos15.0-simulator"
-            }
-          ]
+          "exceptions": []
         },
         "compile": "ok",
         "errors": 0,
@@ -3168,7 +2853,7 @@
     }
   },
   "unit_tests": {
-    "swift_bindings_unit_pass_floor": 21757
+    "swift_bindings_unit_pass_floor": 21832
   },
   "surface_bootstrap": {
     "old_source": "8598de7a393b2c7f2808b2ea6dbed13195df9ca8",
