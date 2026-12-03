@@ -805,7 +805,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -839,7 +839,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:fe513fd9fedeb6f6f060d2a0186098b58bd4670a911a84c194b023e7eb1a8053",
+              "digest": "sha256:a3f0d8b600458a3b1973d51cbe9daf3f150db769bd4ee52125aeea98a04469dd",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -849,7 +849,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:d5708514db9f53dddddea5574836a822392d9ac7c99a351541924dbf68638f99",
+              "digest": "sha256:5f6149f92115723c464590592c299b914725645821ca2a2d5cf4f6543b7ad754",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -1094,7 +1094,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -1128,7 +1128,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:99d448b45cf2959fdfe65a7a7a0e4d6efc0294f0b2a341ad472216c1fd933614",
+              "digest": "sha256:275e7fe28f66d86a18424d8deadb4e0dfb5dee59d9e52542d4ea633449877d37",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -1138,7 +1138,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:534f947c2f2618cf2aa3b94301df5422ff9006e6df299589ba5b2ce841ef0c78",
+              "digest": "sha256:2823462ad2c817cb2eb0602535680bcaf97262f7b932db6880e5e61133dd4832",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -1383,7 +1383,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -1417,7 +1417,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:fe513fd9fedeb6f6f060d2a0186098b58bd4670a911a84c194b023e7eb1a8053",
+              "digest": "sha256:a3f0d8b600458a3b1973d51cbe9daf3f150db769bd4ee52125aeea98a04469dd",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -1427,7 +1427,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:d5708514db9f53dddddea5574836a822392d9ac7c99a351541924dbf68638f99",
+              "digest": "sha256:5f6149f92115723c464590592c299b914725645821ca2a2d5cf4f6543b7ad754",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -1672,7 +1672,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -1706,7 +1706,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:d0d74913193ba5309875a4e8ee5d6d1f1b36f9568b9be6f3aa56fb8f6c40744d",
+              "digest": "sha256:a59c04356d47d7061fb12c8a3d0af686c14c7b26aac9b9a7660fb82957c71ef6",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -1716,7 +1716,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:6adb5e042dc841007c8c1c0e4341af954da82e4f5dcc4eb90dda33e822b8dbb1",
+              "digest": "sha256:cec94c7f2745452fd12776ac2c9ecf381c7c14fc050012e93ea80bc65e20a56c",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -1961,7 +1961,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -1995,7 +1995,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:d0d74913193ba5309875a4e8ee5d6d1f1b36f9568b9be6f3aa56fb8f6c40744d",
+              "digest": "sha256:a59c04356d47d7061fb12c8a3d0af686c14c7b26aac9b9a7660fb82957c71ef6",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -2005,7 +2005,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:6adb5e042dc841007c8c1c0e4341af954da82e4f5dcc4eb90dda33e822b8dbb1",
+              "digest": "sha256:cec94c7f2745452fd12776ac2c9ecf381c7c14fc050012e93ea80bc65e20a56c",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -2250,7 +2250,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -2284,7 +2284,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:99d448b45cf2959fdfe65a7a7a0e4d6efc0294f0b2a341ad472216c1fd933614",
+              "digest": "sha256:275e7fe28f66d86a18424d8deadb4e0dfb5dee59d9e52542d4ea633449877d37",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -2294,7 +2294,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:534f947c2f2618cf2aa3b94301df5422ff9006e6df299589ba5b2ce841ef0c78",
+              "digest": "sha256:2823462ad2c817cb2eb0602535680bcaf97262f7b932db6880e5e61133dd4832",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -2539,7 +2539,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -2573,7 +2573,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:fe513fd9fedeb6f6f060d2a0186098b58bd4670a911a84c194b023e7eb1a8053",
+              "digest": "sha256:a3f0d8b600458a3b1973d51cbe9daf3f150db769bd4ee52125aeea98a04469dd",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -2583,7 +2583,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:d5708514db9f53dddddea5574836a822392d9ac7c99a351541924dbf68638f99",
+              "digest": "sha256:5f6149f92115723c464590592c299b914725645821ca2a2d5cf4f6543b7ad754",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -2828,7 +2828,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -2862,7 +2862,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:d0d74913193ba5309875a4e8ee5d6d1f1b36f9568b9be6f3aa56fb8f6c40744d",
+              "digest": "sha256:a59c04356d47d7061fb12c8a3d0af686c14c7b26aac9b9a7660fb82957c71ef6",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -2872,7 +2872,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:6adb5e042dc841007c8c1c0e4341af954da82e4f5dcc4eb90dda33e822b8dbb1",
+              "digest": "sha256:cec94c7f2745452fd12776ac2c9ecf381c7c14fc050012e93ea80bc65e20a56c",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -3129,7 +3129,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -3163,7 +3163,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:fe513fd9fedeb6f6f060d2a0186098b58bd4670a911a84c194b023e7eb1a8053",
+              "digest": "sha256:a3f0d8b600458a3b1973d51cbe9daf3f150db769bd4ee52125aeea98a04469dd",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -3173,7 +3173,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:d5708514db9f53dddddea5574836a822392d9ac7c99a351541924dbf68638f99",
+              "digest": "sha256:5f6149f92115723c464590592c299b914725645821ca2a2d5cf4f6543b7ad754",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -3418,7 +3418,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -3452,7 +3452,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:99d448b45cf2959fdfe65a7a7a0e4d6efc0294f0b2a341ad472216c1fd933614",
+              "digest": "sha256:275e7fe28f66d86a18424d8deadb4e0dfb5dee59d9e52542d4ea633449877d37",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -3462,7 +3462,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:534f947c2f2618cf2aa3b94301df5422ff9006e6df299589ba5b2ce841ef0c78",
+              "digest": "sha256:2823462ad2c817cb2eb0602535680bcaf97262f7b932db6880e5e61133dd4832",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -3707,7 +3707,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -3741,7 +3741,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:fe513fd9fedeb6f6f060d2a0186098b58bd4670a911a84c194b023e7eb1a8053",
+              "digest": "sha256:a3f0d8b600458a3b1973d51cbe9daf3f150db769bd4ee52125aeea98a04469dd",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -3751,7 +3751,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:d5708514db9f53dddddea5574836a822392d9ac7c99a351541924dbf68638f99",
+              "digest": "sha256:5f6149f92115723c464590592c299b914725645821ca2a2d5cf4f6543b7ad754",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -3996,7 +3996,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -4030,7 +4030,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:d0d74913193ba5309875a4e8ee5d6d1f1b36f9568b9be6f3aa56fb8f6c40744d",
+              "digest": "sha256:a59c04356d47d7061fb12c8a3d0af686c14c7b26aac9b9a7660fb82957c71ef6",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -4040,7 +4040,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:6adb5e042dc841007c8c1c0e4341af954da82e4f5dcc4eb90dda33e822b8dbb1",
+              "digest": "sha256:cec94c7f2745452fd12776ac2c9ecf381c7c14fc050012e93ea80bc65e20a56c",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -4285,7 +4285,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -4319,7 +4319,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:d0d74913193ba5309875a4e8ee5d6d1f1b36f9568b9be6f3aa56fb8f6c40744d",
+              "digest": "sha256:a59c04356d47d7061fb12c8a3d0af686c14c7b26aac9b9a7660fb82957c71ef6",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -4329,7 +4329,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:6adb5e042dc841007c8c1c0e4341af954da82e4f5dcc4eb90dda33e822b8dbb1",
+              "digest": "sha256:cec94c7f2745452fd12776ac2c9ecf381c7c14fc050012e93ea80bc65e20a56c",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -4574,7 +4574,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -4608,7 +4608,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:99d448b45cf2959fdfe65a7a7a0e4d6efc0294f0b2a341ad472216c1fd933614",
+              "digest": "sha256:275e7fe28f66d86a18424d8deadb4e0dfb5dee59d9e52542d4ea633449877d37",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -4618,7 +4618,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:534f947c2f2618cf2aa3b94301df5422ff9006e6df299589ba5b2ce841ef0c78",
+              "digest": "sha256:2823462ad2c817cb2eb0602535680bcaf97262f7b932db6880e5e61133dd4832",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -4863,7 +4863,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -4897,7 +4897,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:fe513fd9fedeb6f6f060d2a0186098b58bd4670a911a84c194b023e7eb1a8053",
+              "digest": "sha256:a3f0d8b600458a3b1973d51cbe9daf3f150db769bd4ee52125aeea98a04469dd",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -4907,7 +4907,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:d5708514db9f53dddddea5574836a822392d9ac7c99a351541924dbf68638f99",
+              "digest": "sha256:5f6149f92115723c464590592c299b914725645821ca2a2d5cf4f6543b7ad754",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -5152,7 +5152,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -5186,7 +5186,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:d0d74913193ba5309875a4e8ee5d6d1f1b36f9568b9be6f3aa56fb8f6c40744d",
+              "digest": "sha256:a59c04356d47d7061fb12c8a3d0af686c14c7b26aac9b9a7660fb82957c71ef6",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -5196,7 +5196,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:6adb5e042dc841007c8c1c0e4341af954da82e4f5dcc4eb90dda33e822b8dbb1",
+              "digest": "sha256:cec94c7f2745452fd12776ac2c9ecf381c7c14fc050012e93ea80bc65e20a56c",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -5453,7 +5453,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -5487,7 +5487,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:fe513fd9fedeb6f6f060d2a0186098b58bd4670a911a84c194b023e7eb1a8053",
+              "digest": "sha256:a3f0d8b600458a3b1973d51cbe9daf3f150db769bd4ee52125aeea98a04469dd",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -5497,7 +5497,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:d5708514db9f53dddddea5574836a822392d9ac7c99a351541924dbf68638f99",
+              "digest": "sha256:5f6149f92115723c464590592c299b914725645821ca2a2d5cf4f6543b7ad754",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -5513,7 +5513,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -5547,7 +5547,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:99d448b45cf2959fdfe65a7a7a0e4d6efc0294f0b2a341ad472216c1fd933614",
+              "digest": "sha256:275e7fe28f66d86a18424d8deadb4e0dfb5dee59d9e52542d4ea633449877d37",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -5557,7 +5557,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:534f947c2f2618cf2aa3b94301df5422ff9006e6df299589ba5b2ce841ef0c78",
+              "digest": "sha256:2823462ad2c817cb2eb0602535680bcaf97262f7b932db6880e5e61133dd4832",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -5573,7 +5573,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -5607,7 +5607,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:fe513fd9fedeb6f6f060d2a0186098b58bd4670a911a84c194b023e7eb1a8053",
+              "digest": "sha256:a3f0d8b600458a3b1973d51cbe9daf3f150db769bd4ee52125aeea98a04469dd",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -5617,7 +5617,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:d5708514db9f53dddddea5574836a822392d9ac7c99a351541924dbf68638f99",
+              "digest": "sha256:5f6149f92115723c464590592c299b914725645821ca2a2d5cf4f6543b7ad754",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -5633,7 +5633,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -5667,7 +5667,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:d0d74913193ba5309875a4e8ee5d6d1f1b36f9568b9be6f3aa56fb8f6c40744d",
+              "digest": "sha256:a59c04356d47d7061fb12c8a3d0af686c14c7b26aac9b9a7660fb82957c71ef6",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -5677,7 +5677,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:6adb5e042dc841007c8c1c0e4341af954da82e4f5dcc4eb90dda33e822b8dbb1",
+              "digest": "sha256:cec94c7f2745452fd12776ac2c9ecf381c7c14fc050012e93ea80bc65e20a56c",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -5693,7 +5693,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -5727,7 +5727,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:d0d74913193ba5309875a4e8ee5d6d1f1b36f9568b9be6f3aa56fb8f6c40744d",
+              "digest": "sha256:a59c04356d47d7061fb12c8a3d0af686c14c7b26aac9b9a7660fb82957c71ef6",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -5737,7 +5737,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:6adb5e042dc841007c8c1c0e4341af954da82e4f5dcc4eb90dda33e822b8dbb1",
+              "digest": "sha256:cec94c7f2745452fd12776ac2c9ecf381c7c14fc050012e93ea80bc65e20a56c",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -5753,7 +5753,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -5787,7 +5787,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:99d448b45cf2959fdfe65a7a7a0e4d6efc0294f0b2a341ad472216c1fd933614",
+              "digest": "sha256:275e7fe28f66d86a18424d8deadb4e0dfb5dee59d9e52542d4ea633449877d37",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -5797,7 +5797,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:534f947c2f2618cf2aa3b94301df5422ff9006e6df299589ba5b2ce841ef0c78",
+              "digest": "sha256:2823462ad2c817cb2eb0602535680bcaf97262f7b932db6880e5e61133dd4832",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -5813,7 +5813,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -5847,7 +5847,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:fe513fd9fedeb6f6f060d2a0186098b58bd4670a911a84c194b023e7eb1a8053",
+              "digest": "sha256:a3f0d8b600458a3b1973d51cbe9daf3f150db769bd4ee52125aeea98a04469dd",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -5857,7 +5857,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:d5708514db9f53dddddea5574836a822392d9ac7c99a351541924dbf68638f99",
+              "digest": "sha256:5f6149f92115723c464590592c299b914725645821ca2a2d5cf4f6543b7ad754",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -5873,7 +5873,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -5907,7 +5907,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:d0d74913193ba5309875a4e8ee5d6d1f1b36f9568b9be6f3aa56fb8f6c40744d",
+              "digest": "sha256:a59c04356d47d7061fb12c8a3d0af686c14c7b26aac9b9a7660fb82957c71ef6",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -5917,7 +5917,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:6adb5e042dc841007c8c1c0e4341af954da82e4f5dcc4eb90dda33e822b8dbb1",
+              "digest": "sha256:cec94c7f2745452fd12776ac2c9ecf381c7c14fc050012e93ea80bc65e20a56c",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -5945,7 +5945,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -5979,7 +5979,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:fe513fd9fedeb6f6f060d2a0186098b58bd4670a911a84c194b023e7eb1a8053",
+              "digest": "sha256:a3f0d8b600458a3b1973d51cbe9daf3f150db769bd4ee52125aeea98a04469dd",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -5989,7 +5989,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:d5708514db9f53dddddea5574836a822392d9ac7c99a351541924dbf68638f99",
+              "digest": "sha256:5f6149f92115723c464590592c299b914725645821ca2a2d5cf4f6543b7ad754",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -6005,7 +6005,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -6039,7 +6039,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:99d448b45cf2959fdfe65a7a7a0e4d6efc0294f0b2a341ad472216c1fd933614",
+              "digest": "sha256:275e7fe28f66d86a18424d8deadb4e0dfb5dee59d9e52542d4ea633449877d37",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -6049,7 +6049,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:534f947c2f2618cf2aa3b94301df5422ff9006e6df299589ba5b2ce841ef0c78",
+              "digest": "sha256:2823462ad2c817cb2eb0602535680bcaf97262f7b932db6880e5e61133dd4832",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -6065,7 +6065,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -6099,7 +6099,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:fe513fd9fedeb6f6f060d2a0186098b58bd4670a911a84c194b023e7eb1a8053",
+              "digest": "sha256:a3f0d8b600458a3b1973d51cbe9daf3f150db769bd4ee52125aeea98a04469dd",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -6109,7 +6109,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:d5708514db9f53dddddea5574836a822392d9ac7c99a351541924dbf68638f99",
+              "digest": "sha256:5f6149f92115723c464590592c299b914725645821ca2a2d5cf4f6543b7ad754",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -6125,7 +6125,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -6159,7 +6159,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:d0d74913193ba5309875a4e8ee5d6d1f1b36f9568b9be6f3aa56fb8f6c40744d",
+              "digest": "sha256:a59c04356d47d7061fb12c8a3d0af686c14c7b26aac9b9a7660fb82957c71ef6",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -6169,7 +6169,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:6adb5e042dc841007c8c1c0e4341af954da82e4f5dcc4eb90dda33e822b8dbb1",
+              "digest": "sha256:cec94c7f2745452fd12776ac2c9ecf381c7c14fc050012e93ea80bc65e20a56c",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -6185,7 +6185,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -6219,7 +6219,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:d0d74913193ba5309875a4e8ee5d6d1f1b36f9568b9be6f3aa56fb8f6c40744d",
+              "digest": "sha256:a59c04356d47d7061fb12c8a3d0af686c14c7b26aac9b9a7660fb82957c71ef6",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -6229,7 +6229,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:6adb5e042dc841007c8c1c0e4341af954da82e4f5dcc4eb90dda33e822b8dbb1",
+              "digest": "sha256:cec94c7f2745452fd12776ac2c9ecf381c7c14fc050012e93ea80bc65e20a56c",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -6245,7 +6245,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -6279,7 +6279,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:99d448b45cf2959fdfe65a7a7a0e4d6efc0294f0b2a341ad472216c1fd933614",
+              "digest": "sha256:275e7fe28f66d86a18424d8deadb4e0dfb5dee59d9e52542d4ea633449877d37",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -6289,7 +6289,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:534f947c2f2618cf2aa3b94301df5422ff9006e6df299589ba5b2ce841ef0c78",
+              "digest": "sha256:2823462ad2c817cb2eb0602535680bcaf97262f7b932db6880e5e61133dd4832",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -6305,7 +6305,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -6339,7 +6339,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:fe513fd9fedeb6f6f060d2a0186098b58bd4670a911a84c194b023e7eb1a8053",
+              "digest": "sha256:a3f0d8b600458a3b1973d51cbe9daf3f150db769bd4ee52125aeea98a04469dd",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -6349,7 +6349,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:d5708514db9f53dddddea5574836a822392d9ac7c99a351541924dbf68638f99",
+              "digest": "sha256:5f6149f92115723c464590592c299b914725645821ca2a2d5cf4f6543b7ad754",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -6365,7 +6365,7 @@
             {
               "role": "definition",
               "name": "SwiftBindingsTestLib",
-              "digest": "sha256:a99a6ea69116ffc9b728dfecfe9c9474f6bcbe0d28cb5e3e55a681790a19afa2",
+              "digest": "sha256:2eae23bc56385cb89462fe1ed046780c47206e19f714d46d6d5feb10bb2f99c2",
               "flags": [
                 "-swift-version",
                 "5",
@@ -6399,7 +6399,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibDependencySwiftBindings",
-              "digest": "sha256:d0d74913193ba5309875a4e8ee5d6d1f1b36f9568b9be6f3aa56fb8f6c40744d",
+              "digest": "sha256:a59c04356d47d7061fb12c8a3d0af686c14c7b26aac9b9a7660fb82957c71ef6",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
@@ -6409,7 +6409,7 @@
             {
               "role": "wrapper",
               "name": "SwiftBindingsTestLibSwiftBindings",
-              "digest": "sha256:6adb5e042dc841007c8c1c0e4341af954da82e4f5dcc4eb90dda33e822b8dbb1",
+              "digest": "sha256:cec94c7f2745452fd12776ac2c9ecf381c7c14fc050012e93ea80bc65e20a56c",
               "flags": [
                 "-wmo",
                 "-parse-as-library",
