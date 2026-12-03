@@ -102,7 +102,11 @@ public class SwiftOptional<T> : ISwiftObject, ISwiftStruct, IDisposable
     }
 
     private SwiftSafeHandle<SwiftOptional<T>> _payload;
-    private bool _disposed;
+    // 0 = live, 1 = disposed. Dispose and DisposeAfterConsumption claim the release with one atomic
+    // exchange: they release the buffer two different ways (destroy and free, or free only), so
+    // both running would free it twice.
+    private int _disposeState;
+    private bool _disposed => Volatile.Read(ref _disposeState) != 0;
 
     /// <summary>
     /// Gets the safe handle to the underlying Swift payload
@@ -816,11 +820,9 @@ public class SwiftOptional<T> : ISwiftObject, ISwiftStruct, IDisposable
     /// </summary>
     public void Dispose()
     {
-        if (!_disposed)
-        {
-            _disposed = true;
-            _payload?.Dispose();
-        }
+        if (Interlocked.Exchange(ref _disposeState, 1) != 0)
+            return;
+        _payload?.Dispose();
     }
 
     /// <summary>
@@ -832,8 +834,8 @@ public class SwiftOptional<T> : ISwiftObject, ISwiftStruct, IDisposable
     /// </summary>
     public unsafe void DisposeAfterConsumption()
     {
-        if (_disposed) return;
-        _disposed = true;
+        if (Interlocked.Exchange(ref _disposeState, 1) != 0)
+            return;
         if (_payload == null) return;
         var ptr = _payload.DangerousGetHandle();
         // Mark the SafeHandle invalid so ReleaseHandle (and its VWT Destroy) does not run.

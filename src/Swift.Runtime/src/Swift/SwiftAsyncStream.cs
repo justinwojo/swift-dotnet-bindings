@@ -77,12 +77,13 @@ public class SwiftAsyncStream<TElement> : IAsyncEnumerable<TElement>, IDisposabl
 {
     private readonly Channel<TElement> _channel;
     private readonly CancellationTokenSource _cts;
-    // volatile for cross-thread visibility consistency with _handleFreed: _disposed is written by the
-    // consumer's Dispose and read by DeliverElement on the Swift executor thread. The read is only a
+    // 0 = live, 1 = disposed. Dispose claims it with one atomic exchange, so of two Disposes (two
+    // threads, or one re-entered from the producer cancel) exactly one stops the producer and
+    // disposes the token source. DeliverElement reads it on the Swift executor thread as a
     // best-effort early exit (a stale-false read is benign — the element path falls through to a
-    // TryWrite the disposed channel rejects, with no UAF), but leaving the one cross-thread-read flag
-    // non-volatile while _handleFreed is volatile is a needless inconsistency.
-    private volatile bool _disposed;
+    // TryWrite the disposed channel rejects, with no UAF).
+    private int _disposeState;
+    private bool _disposed => Volatile.Read(ref _disposeState) != 0;
     private GCHandle _thisHandle;
 
     // 0 = context handle live (or never allocated), 1 = freed. Interlocked one-shot: the completion
@@ -286,10 +287,9 @@ public class SwiftAsyncStream<TElement> : IAsyncEnumerable<TElement>, IDisposabl
     /// </remarks>
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposeState, 1) != 0)
             return;
 
-        _disposed = true;
         SignalProducerStop();
         _cts.Dispose();
     }

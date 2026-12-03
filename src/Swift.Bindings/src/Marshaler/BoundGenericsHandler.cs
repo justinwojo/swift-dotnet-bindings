@@ -344,7 +344,7 @@ public class BoundGenericsHandler
         }
 
         // Result<Success, Failure> — either type argument may be existential, most commonly the Failure
-        // arm `any Error` (the Lottie `Result<DotLottieFile, any Error>` shape). ResultProjection marshals
+        // arm `any Error` (an animation library's `Result<AnimationFile, any Error>` shape). ResultProjection marshals
         // each arm through its OWN ITypeProjection, so admit when every existential arm is valid-for-container
         // AND every non-existential arm projects to a real C# type (else the emitted Result<TSuccess, TFailure>
         // public signature would not compile).
@@ -419,7 +419,7 @@ public class BoundGenericsHandler
         // bare `Any` (0 protocols) AND marker-only compositions (`any Sendable`), which filter to zero
         // non-marker protocols. Both degrade to the `object` public surface, but that surface IS the
         // correct Box/Unbox marshalling type — not the unmarshallable-PAT/unknown-protocol `object`
-        // rejected below. (`any Sendable`-valued dictionaries are the cross-library Nuke userInfo shape.)
+        // rejected below. (`any Sendable`-valued dictionaries are an image-loading library's cross-library userInfo shape.)
         if (ExistentialHandler.IsZeroWitnessExistential(protocolList, _typeDatabase))
             return true;
         // Well-known stdlib existential (`any Error` → Swift.Foundation.AnyError): the projection

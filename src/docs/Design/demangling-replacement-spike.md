@@ -36,13 +36,13 @@ Harness was a small Python script that loaded each module's symbols.json, walked
 | Module | conformsTo edges | TBD Mc | TBD WP | Notes |
 |---|---:|---:|---:|---|
 | SwiftBindingsTestLib | 651 | 300 | 75 | Our test corpus. Cross-module conformances to Foundation, SwiftUI, Swift stdlib. |
-| Alamofire | 504 | 137 | 63 | Heavy stdlib (`Codable`, `Equatable`, `Sendable`) usage; retroactive Foundation conformances (`URLRequest : URLConvertible`). |
-| Lottie | 459 | 144 | 36 | UIKit / Foundation / Swift cross-module; nested types in `DotLottie`. |
-| DeviceKit | 36 | 20 | 0 | Small enum-only library; serves as a simple lower bound. |
+| NetKit | 504 | 137 | 63 | Heavy stdlib (`Codable`, `Equatable`, `Sendable`) usage; retroactive Foundation conformances (`URLRequest : URLConvertible`). |
+| AnimationKit | 459 | 144 | 36 | UIKit / Foundation / Swift cross-module; nested types in an archive-format namespace. |
+| DeviceInfo | 36 | 20 | 0 | Small enum-only library; serves as a simple lower bound. |
 | CryptoKit | 481 | 166 | 71 | Apple framework; deeply nested types (`Curve25519.KeyAgreement.PublicKey`); HPKE protocols; SecureEnclave. |
 | **Total** | **2,131** | **767** | **245** | 1,012 Mc/WP samples across 5 modules. |
 
-Samples include same-module conformances (most), cross-module conformances declared *in* the module on foreign types (Alamofire's `Foundation.URLRequest : URLConvertible`), nested-type conformances (CryptoKit's `Curve25519.KeyAgreement.PublicKey : HPKEDiffieHellmanPublicKey`), and conformances on generic types (Alamofire's `DataResponse<T,U> : CustomStringConvertible`).
+Samples include same-module conformances (most), cross-module conformances declared *in* the module on foreign types (NetKit's `Foundation.URLRequest : URLConvertible`), nested-type conformances (CryptoKit's `Curve25519.KeyAgreement.PublicKey : HPKEDiffieHellmanPublicKey`), and conformances on generic types (NetKit's `DataResponse<T,U> : CustomStringConvertible`).
 
 ## 4. Per-module hit rate
 
@@ -50,11 +50,11 @@ Samples include same-module conformances (most), cross-module conformances decla
                        S0 naive     S1 mod-subs    S2 strip-P    S3 word-subs
 SwiftBindingsTestLib   Mc   0.0%    Mc  46.7%      Mc  60.0%     Mc  63.7%
                        WP   0.0%    WP   0.0%      WP  38.7%     WP  50.7%
-Alamofire              Mc   0.0%    Mc  29.2%      Mc  51.1%     Mc  56.2%
+NetKit                 Mc   0.0%    Mc  29.2%      Mc  51.1%     Mc  56.2%
                        WP   0.0%    WP   0.0%      WP  25.4%     WP  38.1%
-Lottie                 Mc   0.0%    Mc  56.9%      Mc  70.1%     Mc  70.1%
+AnimationKit           Mc   0.0%    Mc  56.9%      Mc  70.1%     Mc  70.1%
                        WP   0.0%    WP   0.0%      WP  33.3%     WP  33.3%
-DeviceKit              Mc   0.0%    Mc  70.0%      Mc 100.0%     Mc 100.0%
+DeviceInfo             Mc   0.0%    Mc  70.0%      Mc 100.0%     Mc 100.0%
                        WP   0.0%    WP   0.0%      WP   0.0%     WP   0.0%   (no WP in TBD)
 CryptoKit              Mc   0.0%    Mc  25.3%      Mc  47.0%     Mc  47.0%
                        WP   0.0%    WP   0.0%      WP  11.3%     WP  11.3%
@@ -65,7 +65,7 @@ OVERALL (S3)           Mc 467/767  (60.89%)
 
 Best measured strategy (S3 — A–Z word-substitution heuristic active) hits **60.89% Mc, 33.47% WP**. Required: ≥99%. **Gap: 38–66 percentage points.** This is not a true upper bound: extending S3 to the full Swift mangling grammar (lowercase subs, shared name/module state) would raise the rate, but doing so is the very thing the kill-gate forbids and §5 quantifies.
 
-DeviceKit hits 100% Mc only because its conformances are uniformly enum-conforms-to-stdlib-protocol-by-standard-substitution and have no inner-word substitution surface to stress. It is the easy baseline.
+DeviceInfo hits 100% Mc only because its conformances are uniformly enum-conforms-to-stdlib-protocol-by-standard-substitution and have no inner-word substitution surface to stress. It is the easy baseline.
 
 ## 5. Gap analysis
 
@@ -81,7 +81,7 @@ The categorisation came from a regex pass over the dumped miss set:
 | Lowercase sub-letter (`0bC` style — substitutions ≥26 use lowercase) | 25 | ~15 | The substitution alphabet extends past 'Z' into 'a'-'z'. Forward construction for any word-table of size > 26. Trivial individually but adds to the surface. |
 | Stdlib protocol with word-substituted name (`s5ErrorP` USR → `s0F0` mangled) | 17 | ~30 | When a stdlib protocol's name (e.g. `Error`) is already a word in the source's word table, the protocol reference must be re-mangled `s0<sub>0` instead of using the canonical USR form. The symbol graph produces the canonical form; the TBD has the substituted form. Requires applying word-subs through stdlib bodies. |
 | Nested type chains (`Curve25519O12KeyAgreementO06PublicD0V`) | 12 | ~50 | Nested types use length-prefix segments separated by kind markers (`O`/`V`/`C`). Each segment participates in word substitution. CryptoKit-heavy. |
-| Generic parameter splicing (`Vyxq_G` for `DataResponse<T,U>`) | 5 | ~40 | Symbol-graph USRs strip generic parameters; TBD encodes them. Forward construction has to look up the type's generic signature and emit `yxq_G`-style placeholders. Alamofire-heavy. |
+| Generic parameter splicing (`Vyxq_G` for `DataResponse<T,U>`) | 5 | ~40 | Symbol-graph USRs strip generic parameters; TBD encodes them. Forward construction has to look up the type's generic signature and emit `yxq_G`-style placeholders. NetKit-heavy. |
 
 The smallest single category alone fits in 50 LOC; the full set does not. Composed, they reach **~335 LOC of forward mangling logic** before any error handling or interaction tests — and that's a floor, since each category has known edge cases (associated types, opaque returns, primary-associated-types) we did not exercise in this corpus.
 
@@ -115,9 +115,9 @@ After dropping `Sendable`, `SendableMetatype`, `Copyable`, `Escapable`, `Bitwise
 | Module | conformsTo (filtered) | TBD Mc | Ratio |
 |---|---:|---:|---:|
 | SwiftBindingsTestLib | 350 | 300 | 1.17 |
-| Alamofire | 177 | 137 | 1.29 |
-| Lottie | 221 | 144 | 1.53 |
-| DeviceKit | 25 | 20 | 1.25 |
+| NetKit | 177 | 137 | 1.29 |
+| AnimationKit | 221 | 144 | 1.53 |
+| DeviceInfo | 25 | 20 | 1.25 |
 | CryptoKit | 159 | 166 | **0.96** |
 | **Total** | **932** | **767** | 1.22 |
 
@@ -177,6 +177,6 @@ grep -oE '_\$s[A-Za-z0-9_]+' <SDK>/<Module>.framework/<Module>.tbd \
 #    the four strategies in §2, and intersect against the TBD-exported set.
 ```
 
-Modules used in the original investigation: SwiftBindingsTestLib, Alamofire, Lottie, DeviceKit, CryptoKit (chosen for spread across same-module / cross-module / nested-type / generic-type / Apple-framework conformance shapes).
+Modules used in the original investigation (third-party libraries under neutral names): SwiftBindingsTestLib, NetKit, AnimationKit, DeviceInfo, CryptoKit (chosen for spread across same-module / cross-module / nested-type / generic-type / Apple-framework conformance shapes).
 
 Toolchain at time of investigation: Xcode 26.x default, Apple Swift 6.2.3, iPhone Simulator SDK 26.2, on macOS 25.4 (Darwin), arm64.

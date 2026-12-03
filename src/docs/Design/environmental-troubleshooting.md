@@ -30,10 +30,10 @@ The original note did not attach raw run artifacts, so these are recorded observ
 independently reverified timings:
 
 - At unchanged commits, isolated `CryptoKit/ios-sim` reruns reached a first marker at **31.2s**
-  (0.19.3) and **32.4s** (0.19.4); `BlinkID/ios-sim` reached it at **29.9s** (0.19.4).
+  (0.19.3) and **32.4s** (0.19.4); a third-party document-scanning SDK's `ios-sim` cell reached it at **29.9s** (0.19.4).
   These straddled the then-shared 30s budget. First-wave failures followed by successful isolated
   runs suggested startup/load sensitivity, but did not establish that the binding was uninvolved.
-- In 0.19.4, `MapLibre/ios-device` had an install-time signature rejection (`0xe8008001`), then
+- In 0.19.4, a third-party map SDK's `ios-device` cell had an install-time signature rejection (`0xe8008001`), then
   two EINVAL launch failures. The same bundle reportedly passed **12/12** when launched directly,
   with and without `--terminate-existing`; it also verified under `codesign --verify --strict`
   and installed unchanged. An install→launch readiness race was a hypothesis, including the

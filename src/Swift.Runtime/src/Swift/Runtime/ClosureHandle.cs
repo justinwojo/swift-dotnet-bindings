@@ -62,7 +62,7 @@ public enum ClosureHandlePolicy
 /// <para>
 /// <strong>Do not copy this struct.</strong> It is a value type wrapping a
 /// non-copyable owning resource (the <see cref="GCHandle"/> token). A copy
-/// shares the same underlying token but has its own <c>_disposed</c> flag,
+/// shares the same underlying token but has its own disposed state,
 /// so disposing the original leaves the copy holding a stale token whose
 /// state is incoherent — subsequent operations on the copy are invalid and
 /// have runtime-dependent behavior (some .NET versions silently accept a
@@ -79,7 +79,9 @@ public struct ClosureHandle : IDisposable
     private GCHandle _handle;
     private readonly ClosureHandlePolicy _policy;
     private bool _transferred;
-    private bool _disposed;
+    // 0 = live, 1 = disposed. Claimed with one atomic exchange, so of two Disposes of the same
+    // instance (two threads, or a finally that runs twice) exactly one frees the handle.
+    private int _disposeState;
 
     /// <summary>
     /// Allocates a normal (movable, non-pinned) <see cref="GCHandle"/> rooting
@@ -93,7 +95,7 @@ public struct ClosureHandle : IDisposable
         _handle = GCHandle.Alloc(target);
         _policy = policy;
         _transferred = false;
-        _disposed = false;
+        _disposeState = 0;
     }
 
     /// <summary>
@@ -140,8 +142,7 @@ public struct ClosureHandle : IDisposable
     /// </remarks>
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
+        if (System.Threading.Interlocked.Exchange(ref _disposeState, 1) != 0) return;
 
         bool shouldFree = _policy == ClosureHandlePolicy.NonEscaping || !_transferred;
         if (shouldFree && _handle.IsAllocated)

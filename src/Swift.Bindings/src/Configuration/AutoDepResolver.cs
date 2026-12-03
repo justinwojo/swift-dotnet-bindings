@@ -155,7 +155,7 @@ namespace BindingsGeneration
                 // (FrameworkDependencyInfo.cs). All four probes above build their candidate FROM
                 // that synthesized name, so they can only hit a repo that happens to name its
                 // projects by the same convention. A repo that names them anything else — e.g.
-                // `FBAEMKit/SwiftBindings.Facebook.AEM.csproj` next to `FBAEMKit.xcframework` —
+                // `FXAEMKit/SwiftBindings.Vendor.AEM.csproj` next to `FXAEMKit.xcframework` —
                 // misses every probe and reports a satisfied dependency closure as unresolved.
                 //
                 // Threading the real identity through the record instead is not available: the

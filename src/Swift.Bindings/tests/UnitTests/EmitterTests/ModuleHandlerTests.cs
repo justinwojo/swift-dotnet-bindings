@@ -522,8 +522,8 @@ public class ModuleHandlerTests
     public void EmitSwiftImports_FiltersUnreferencedDependency()
     {
         // Regression: the validation pipeline auto-broadcasts every sibling xcframework
-        // as `--framework-dependency`, including C++-only siblings (absl/grpc/leveldb/
-        // openssl_grpc/grpcpp). The bound module's swiftinterface doesn't import them,
+        // as `--framework-dependency`, including C++-only siblings (a utility
+        // library, an RPC stack, a key-value store). The bound module's swiftinterface doesn't import them,
         // and their Clang umbrella headers can't compile in swiftc without `-Xcc
         // -std=c++17` flags. EmitSwiftImports must drop unreferenced deps when a
         // swiftinterface is available.
@@ -538,11 +538,11 @@ public class ModuleHandlerTests
             var (_, swiftOutput) = EmitModuleWithDependencies("TestModule", new List<string>(),
                 moduleDecl =>
                 {
-                    moduleDecl.DependencyModuleNames = new List<string> { "absl" };
+                    moduleDecl.DependencyModuleNames = new List<string> { "cxxcore" };
                     moduleDecl.SwiftInterfacePath = interfaceFile;
                 });
 
-            Assert.DoesNotContain("import absl", swiftOutput);
+            Assert.DoesNotContain("import cxxcore", swiftOutput);
         }
         finally
         {
@@ -589,8 +589,8 @@ public class ModuleHandlerTests
     public void EmitSwiftImports_QualifierMatchIsWholeWord()
     {
         // `FooBar` in the swiftinterface must NOT count as a reference to module `Foo`.
-        // Word-boundary matching is what keeps "absl" from being preserved when a
-        // bound module mentions some unrelated `abslBenchmark` symbol.
+        // Word-boundary matching is what keeps "cxxcore" from being preserved when a
+        // bound module mentions some unrelated `cxxcoreBenchmark` symbol.
         var interfaceFile = Path.GetTempFileName();
         try
         {
@@ -694,8 +694,8 @@ public class ModuleHandlerTests
     [Fact]
     public void EmitSwiftImports_SkipsImplementationOnlyDeclaredImport()
     {
-        // Regression: `@_implementationOnly import absl` in the bound module's
-        // swiftinterface must NOT carry into the wrapper. absl is a C++-only sibling
+        // Regression: `@_implementationOnly import cxxcore` in the bound module's
+        // swiftinterface must NOT carry into the wrapper. cxxcore is a C++-only sibling
         // and swiftc cannot load it without -Xcc -std=c++17. Non-public attribute
         // imports are not part of the wrapper's compile surface.
         var interfaceFile = Path.GetTempFileName();
@@ -703,7 +703,7 @@ public class ModuleHandlerTests
         {
             File.WriteAllText(interfaceFile,
                 "// swift-interface-format-version: 1.0\n" +
-                "@_implementationOnly import absl\n" +
+                "@_implementationOnly import cxxcore\n" +
                 "import Foundation\n" +
                 "public struct Marker {}\n");
 
@@ -714,7 +714,7 @@ public class ModuleHandlerTests
                     moduleDecl.SwiftInterfacePath = interfaceFile;
                 });
 
-            Assert.DoesNotContain("import absl", swiftOutput);
+            Assert.DoesNotContain("import cxxcore", swiftOutput);
         }
         finally
         {
@@ -730,24 +730,24 @@ public class ModuleHandlerTests
         // still be dropped when the bound module marks it `@_implementationOnly`
         // / `private` / `internal` / `fileprivate` / `package`. Without the
         // non-public filter, the DependencyModuleNames branch short-circuits
-        // the public-import checks and emits `import absl` anyway.
+        // the public-import checks and emits `import cxxcore` anyway.
         var interfaceFile = Path.GetTempFileName();
         try
         {
             File.WriteAllText(interfaceFile,
                 "// swift-interface-format-version: 1.0\n" +
-                "private import absl\n" +
+                "private import cxxcore\n" +
                 "import Foundation\n" +
                 "public struct Marker {}\n");
 
             var (_, swiftOutput) = EmitModuleWithDependencies("TestModule", new List<string>(),
                 moduleDecl =>
                 {
-                    moduleDecl.DependencyModuleNames = new List<string> { "absl" };
+                    moduleDecl.DependencyModuleNames = new List<string> { "cxxcore" };
                     moduleDecl.SwiftInterfacePath = interfaceFile;
                 });
 
-            Assert.DoesNotContain("import absl", swiftOutput);
+            Assert.DoesNotContain("import cxxcore", swiftOutput);
         }
         finally
         {
@@ -3449,11 +3449,11 @@ public class ModuleHandlerTests
         // `Module.Type` reference into a nested-type lookup on that class, which fails.
         // Projected companion types keep a leading-underscore prefix, so they need the same
         // qualification as PascalCase ones — the type is a namespace member either way.
-        var input = "public static void Register(SwiftyRSA._objc_ClearMessage message)";
+        var input = "public static void Register(RsaKit._objc_ClearMessage message)";
 
-        var result = StringEmitter.QualifyNamespaceReferences(input, "SwiftyRSA", new HashSet<string>());
+        var result = StringEmitter.QualifyNamespaceReferences(input, "RsaKit", new HashSet<string>());
 
-        Assert.Contains("global::SwiftyRSA._objc_ClearMessage", result);
+        Assert.Contains("global::RsaKit._objc_ClearMessage", result);
     }
 
     [Fact]
@@ -3462,12 +3462,12 @@ public class ModuleHandlerTests
         // The counterpart to the underscore case: a lowercase start marks a member access on
         // the colliding class rather than a namespace member, so rewriting it would retarget
         // a real static call at the namespace and break it.
-        var input = "var value = SwiftyRSA.sharedInstance;";
+        var input = "var value = RsaKit.sharedInstance;";
 
-        var result = StringEmitter.QualifyNamespaceReferences(input, "SwiftyRSA", new HashSet<string>());
+        var result = StringEmitter.QualifyNamespaceReferences(input, "RsaKit", new HashSet<string>());
 
-        Assert.DoesNotContain("global::SwiftyRSA.sharedInstance", result);
-        Assert.Contains("SwiftyRSA.sharedInstance", result);
+        Assert.DoesNotContain("global::RsaKit.sharedInstance", result);
+        Assert.Contains("RsaKit.sharedInstance", result);
     }
 
     [Fact]
@@ -3475,12 +3475,12 @@ public class ModuleHandlerTests
     {
         // The pass runs over output that already contains qualified references; re-qualifying
         // one would produce `global::global::`, which does not parse.
-        var input = "public static void Use(global::SwiftyRSA.PublicKey key)";
+        var input = "public static void Use(global::RsaKit.PublicKey key)";
 
-        var result = StringEmitter.QualifyNamespaceReferences(input, "SwiftyRSA", new HashSet<string>());
+        var result = StringEmitter.QualifyNamespaceReferences(input, "RsaKit", new HashSet<string>());
 
         Assert.DoesNotContain("global::global::", result);
-        Assert.Contains("global::SwiftyRSA.PublicKey", result);
+        Assert.Contains("global::RsaKit.PublicKey", result);
     }
 
     [Fact]

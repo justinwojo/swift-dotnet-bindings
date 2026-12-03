@@ -56,7 +56,7 @@ public static class AppleFrameworkImportDetector
     // the bound module's Swift package boundary — and the generated wrapper is a separate
     // module produced by swiftc with its own `-module-name`, NOT a package-member of the bound
     // source. Re-emitting any of these as plain `import X` would force swiftc to resolve X even
-    // though no public surface needs it (X is often a C++-only sibling like absl/grpc/leveldb
+    // though no public surface needs it (X is often a C++-only sibling such as a utility, RPC or key-value-store module
     // that swiftc cannot import; or for `package`, a peer module the wrapper has no package-
     // boundary access to).
     private static readonly Regex NonPublicImportRegex = new(
@@ -175,7 +175,7 @@ public static class AppleFrameworkImportDetector
     /// <c>private</c>, <c>internal</c>, <c>fileprivate</c>). Callers that re-emit imports into a
     /// downstream wrapper module use this to skip imports that aren't transitively visible — the
     /// wrapper inherits the bound module's public surface only, so non-public imports MUST NOT be
-    /// re-emitted (they'd force swiftc to resolve C++-only siblings like absl/grpc/leveldb that
+    /// re-emitted (they'd force swiftc to resolve C++-only siblings (utility, RPC, key-value-store modules) that
     /// the wrapper has no reason to load).
     /// </summary>
     public static HashSet<string> ExtractNonPublicImports(string swiftInterfaceText)

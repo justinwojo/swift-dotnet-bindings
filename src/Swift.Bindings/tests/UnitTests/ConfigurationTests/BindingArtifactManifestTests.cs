@@ -689,13 +689,13 @@ public class BindingArtifactManifestTests
         // ObjC drop set as an ObjCSection. binding-report.json is rederived from the manifest, so the
         // ObjC skips must survive a JSON round-trip AND fold into the SAME SkipTriage/ReviewCount gate
         // as the Swift surface — otherwise an ObjC-heavy library's drops stay invisible to the release
-        // signal (the exact "47 dropped in FBSDKCoreKit, none in any persisted artifact" gap).
+        // signal (the exact "47 dropped in one real-world ObjC framework, none in any persisted artifact" gap).
         var diagnostics = new ObjCBindingDiagnostics();
-        diagnostics.RecordSkip("Method", "FBSDKBasicUtility.jsonObjectWithData",
+        diagnostics.RecordSkip("Method", "FXSDKBasicUtility.jsonObjectWithData",
             ObjCSkipReason.UnresolvableType, "NSJSONReadingOptions not in registry");
         diagnostics.RecordSkip("class", "OMIDAdSession",
             ObjCSkipReason.MissingNativeSymbol, "no _OBJC_CLASS_$_OMIDAdSession symbol");
-        diagnostics.RecordSkip("Function", "FBSDKLog",
+        diagnostics.RecordSkip("Function", "FXSDKLog",
             ObjCSkipReason.VariadicFunction, "variadic function");
 
         var swift = NewReport("Mixed");
@@ -721,7 +721,7 @@ public class BindingArtifactManifestTests
 
         // All three ObjC drops appear in the projected report's skip list with their mapped reasons.
         Assert.Contains(projected.SkippedItems,
-            i => i.Reason == SkipReason.ObjCUnresolvableType && i.Name == "FBSDKBasicUtility.jsonObjectWithData");
+            i => i.Reason == SkipReason.ObjCUnresolvableType && i.Name == "FXSDKBasicUtility.jsonObjectWithData");
         Assert.Contains(projected.SkippedItems, i => i.Reason == SkipReason.ObjCMissingNativeSymbol);
         Assert.Contains(projected.SkippedItems, i => i.Reason == SkipReason.ObjCVariadicFunction);
 

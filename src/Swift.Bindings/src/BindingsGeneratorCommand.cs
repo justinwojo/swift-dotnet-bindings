@@ -1269,8 +1269,8 @@ public static class BindingsGeneratorCommand
         // Mixed ObjC+Swift type-resolution bridge (Phase 1): parse the ObjC half BEFORE Swift
         // generation so records synthesized from the ObjC surface (classes → ObjCBridged, NS_ENUM →
         // SimpleEnum) can be registered into the target module's database before Swift resolution
-        // runs. A Swift member that names an ObjC type (e.g. FBSDKCoreKit.AccessToken, bound on the
-        // ObjC side as `partial interface FBSDKAccessToken`) then resolves to the companion's C# type
+        // runs. A Swift member that names an ObjC type (e.g. FXSDKCoreKit.AccessToken, bound on the
+        // ObjC side as `partial interface FXSDKAccessToken`) then resolves to the companion's C# type
         // instead of degrading to object/AnyType or being dropped. The ObjC pipeline is split so this
         // single parse feeds both the bridge here and the companion emission below (FilterAndEmit) —
         // clang runs once. Emission is deferred until after the Swift pass writes swift-types.json
@@ -1292,7 +1292,7 @@ public static class BindingsGeneratorCommand
                 xcframeworkPath!, platformTarget, logger, platformInfo: platformInfo);
             // A2: thread the resolved dependency slice dirs (manual --framework-dependency +
             // auto-detected) into the ObjC clang -F search path so a mixed framework whose umbrella
-            // header cross-imports a dependency (e.g. FBSDKLoginKit → FBSDKCoreKit) resolves.
+            // header cross-imports a dependency (e.g. FXSDKLoginKit → FXSDKCoreKit) resolves.
             var mixedObjcSearchPaths = MergeObjCFrameworkSearchPaths(
                 mixedSiblingPaths,
                 SelectObjCDependencySearchPaths(resolvedDependencies, platformTarget));

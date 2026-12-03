@@ -414,13 +414,13 @@ public class AbiIngestionContractTests
     /// never bound. So it must be a deliberate skip (SkippedWithReason), never a DroppedWithError and
     /// never an AbiJson degradation. Without this exemption every ObjC-touching binding's
     /// reconciliation tally is poisoned and <c>--strict-inputs</c> fails closed spuriously
-    /// (regression from b297b66f: Quick/BonMot/Firebase/… all tripped the gate). Both arms of the
-    /// exemption (decl-attribute and USR-prefix) are exercised so dropping either turns a case red.
+    /// (regression from b297b66f: several real-world ObjC-touching libraries tripped the gate).
+    /// Both arms of the exemption (decl-attribute and USR-prefix) are exercised so dropping either turns a case red.
     /// The non-ObjC <c>Ghost</c> drop test above remains the negative control: a genuine Swift type
     /// that lost its mangled name still drops loudly.
     /// </summary>
     [Theory]
-    [InlineData("Class", "c:objc(cs)QuickSpec", true)]          // ObjC class: USR + ObjC attr (real Quick shape)
+    [InlineData("Class", "c:objc(cs)RunnerSpec", true)]         // ObjC class: USR + ObjC attr (real test-framework shape)
     [InlineData("Protocol", "c:objc(pl)NSObject", true)]        // ObjC protocol: USR + ObjC attr
     [InlineData("Struct", "c:@T@NSAttributedStringKey", false)] // C-typedef struct: USR-prefix arm only, no ObjC attr
     public void ParseModule_ObjCRootedBindableMissingMangledName_SkippedNotDropped(

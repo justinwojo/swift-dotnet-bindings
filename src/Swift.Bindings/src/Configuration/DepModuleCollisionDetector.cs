@@ -12,10 +12,10 @@ namespace BindingsGeneration;
 /// protocol) or Objective-C class that the dependency exports.
 ///
 /// Why this matters: when a bound module's swiftinterface references qualified names
-/// like <c>GTMSessionFetcher.GTMSessionFetcherServiceProtocol</c>, swiftc tries to
-/// resolve the leading identifier as either the <i>module</i> <c>GTMSessionFetcher</c>
-/// or the <i>class</i> <c>GTMSessionFetcher</c>. The class wins, member lookup fails,
-/// and swiftc reports "type 'GTMSessionFetcher' has no member 'GTMSessionFetcherServiceProtocol'".
+/// like <c>SessionFetcher.SessionFetcherServiceProtocol</c>, swiftc tries to
+/// resolve the leading identifier as either the <i>module</i> <c>SessionFetcher</c>
+/// or the <i>class</i> <c>SessionFetcher</c>. The class wins, member lookup fails,
+/// and swiftc reports "type 'SessionFetcher' has no member 'SessionFetcherServiceProtocol'".
 /// <see cref="SwiftWrapperCompiler.PrecompileCollidingModule"/> already knows how to
 /// patch the bound interface to strip the <c>&lt;Module&gt;.</c> qualifier; this detector
 /// is the missing piece that finds <i>which</i> dep modules need the patch.

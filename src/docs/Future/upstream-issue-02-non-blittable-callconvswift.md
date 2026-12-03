@@ -19,7 +19,7 @@
 
 **Summary:**
 
-`CallConvSwift` P/Invokes reject all non-blittable parameter and return types. This is the single largest barrier to direct Swift interop — across 51 third-party Swift library bindings (Nuke, Alamofire, Stripe, Lottie, BlinkID, Kingfisher, etc.), **~67% of P/Invokes require `@_cdecl` Swift wrapper functions** primarily because of this restriction. If non-blittable types were supported, the wrapper rate would drop to ~20% (the remaining wrappers handle Swift ABI patterns that C# P/Invoke can't express, like vtable dispatch and hidden metatype parameters).
+`CallConvSwift` P/Invokes reject all non-blittable parameter and return types. This is the single largest barrier to direct Swift interop — across 51 third-party Swift library bindings (image loading, networking, payments, animation, document scanning and more), **~67% of P/Invokes require `@_cdecl` Swift wrapper functions** primarily because of this restriction. If non-blittable types were supported, the wrapper rate would drop to ~20% (the remaining wrappers handle Swift ABI patterns that C# P/Invoke can't express, like vtable dispatch and hidden metatype parameters).
 
 **Where the restriction is enforced:**
 

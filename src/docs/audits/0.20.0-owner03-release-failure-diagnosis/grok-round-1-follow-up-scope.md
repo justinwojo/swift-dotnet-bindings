@@ -19,16 +19,16 @@ edits in `src/docs/audits/0.20.0-owner03-release-failure-diagnosis.md`.
    `MethodLevelGenericOpeningTests.cs`, requires inversion of its no-pre-catch and
    one-write assertions, calls for a sibling occurrence-count audit, and identifies
    the runtime test type as `BasicThrowingTests`.
-4. **Medium B05 Nuke cell dependency — fixed.** B05 now requires whole-cell green only
-   for Mappedin and identity-filtered confirmation for Nuke native-width behavior. It
-   explicitly leaves whole Nuke cells to B12 after B03.
+4. **Medium B05 ImagePipeline cell dependency — fixed.** B05 now requires whole-cell green only
+   for MapSDK and identity-filtered confirmation for ImagePipeline native-width behavior. It
+   explicitly leaves whole ImagePipeline cells to B12 after B03.
 
 Adjacent Low precision edits: the verdict distinguishes 18 red library cells from the
 harness-only signature; D11 names the same defective pattern in `run-all-device.sh`;
 D04 accurately separates `ShowMapOptions` seed coverage from `FocusOptions`
 mutation/writeback. The D03 render-effect analogue remains required because the user
 explicitly requires a first-party regression home for every signature; its four-arm
-Lottie differential remains the layer discriminator.
+AnimationKit differential remains the layer discriminator.
 
 ## Review limits
 

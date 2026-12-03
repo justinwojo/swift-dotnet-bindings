@@ -227,10 +227,10 @@ public class ClangAstInvokerTests
         var runner = ImportRetryRunner();
         var invoker = new ClangAstInvoker(runner, Logger);
 
-        invoker.InvokeClangAstDump("/tmp/test.h", "/tmp/fw", isSimulator: true, moduleName: "Intercom");
+        invoker.InvokeClangAstDump("/tmp/test.h", "/tmp/fw", isSimulator: true, moduleName: "ChatDesk");
 
         var retry = Assert.Single(runner.Invocations, i => i.Arguments.Contains("-fmodules") && i.Arguments.Contains("-ast-dump=json"));
-        Assert.Contains("-fmodule-name=Intercom", retry.Arguments);
+        Assert.Contains("-fmodule-name=ChatDesk", retry.Arguments);
     }
 
     [Fact]
@@ -273,8 +273,8 @@ public class ClangAstInvokerTests
     [Fact]
     public void ExtractDeclaredModuleName_FrameworkModule_IsRead()
     {
-        Assert.Equal("Intercom", ClangAstInvoker.ExtractDeclaredModuleName(
-            "framework module Intercom {\n  umbrella header \"Intercom.h\"\n  export *\n}\n"));
+        Assert.Equal("ChatDesk", ClangAstInvoker.ExtractDeclaredModuleName(
+            "framework module ChatDesk {\n  umbrella header \"ChatDesk.h\"\n  export *\n}\n"));
     }
 
     [Fact]
@@ -282,8 +282,8 @@ public class ClangAstInvokerTests
     {
         // `module * { export * }` is the wildcard submodule form. Returning "*" would produce
         // -fmodule-name=* — accepted by clang, matching nothing, silently lossy.
-        Assert.Equal("Intercom", ClangAstInvoker.ExtractDeclaredModuleName(
-            "framework module Intercom {\n  umbrella \"Headers\"\n  module * { export * }\n}\n"));
+        Assert.Equal("ChatDesk", ClangAstInvoker.ExtractDeclaredModuleName(
+            "framework module ChatDesk {\n  umbrella \"Headers\"\n  module * { export * }\n}\n"));
     }
 
     [Fact]

@@ -1545,11 +1545,11 @@ public class ConcreteSpecializationEngine
     /// Background: parent-only CSM emits one overload per parent tuple per method. Some
     /// methods carry stricter constraints than the parent type (e.g.
     /// <c>MusicCatalogResourceRequest.init() where MusicItemType : MusicCatalogTopLevelResourceRequesting</c>
-    /// or <c>DataResponsePublisher.init(_:queue:) where Value == Data?</c>).
+    /// or <c>ResponsePublisher.init(_:queue:) where Value == Data?</c>).
     /// The parent-tuple resolution checks parent-type-level constraints only; per-method
     /// strictness lives in <see cref="MethodDecl.RawGenericSig"/>. Without this gate, the
     /// generated Swift wrapper emits <c>MusicCatalogResourceRequest&lt;Album&gt;()</c> or
-    /// <c>DataResponsePublisher&lt;URLEncoding&gt;(...)</c> against constraints the chosen
+    /// <c>ResponsePublisher&lt;ParameterEncoder&gt;(...)</c> against constraints the chosen
     /// conformer does not satisfy, producing a hard Swift compile error.
     /// </para>
     /// <para>

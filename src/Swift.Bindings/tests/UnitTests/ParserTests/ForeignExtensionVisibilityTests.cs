@@ -178,7 +178,7 @@ public class ForeignExtensionVisibilityTests
     }
 
     // Seeds the metadata accessor for Foundation.Date so the foreign struct receiver is
-    // KEPT during parsing. In a real Facebook build the accessor resolves through the
+    // KEPT during parsing. In a real library build the accessor resolves through the
     // Foundation dependency's TBD; with empty demangling results the parser would throw
     // (no accessor) and drop the struct in HandleNode before classification runs.
     private static DemanglingResults CreateDemanglingResultsForDate()

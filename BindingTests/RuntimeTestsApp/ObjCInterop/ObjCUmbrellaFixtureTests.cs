@@ -521,10 +521,10 @@ public class ObjCUmbrellaFixtureTests : TestBase
     {
         using var picker = new OUSourcePicker();
 
-        AssertEqual((int)OUSourceKind.MapLibre, (int)picker.NextAfter(OUSourceKind.MapTiler), "the first case advances to the second");
-        AssertEqual((int)OUSourceKind.Mapbox, (int)picker.NextAfter(OUSourceKind.MapLibre), "the second case advances to the third");
-        AssertEqual((int)OUSourceKind.MapTiler, (int)picker.NextAfter(OUSourceKind.Mapbox), "the last case wraps to the first");
-        AssertEqual(0, (int)OUSourceKind.MapTiler, "the stripped member kept its native raw value");
+        AssertEqual((int)OUSourceKind.MapVector, (int)picker.NextAfter(OUSourceKind.MapRaster), "the first case advances to the second");
+        AssertEqual((int)OUSourceKind.Mapgrid, (int)picker.NextAfter(OUSourceKind.MapVector), "the second case advances to the third");
+        AssertEqual((int)OUSourceKind.MapRaster, (int)picker.NextAfter(OUSourceKind.Mapgrid), "the last case wraps to the first");
+        AssertEqual(0, (int)OUSourceKind.MapRaster, "the stripped member kept its native raw value");
     }
 
     /// <summary>

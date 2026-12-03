@@ -10,7 +10,7 @@ namespace RuntimeTestsApp.Protocols;
 
 /// <summary>
 /// Guards the inout-non-frozen-struct protocol dispatch regression: a protocol requirement
-/// taking an `inout` non-frozen struct (the GRDB row/statement-writer shape). The generated
+/// taking an `inout` non-frozen struct (the shape of a row/statement writer that mutates a non-frozen value in place). The generated
 /// C# interface must declare the parameter with `ref` so conformers can satisfy it — when the
 /// interface omitted `ref`, every concrete conformer failed with CS0535.
 ///

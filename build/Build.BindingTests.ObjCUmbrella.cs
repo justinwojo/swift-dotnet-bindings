@@ -13,7 +13,7 @@ using Serilog;
 // (`Sources/ObjCUmbrella/`) built with clang, generated through the generator's `--objc`
 // pipeline (bgen ApiDefinition.cs), and consumed by RuntimeTestsApp via a single
 // ProjectReference to the emitted binding csproj. It is the durable regression gate for the
-// generator behaviors a real pure-ObjC clang-umbrella library (e.g. MapLibre) depends on —
+// generator behaviors a real pure-ObjC clang-umbrella library (e.g. a map-rendering SDK) depends on —
 // duplicate-selector flattening, static-inline exclusion, protocol-typed collection round-trip,
 // optional-delegate reverse dispatch, and the ML-1 property-vs-method disambiguation (commit
 // 3e5a0a5e). It rides the same lifecycle as the Swift fixture: BuildXcframework builds its

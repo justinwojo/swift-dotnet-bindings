@@ -2559,7 +2559,7 @@ public static partial class ConcreteProtocolSpecializationEmitter
                         break;
                     case CdeclReturnKind.ClassPointer:
                         // A direct class-pointer return may name a class from ANOTHER module
-                        // (e.g. a Moya method returning Alamofire.Session). That class's
+                        // (e.g. an API-client library's method returning its networking dependency's NetKit.Session). That class's
                         // SwiftHandle-taking constructor is `private`, so `new Foreign(new
                         // SwiftHandle(...))` fails cross-module with CS1729. Route through
                         // MarshalFromSwiftObject<T>, which calls the PUBLIC static

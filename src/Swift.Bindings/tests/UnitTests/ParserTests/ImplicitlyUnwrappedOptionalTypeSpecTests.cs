@@ -18,8 +18,8 @@ namespace BindingsGeneration.Tests;
 /// The distinction is not cosmetic. Swift's conformance checker rejects a `T?` witness for a `T!`
 /// requirement — "candidate has non-matching type" — so a synthesized EveryProtocol stub for a
 /// protocol declaring `var backgroundView: UIView! { get }` fails to compile if the witness renders
-/// as `UIView?`. Observed against SwiftMessages (BackgroundViewable.backgroundView), Hero
-/// (HeroPreprocessor.hero) and Eureka (BaseRowType.baseCell).
+/// as `UIView?`. Observed against three real-world UI libraries (BackgroundViewable.backgroundView, a
+/// transition preprocessor's property and a form row's base cell).
 ///
 /// The spec keeps its Swift.Optional identity — IUO and Optional are the same type with the same
 /// layout and the same C# projection — and carries the spelling as a marker flag, mirroring how
@@ -88,7 +88,7 @@ public class ImplicitlyUnwrappedOptionalTypeSpecTests
 
     // Mirrors swift-api-digester's emission for an optional-typed member. For an IUO the `name`
     // field reads "ImplicitlyUnwrappedOptional" while printedName still renders with `?` and the
-    // USR is Optional's — verbatim shape observed in SwiftMessages' abi.json for
+    // USR is Optional's — verbatim shape observed in a real-world library's abi.json for
     // BackgroundViewable.backgroundView.
     private static Node CreateOptionalNode(string nodeName, string printedName)
     {

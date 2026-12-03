@@ -247,7 +247,7 @@ public class CompletionHandlerDetectorTests
         var (methodDecl, closureParam, closureHandler) = BuildMethodWithTrailingClosure(
             isAsync: false,
             returnVoid: true,
-            closureSpec: new ClosureTypeSpec(new NamedTypeSpec("TestModule.ConstraintMaker"), TupleTypeSpec.Empty),
+            closureSpec: new ClosureTypeSpec(new NamedTypeSpec("TestModule.AnchorMaker"), TupleTypeSpec.Empty),
             isEscaping: false);
 
         Assert.False(CompletionHandlerDetector.IsCompletionHandler(methodDecl, closureParam, closureHandler));

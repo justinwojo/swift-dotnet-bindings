@@ -10,7 +10,7 @@ import Foundation
 // witness accessor boxed a native Swift Set and the C# proxy tried to read it as an NSSet,
 // producing an uncompilable getter (empty first argument to GetINativeObject). C# obtains the
 // conformer as `any URLContainerProvider`, so the generated `URLContainerProviderProxy` dispatches
-// each requirement through the witness table — the exact path FBSDKLoginKit's `Set<LoggingBehavior>`
+// each requirement through the witness table — the exact path a social-login SDK's `Set<LoggingBehavior>`
 // (an NS_TYPED_ENUM element) surfaced once its typedef synthesized an ObjCBridgeable record.
 
 /// Protocol whose requirements return containers of an ObjC-bridgeable element (URL). Drives the

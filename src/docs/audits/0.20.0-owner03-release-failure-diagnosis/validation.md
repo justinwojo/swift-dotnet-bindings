@@ -28,7 +28,7 @@ Expected diagnostic result: failed, one test, with `Expected: 4030`, `Actual: 40
 at `RuntimeBaselinePlatformKeyTests.cs:140`. This intentionally reproduces D12; the
 diagnosis task does not update either baseline.
 
-The KeychainAccess scratch generation/build receipt and the unavailable CryptoKit
+The KeychainStore scratch generation/build receipt and the unavailable CryptoKit
 package preflight are recorded in the ledger's authority section. No full downstream
 matrix was rerun.
 
@@ -42,7 +42,7 @@ No Claude review was launched.
 - Round 1 report: `grok-round-1.md`; four accepted findings (one High, three Medium).
 - Accepted fixes: StoreKit Sandbox/Xcode path correction; all-shared-lane baseline
   reconciliation; inversion of the existing generic-opening `errorOut` assertion;
-  Nuke B05/B03 whole-cell dependency correction. Directly useful Low precision edits
+  ImagePipeline B05/B03 whole-cell dependency correction. Directly useful Low precision edits
   for the harness/device script, cell/signature wording, and inout fixture names were
   also applied.
 - Same-session follow-up: `grok-round-1-follow-up.md`; clean of High/Critical

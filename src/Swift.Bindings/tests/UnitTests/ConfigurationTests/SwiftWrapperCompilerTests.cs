@@ -705,15 +705,15 @@ namespace BindingsGeneration.Tests
 
             var root = Path.Combine(Path.GetTempPath(), $"swc_link_test_{Guid.NewGuid():N}");
             var fwSearchPath = Path.Combine(root, "deps");
-            var absl = Path.Combine(fwSearchPath, "absl.framework");
-            var firebaseCoreInternal = Path.Combine(fwSearchPath, "CloudPlatformSdkCoreInternal.framework");
+            var cxxcore = Path.Combine(fwSearchPath, "cxxcore.framework");
+            var cloudCoreInternal = Path.Combine(fwSearchPath, "CloudPlatformSdkCoreInternal.framework");
             var headerOnly = Path.Combine(fwSearchPath, "HeaderOnly.framework");
-            Directory.CreateDirectory(absl);
-            Directory.CreateDirectory(firebaseCoreInternal);
+            Directory.CreateDirectory(cxxcore);
+            Directory.CreateDirectory(cloudCoreInternal);
             Directory.CreateDirectory(headerOnly);
             // Stub Mach-O binaries (file presence is all the linker check verifies)
-            File.WriteAllBytes(Path.Combine(absl, "absl"), new byte[] { 0xCF, 0xFA, 0xED, 0xFE });
-            File.WriteAllBytes(Path.Combine(firebaseCoreInternal, "CloudPlatformSdkCoreInternal"),
+            File.WriteAllBytes(Path.Combine(cxxcore, "cxxcore"), new byte[] { 0xCF, 0xFA, 0xED, 0xFE });
+            File.WriteAllBytes(Path.Combine(cloudCoreInternal, "CloudPlatformSdkCoreInternal"),
                 new byte[] { 0xCF, 0xFA, 0xED, 0xFE });
             // HeaderOnly.framework has NO binary -> must NOT be linked.
 
@@ -727,7 +727,7 @@ namespace BindingsGeneration.Tests
                     additionalFrameworkSearchPaths: new[] { fwSearchPath });
 
                 var (_, args) = LinkInvocation(runner);
-                Assert.Contains("-Xlinker -framework -Xlinker absl", args);
+                Assert.Contains("-Xlinker -framework -Xlinker cxxcore", args);
                 Assert.Contains("-Xlinker -framework -Xlinker CloudPlatformSdkCoreInternal", args);
                 Assert.DoesNotContain("-Xlinker -framework -Xlinker HeaderOnly", args);
             }
@@ -776,20 +776,20 @@ namespace BindingsGeneration.Tests
         [Fact]
         public void InvokeSwiftCompiler_TransitiveDepFrameworks_DedupesSameNameAcrossPaths()
         {
-            // Two search paths that each contain absl.framework (with a binary) must emit
-            // -Xlinker -framework -Xlinker absl exactly once.
+            // Two search paths that each contain cxxcore.framework (with a binary) must emit
+            // -Xlinker -framework -Xlinker cxxcore exactly once.
             var runner = new MockCommandRunner();
             runner.SetResponse("swiftc", 0, "");
 
             var root = Path.Combine(Path.GetTempPath(), $"swc_link_test_{Guid.NewGuid():N}");
             var pathA = Path.Combine(root, "depA");
             var pathB = Path.Combine(root, "depB");
-            var abslA = Path.Combine(pathA, "absl.framework");
-            var abslB = Path.Combine(pathB, "absl.framework");
-            Directory.CreateDirectory(abslA);
-            Directory.CreateDirectory(abslB);
-            File.WriteAllBytes(Path.Combine(abslA, "absl"), new byte[] { 0xCF, 0xFA, 0xED, 0xFE });
-            File.WriteAllBytes(Path.Combine(abslB, "absl"), new byte[] { 0xCF, 0xFA, 0xED, 0xFE });
+            var cxxcoreA = Path.Combine(pathA, "cxxcore.framework");
+            var cxxcoreB = Path.Combine(pathB, "cxxcore.framework");
+            Directory.CreateDirectory(cxxcoreA);
+            Directory.CreateDirectory(cxxcoreB);
+            File.WriteAllBytes(Path.Combine(cxxcoreA, "cxxcore"), new byte[] { 0xCF, 0xFA, 0xED, 0xFE });
+            File.WriteAllBytes(Path.Combine(cxxcoreB, "cxxcore"), new byte[] { 0xCF, 0xFA, 0xED, 0xFE });
 
             try
             {
@@ -802,8 +802,8 @@ namespace BindingsGeneration.Tests
 
                 var (_, args) = LinkInvocation(runner);
                 var occurrences = (args.Length - args.Replace(
-                    "-Xlinker -framework -Xlinker absl", "").Length)
-                    / "-Xlinker -framework -Xlinker absl".Length;
+                    "-Xlinker -framework -Xlinker cxxcore", "").Length)
+                    / "-Xlinker -framework -Xlinker cxxcore".Length;
                 Assert.Equal(1, occurrences);
             }
             finally { Directory.Delete(root, recursive: true); }

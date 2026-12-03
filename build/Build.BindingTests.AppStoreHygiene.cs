@@ -591,7 +591,7 @@ partial class Build
     // would be wrong — a framework touching no required-reason API legitimately ships none).
     // Sources are read from the local feed this leg packed. Inert for the runtime-only fixture
     // (SwiftBindingsRuntime declares no required-reason API and ships no manifest); it becomes
-    // load-bearing the moment a leg embeds a vendor framework that has one (Facebook, Intercom).
+    // load-bearing the moment a leg embeds a vendor framework that has one (social-login and customer-messaging SDKs ship them).
     // Returns the number of embedded frameworks actually compared, so the OK banner only claims
     // the check when it ran (it is inert on the runtime-only fixture).
     static int AssertPrivacyManifestsPreserved(AbsolutePath appBundle, AbsolutePath feedDir, List<string> failures)
@@ -659,7 +659,7 @@ partial class Build
 
                 // Nested sidecar: read the inner zip's entry names too. ZipArchive needs a seekable
                 // stream, and a zip entry stream is not seekable, so the inner archive is copied
-                // through memory. That is the whole native payload, not metadata — MapLibre's
+                // through memory. That is the whole native payload, not metadata — a map-rendering SDK's
                 // sidecar is ~10 MB and a multi-framework vendor could be several times that. Fine
                 // for a gate that runs once per leg on a dev/CI mac; if a feed ever grows large
                 // enough for this to matter, spill to a temp file instead of MemoryStream.

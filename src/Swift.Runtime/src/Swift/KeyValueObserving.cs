@@ -54,6 +54,8 @@ public sealed class KvoToken : IDisposable
 {
     private IntPtr _token;
     private GCHandle _handle;
+    // 0 = live, 1 = disposed; claimed with one atomic exchange.
+    private int _disposeState;
     private readonly Action<IntPtr> _invalidator;
 
     /// <param name="token">+1-retained NSKeyValueObservation token from Swift.</param>
@@ -69,17 +71,21 @@ public sealed class KvoToken : IDisposable
 
     public void Dispose()
     {
+        // Claim the release before invalidating. The invalidate shim takes the retained
+        // observation token, so a second invalidation would over-release it, and the change
+        // handler must stay rooted until the one invalidation returns: Swift can still deliver a
+        // change while it runs. A Dispose on another thread, or one re-entered from the
+        // invalidation, finds the claim taken and returns.
+        if (Interlocked.Exchange(ref _disposeState, 1) != 0)
+            return;
         try
         {
             if (_token != IntPtr.Zero)
-            {
-                var token = _token;
-                _token = IntPtr.Zero;
-                _invalidator(token);
-            }
+                _invalidator(_token);
         }
         finally
         {
+            _token = IntPtr.Zero;
             if (_handle.IsAllocated)
                 _handle.Free();
         }

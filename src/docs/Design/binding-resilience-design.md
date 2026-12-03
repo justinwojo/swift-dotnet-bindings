@@ -392,16 +392,16 @@ recorded here — the session docs are not the record.
 
 | Bucket | Count | Libraries |
 |---|---|---|
-| Recovered (loop-attributable green) | 3 | CSV.swift, PromiseKit, ReSwift — generate→ok, each via SWIFTBIND112 withdrawal of 1 unit |
-| Honest advancement (loop, still red) | 3 | CocoaMQTT (1 unit), Eureka (5), Hero (10) — withdrawals settle the Swift wrapper; now fail at the **C# compile** stage, i.e. exactly Family B, wave-2 Stage 4's target |
+| Recovered (loop-attributable green) | 3 | a CSV parser, a promises library and a unidirectional-state library — generate→ok, each via SWIFTBIND112 withdrawal of 1 unit |
+| Honest advancement (loop, still red) | 3 | an MQTT client (1 unit), a forms library (5) and a view-transition library (10) — withdrawals settle the Swift wrapper; now fail at the **C# compile** stage, i.e. exactly Family B, wave-2 Stage 4's target |
 | Honest red (loop fail-closed, SWIFTBIND111) | 19 | generate_failed→generate_failed; cause tally across products: 12 InputConfiguration, 7 RequiresGraphClosure, 1 IterationCapExhausted, 1 NoProgress, 2 Unattributable |
 | Degraded-green | 0 | no green binding carries a withdrawal |
 | Regression | 0 | worsened bucket empty |
 
 Environmental drift, excluded from the movement claim: 3 generate→compile flips with zero loop
-evidence (Macaw/MessageKit/YPImagePicker — NU1101 missing dependency-binding packages in the harness
+evidence (a vector-graphics library, a chat-UI library and an image-picker library — NU1101 missing dependency-binding packages in the harness
 feed) and 8 convert-cache flips (convert_failed→no_primary_products/compile_failed). Withdrawal
-report rows were spot-checked (CSV.swift, Hero): roots, cascades, owner, and details are honest; the
+report rows were spot-checked (the CSV parser and the view-transition library): roots, cascades, owner, and details are honest; the
 one mislabel found (withdrawal rows stamped `RecoveryStage: Emit`) was fixed in closeout —
 withdrawal-origin `EmitterFault` rows now classify at `SwiftCompile`.
 
@@ -447,9 +447,9 @@ green set; four-way accounting):
 
 | Bucket | Count | Libraries |
 |---|---|---|
-| Recovered (loop-attributable green) | 4 | FloatingPanel (2 accessor-group), Hero (3 accessor-group), OAuthSwift (1 accessor-group), Resolver (4 leaf-api) — **all** via the C#-plane verify-recover loop (session 03 / Stage 4), every withdrawal at the CSharpCompile stage, every root localized. Hero was wave-1's "honest advancement / Family B" waypoint (Swift wrapper settled, C#-stage red) — Stage 4 closed it, exactly as designed. |
+| Recovered (loop-attributable green) | 4 | a floating-panel UI library (2 accessor-group), the view-transition library (3 accessor-group), an OAuth client (1 accessor-group) and a dependency-injection container (4 leaf-api) — **all** via the C#-plane verify-recover loop (session 03 / Stage 4), every withdrawal at the CSharpCompile stage, every root localized. The view-transition library was wave-1's "honest advancement / Family B" waypoint (Swift wrapper settled, C#-stage red) — Stage 4 closed it, exactly as designed. |
 | Honest red (module-scoped) | 59 | cause tally below; every terminal cause is intrinsically module-scoped — none is red on a localized construct (the ratchet) |
-| Degraded-green | 7 | CSV.swift, PromiseKit, ReSwift (wave-1 recoveries, 1 withdrawal each) + the 4 recovered above — green bindings carrying honest localized withdrawal tombstones |
+| Degraded-green | 7 | the CSV parser, the promises library and the unidirectional-state library (wave-1 recoveries, 1 withdrawal each) + the 4 recovered above — green bindings carrying honest localized withdrawal tombstones |
 | Regression | 0 | worsened bucket empty (zero-tolerance) |
 
 **Honest-red cause tally (59, all module-scoped originating cause):** 18 convert_failed (ingestion
@@ -459,16 +459,15 @@ public bindable surface), 5 SWIFTBIND109 (ObjC-mixed fail-closed on upstream pac
 missing/invalid public ObjC header), 4 escalation-symptom, and 1 cross-module metadata/conformance
 resolution. The 4 escalation-symptom reds — 2 Unattributable / 1 NoProgress / 1 IterationCapExhausted
 — each carry a terminal enum that *looks* localized but whose **originating** error is a module-level
-ingestion failure the loop could not attribute to any unit: Amplitude-Swift = "missing required
-modules 'AmplitudeCore', 'AnalyticsConnector'"; Euclid = cross-module "Metadata accessor not found"
-across RealityFoundation / SIMD / Range; combine-schedulers + CasePathsCore = cross-module
+ingestion failure the loop could not attribute to any unit: a product-analytics SDK = "missing required
+modules" (two vendor modules); a 3D-geometry library = cross-module "Metadata accessor not found"
+across RealityFoundation / SIMD / Range; a Combine scheduler library + an enum case-path module = cross-module
 conformance/type resolution ("should have been processed in a previous module"). Zero of the 74 reds
 carries a synthesized-wrapper per-member compile error.
 
 **Environmental drift, excluded from the movement claim:** 15 NU1101 compile_failed — missing
-dependency-binding packages in the harness feed (Macaw, MessageKit, Moya, Needle, SwiftDraw, SwiftOTP,
-YPImagePicker, analytics-swift, dd-sdk-ios, epoxy-ios, swift-argument-parser, swift-clocks,
-swift-concurrency-extras, swift-dependencies, swift-identified-collections). These are harness-feed
+dependency-binding packages in the harness feed (15 corpus libraries, one of them Apple's
+`swift-argument-parser`; the rest third-party). These are harness-feed
 artifacts, not generator results; none was green at wave-2-start, and regression=0 confirms no
 start-green library regressed.
 

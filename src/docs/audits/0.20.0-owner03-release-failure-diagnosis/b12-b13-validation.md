@@ -1,5 +1,9 @@
 # OWNER-03 B12/B13 validation receipt
 
+Third-party libraries are referred to by neutral names (ImagePipeline, AnimationKit,
+MapSDK, DeviceInfo, KeychainStore); evidence paths that embedded a library name carry
+the neutral name instead.
+
 Date: 2026-09-15
 Disposition: **B12 complete; B13 requalification executed and blocked for publication**
 
@@ -22,8 +26,8 @@ artifacts and evidence were retained under
 
 ## Root-cause repairs and first-party regressions
 
-The Nuke failure was the remaining D06 forward-witness gap. A Swift-vended protocol
-existential could forward only an all-closure, `Void` requirement. Nuke's
+The ImagePipeline failure was the remaining D06 forward-witness gap. A Swift-vended protocol
+existential could forward only an all-closure, `Void` requirement. ImagePipeline's
 `DataLoading.loadData` shape mixes an ObjC-bridgeable `URLRequest`, two retained
 `@Sendable` callbacks (one carrying `Error?`), and an existential cancellation-token
 return. The repair:
@@ -47,7 +51,7 @@ and keeps optional existential returns fail-closed. Coordinated unit assertions 
 pin the P/Invoke return, cdecl calling convention and entry point, `finally` cleanup,
 retained callback copy-out, and owned-return construction together.
 
-First-party coverage uses the exact mixed Nuke shape in
+First-party coverage uses the exact mixed ImagePipeline shape in
 `ProtocolClosureSkipping.swift`, delayed callbacks after a forced GC, data/URL/error
 payload checks (including `.some(rejected)`), and cancellation-token dispatch after
 the producer is disposed. The allocations are created on a thread that is allowed to
@@ -81,13 +85,13 @@ The exact Pack log is
 `grok-followup/upstream-pack.log` (SHA-256
 `43d285d1daaa00f6381544d8fdc77d43062af60a56a39481c2628d9f516a5e9b`).
 The same package bytes were copied into the isolated downstream `local-packages`
-feed and rehash-verified before the follow-up Nuke run. Evidence paths in this
+feed and rehash-verified before the follow-up ImagePipeline run. Evidence paths in this
 paragraph are relative to `/private/tmp/owner03-b12-b13-20260914`.
 
 ## B12 package confirmations
 
 The original five required cells passed against the pre-review `packages-rootfix`
-set. The repaired candidate changes the SDK package bytes, so the three affected Nuke
+set. The repaired candidate changes the SDK package bytes, so the three affected ImagePipeline
 cells were rerun against the package identities above; CryptoKit and Translation are
 unchanged confirmations from the earlier package set and are not represented as tests
 of the repaired SDK bytes.
@@ -95,19 +99,19 @@ of the repaired SDK bytes.
 | Library | Platform | Result | Duration |
 |---|---|---:|---:|
 | CryptoKit | iOS device, NativeAOT | PASS | 39.3s |
-| Nuke | iOS simulator | PASS | 20.9s (repaired bytes) |
-| Nuke | iOS device, NativeAOT | PASS | 21.9s (repaired bytes) |
-| Nuke | tvOS simulator | PASS | 31.1s (repaired bytes) |
+| ImagePipeline | iOS simulator | PASS | 20.9s (repaired bytes) |
+| ImagePipeline | iOS device, NativeAOT | PASS | 21.9s (repaired bytes) |
+| ImagePipeline | tvOS simulator | PASS | 31.1s (repaired bytes) |
 | Translation | iOS device, NativeAOT | PASS | 19.6s |
 
 Structured receipts:
 
 - `downstream-receipts/20260915-055954.000Z-p11022-e0edc4b/regression-validate.json`
-  (Nuke)
+  (ImagePipeline)
 - `downstream-receipts/20260915-060400.841Z-p13502-e0edc4b/regression-validate.json`
   (CryptoKit and Translation)
-- `grok-followup/downstream-nuke-receipt-original/regression-validate.json`
-  (repaired-package Nuke rerun; SHA-256
+- `grok-followup/downstream-imagepipeline-receipt-original/regression-validate.json`
+  (repaired-package ImagePipeline rerun; SHA-256
   `5b8865e3c9d291f21e197222834aaa210c94e8022ab047e46e23d1338952dd59`)
 
 Both paths are relative to `/private/tmp/owner03-b12-b13-20260914`.
@@ -123,21 +127,21 @@ credential or sandbox authority is absent.
 | ActivityKit | iOS simulator | PASS | 22.9s |
 | ActivityKit | iOS device | BLOCKED | No explicit App ID provisioning profile granting `aps-environment`; `ACTIVITYKIT_PROVISIONING_PROFILE` and the fallback profile variable are unset. |
 | CryptoKit | iOS device | PASS | 39.3s, NativeAOT |
-| Lottie | iOS simulator | PASS | 39.4s |
-| Lottie | iOS device | PASS | 30.7s, NativeAOT |
-| Mappedin | iOS simulator | PASS | 105.4s after building the pinned 6.8.0 xcframework input |
-| Mappedin | iOS device | PASS | 94.0s, NativeAOT, same pinned input |
-| Nuke | iOS simulator | PASS | 20.9s, repaired package bytes |
-| Nuke | iOS device | PASS | 21.9s, NativeAOT, repaired package bytes |
-| Nuke | tvOS simulator | PASS | 31.1s, repaired package bytes |
+| AnimationKit | iOS simulator | PASS | 39.4s |
+| AnimationKit | iOS device | PASS | 30.7s, NativeAOT |
+| MapSDK | iOS simulator | PASS | 105.4s after building the pinned 6.8.0 xcframework input |
+| MapSDK | iOS device | PASS | 94.0s, NativeAOT, same pinned input |
+| ImagePipeline | iOS simulator | PASS | 20.9s, repaired package bytes |
+| ImagePipeline | iOS device | PASS | 21.9s, NativeAOT, repaired package bytes |
+| ImagePipeline | tvOS simulator | PASS | 31.1s, repaired package bytes |
 | StoreKit2 | iOS simulator | BLOCKED | `STOREKIT_SANDBOX_PRODUCT_ID` and signed-in Sandbox tester authority are absent; preflight stopped before app launch. |
 | StoreKit2 | tvOS simulator | BLOCKED | Same B09 external Sandbox authority; no `.storekit` command-line substitution is accepted. |
 | TipKit | Mac Catalyst | PASS | 26.7s |
 | Translation | iOS device | PASS | 19.6s, NativeAOT |
 
-The ActivityKit/Lottie receipt is
+The ActivityKit/AnimationKit receipt is
 `downstream-receipts/20260915-061013.075Z-p16695-e0edc4b/regression-validate.json`.
-The first Mappedin attempt in that receipt correctly exposed the absent xcframework;
+The first MapSDK attempt in that receipt correctly exposed the absent xcframework;
 the pinned-input rerun is
 `downstream-receipts/20260915-061712.298Z-p19911-e0edc4b/regression-validate.json`.
 TipKit is recorded in
@@ -154,8 +158,8 @@ receipts validate against `validate-qualification-receipt.py` with `--require-pa
 
 | Library | iOS simulator | iOS device NativeAOT |
 |---|---:|---:|
-| KeychainAccess | PASS, 35/35 | PASS, 35/35 |
-| DeviceKit | PASS, 26/26 | PASS, 26/26 |
+| KeychainStore | PASS, 35/35 | PASS, 35/35 |
+| DeviceInfo | PASS, 26/26 | PASS, 26/26 |
 
 Receipts and four wrapper-slice SHA-256 values are under
 `/private/tmp/owner03-b12-b13-20260914/internal-receipts`. Generation-time restore
@@ -166,23 +170,9 @@ and all four live runs passed.
 ## Applicable corpus identities
 
 The SDK generator/package input changed, so all 84 available corpus-r4 candidates are
-applicable:
-
-`ConfettiSwiftUI`, `DynamicColor`, `Euclid`, `Lightbox`, `Macaw`, `Pow`, `rive-ios`,
-`SwiftDraw`, `YPImagePicker`, `ChartView`, `DGCharts`, `epoxy-ios`, `HorizonCalendar`,
-`MagazineLayout`, `mecid-SwiftUICharts`, `MultiProgressView`, `swiftui-charts`,
-`SwiftUICharts`, `Auth0.swift`, `BlueCryptor`, `JWTDecode`, `RNCryptor`, `SwiftOTP`,
-`SwiftyRSA`, `Cache`, `CoreStore`, `Disk`, `SQLite.swift`, `SwiftyUserDefaults`,
-`ZIPFoundation`, `DDMathParser`, `Localize-Swift`, `Money`, `Siren`, `SwiftDate`,
-`SwiftLocation`, `SwiftRichString`, `Time`, `Factory`, `Needle`, `ReactorKit`,
-`Resolver`, `ReSwift`, `swift-dependencies`, `swift-identified-collections`,
-`CocoaMQTT`, `Get`, `Moya`, `OAuthSwift`, `SocketIO`, `AEXML`, `CSV.swift`, `Kanna`,
-`swift-protobuf`, `SwiftSoup`, `SwiftyJSON`, `SWXMLHash`, `Yams`, `Amplitude-Swift`,
-`analytics-swift`, `RevenueCat`, `SwiftyStoreKit`, `TelemetryDeck`, `CombineCocoa`,
-`CombineExt`, `PromiseKit`, `ReactiveSwift`, `Semaphore`, `swift-clocks`,
-`swift-concurrency-extras`, `Eureka`, `FloatingPanel`, `Hero`, `JTAppleCalendar`,
-`MessageKit`, `PinLayout`, `Stevia`, `SwiftMessages`, `Files`, `PathKit`,
-`swift-argument-parser`, `swift-numerics`, `swift-system`, and `Then`.
+applicable. Their identities are the 84 available inputs recorded in the corpus-r4
+authority (`outcomes.json`; see `corpus-r4-html-parser-arrayslice.md`); they are not
+repeated here.
 
 The corpus rerun did not proceed. The authority preflight rejected the missing explicit
 P9 source/package/toolchain/inventory receipts. The frozen capacity receipt recorded
@@ -314,7 +304,7 @@ Current first-party evidence, relative to
   `dc35591731a803256df8e8638a21b5079d23b0d2b08b3509e82f07ac38c06989`;
 - `upstream-protocol-closure-device-nativeaot.log` — SHA-256
   `77ee104acc2d8a43d59e99557eb520cec5ce7d766d0dfc8968f8266dadc3afab`;
-- `downstream-nuke-regression.log` — SHA-256
+- `downstream-imagepipeline-regression.log` — SHA-256
   `222bdb4d7c1263bbf2eab22c8ceabab2c893ae898165b8bc9734833aec06e5ea`.
 
 ## First-party and integrated validation
@@ -327,7 +317,7 @@ Current first-party evidence, relative to
 | Mixed-closure first-party simulator class | PASS, 50 / 0 / 1 known skip |
 | Mixed-closure first-party NativeAOT device class | PASS, 50 / 0 / 1 known skip |
 | Pack | PASS, exact log and four package hashes recorded above |
-| B12 required cells | PASS, 5/5 original confirmations; affected Nuke 3/3 rerun against repaired bytes |
+| B12 required cells | PASS, 5/5 original confirmations; affected ImagePipeline 3/3 rerun against repaired bytes |
 | B13 original-red downstream cells | BLOCKED, 11 pass / 3 external-authority blockers |
 | B13 internal cells | PASS, 4/4 |
 | Corpus-r4 | BLOCKED by authority and capacity; prior 24 nonzero / 36 absent retained |

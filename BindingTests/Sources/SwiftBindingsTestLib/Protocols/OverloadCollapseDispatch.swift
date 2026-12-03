@@ -5,10 +5,10 @@ import Foundation
 
 // MARK: - Existential-overload collapse + reverse dispatch
 //
-// Regression coverage for a real-world break first seen in FirebaseFirestore: a
+// Regression coverage for a real-world break first seen in a database SDK: a
 // reverse-dispatch protocol declares TWO overloads of the SAME method name whose
 // parameters are DIFFERENT existentials — here `record(any OverloadCollapseTagPrimary)`
-// and `record(any OverloadCollapseTagSecondary)` (Firestore's shape was
+// and `record(any OverloadCollapseTagSecondary)` (the real-world shape was
 // `add(any Expression)` / `add(any Sendable)`).
 //
 // The generator's three protocol key functions diverge on this shape:
@@ -25,7 +25,7 @@ import Foundation
 //
 // Before the fix the proxy therefore emitted a SECOND receiver dispatching to a
 // non-existent Record(IOverloadCollapseTagSecondary) overload → CS1503 in the generated
-// binding (24 of them in FirebaseFirestore.cs). The fix adds a raw-signature dedup to the
+// binding (24 of them in that SDK's generated binding). The fix adds a raw-signature dedup to the
 // receiver + static-init loops so only the surviving (first) overload's receiver is
 // emitted; the collapsed slot is left null, matching the interface's one-method reality.
 //

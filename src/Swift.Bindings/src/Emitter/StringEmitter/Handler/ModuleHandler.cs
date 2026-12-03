@@ -1410,7 +1410,7 @@ namespace BindingsGeneration
             // archive static-cloud-sdk libs whose otool-based auto-detection finds nothing still get
             // their sibling imports). DependencyModuleNames adds qualifier-only references
             // and is filtered against declared/scanned references so we drop C++-only
-            // siblings (absl/grpc/leveldb/openssl_grpc/grpcpp) whose Clang umbrella headers
+            // siblings (utility, RPC, key-value-store and TLS modules) whose Clang umbrella headers
             // can't compile in swiftc without `-Xcc -std=c++17` flags.
             //
             // When the swiftinterface is unavailable (apple-framework-mode unit tests,
@@ -1456,7 +1456,7 @@ namespace BindingsGeneration
                     // Skip imports the bound module marked as non-public (`@_implementationOnly`,
                     // `private`, `internal`, `fileprivate`). They aren't part of the public surface
                     // a wrapper sees, and re-emitting them forces swiftc to load C++-only siblings
-                    // (absl/grpc/leveldb) that the wrapper has no reason to depend on.
+                    // (utility, RPC, key-value-store modules) that the wrapper has no reason to depend on.
                     if (nonPublicImports != null && nonPublicImports.Contains(declared))
                         continue;
                     additionalImports.Add(AppleFrameworkRegistry.MapModuleToCompileImport(declared));
@@ -1467,7 +1467,7 @@ namespace BindingsGeneration
                 // Non-public imports (`@_implementationOnly`, `private`, `internal`,
                 // `fileprivate`, `package`) don't carry to the wrapper either way — declared
                 // depModule entries derived from them must NOT short-circuit the public-import
-                // checks below, otherwise the wrapper still ends up with `import absl` and the
+                // checks below, otherwise the wrapper still ends up with `import cxxcore` and the
                 // C++-only sibling fails to load.
                 if (nonPublicImports != null && nonPublicImports.Contains(depModule))
                     continue;
@@ -1481,7 +1481,7 @@ namespace BindingsGeneration
                     // explicit `import` line. The Apple-framework-only `scannedImports`
                     // doesn't see these. Qualified-reference match against the swiftinterface
                     // text catches `<Module>.<Type>` references while still rejecting C++-only
-                    // siblings (absl/grpc/leveldb/openssl_grpc/grpcpp) that the bound module
+                    // siblings (utility, RPC, key-value-store and TLS modules) that the bound module
                     // never mentions.
                     || (interfaceText != null && SwiftInterfaceReferencesModule(interfaceText, depModule)))
                 {
@@ -1536,9 +1536,9 @@ namespace BindingsGeneration
         // Used to discover dependency module references that are qualified inline but never appear as an explicit
         // `import` line. Requires the trailing `.` so a bare whole-word occurrence (parameter
         // name, type leaf, identifier substring, comment, or string literal) doesn't trigger a
-        // spurious `import` for short C++-only sibling names like `grpc` / `absl`. Also requires
+        // spurious `import` for short C++-only sibling names like `rpc` / `cxxcore`. Also requires
         // an identifier-start character after the dot to reject decimal literals
-        // (`3.absl` is impossible Swift but `absl.0` could occur in numeric debug output).
+        // (`3.cxxcore` is impossible Swift but `cxxcore.0` could occur in numeric debug output).
         // Returns false when the name doesn't appear in qualifier shape, or appears only inside
         // a larger identifier (e.g. `FooBar` for module `Foo`).
         private static bool SwiftInterfaceReferencesModule(string interfaceText, string moduleName)

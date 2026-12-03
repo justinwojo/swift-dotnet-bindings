@@ -750,7 +750,7 @@ public class PropertyHandlerTests
     [Fact]
     public void Emit_OptionalUrlArrayGetter_UsesNullableObjCCollectionPointerCarrier()
     {
-        // Segment.Analytics.pendingUploads is `[URL]?`. The Swift property wrapper returns one
+        // A real-world analytics client's `pendingUploads` property is `[URL]?`. The Swift property wrapper returns one
         // nullable retained NSArray pointer; the managed helper and P/Invoke must use the same
         // carrier rather than adding a SwiftOptional<SwiftArray<IntPtr>> out buffer.
         var typeDatabase = CreateTypeDatabaseWithFoundationTypes();

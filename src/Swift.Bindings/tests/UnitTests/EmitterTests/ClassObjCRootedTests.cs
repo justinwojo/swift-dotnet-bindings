@@ -349,18 +349,18 @@ public class ClassObjCRootedTests
     [Fact]
     public void GetObjCBaseTypeName_ThirdPartyRenamedObjCSuperclass_UsesObjCNameFromUsr()
     {
-        // A third-party ObjC class `FBSDKButton` is imported into Swift as `FBButton` (a Clang
+        // A third-party ObjC class `FXSDKButton` is imported into Swift as `FXButton` (a Clang
         // swift_name / NS_SWIFT_NAME rename), so the superclass carried in the ABI is the Swift
-        // name `FBSDKCoreKit.FBButton`. The C# binding for that class is produced by the ObjC
-        // ApiDefinition pipeline under its ObjC name (`FBSDKButton`), so the base reference must
+        // name `FXSDKCoreKit.FXButton`. The C# binding for that class is produced by the ObjC
+        // ApiDefinition pipeline under its ObjC name (`FXSDKButton`), so the base reference must
         // use the ObjC name (recovered from the Clang superclass USR), not the Swift name.
-        var cls = CreateClassDecl("FBLoginButton", "FBSDKLoginKit",
-            superclassUsr: "c:objc(cs)FBSDKButton",
-            superclassNames: new[] { "FBSDKCoreKit.FBButton" });
+        var cls = CreateClassDecl("FXLoginButton", "FXSDKLoginKit",
+            superclassUsr: "c:objc(cs)FXSDKButton",
+            superclassNames: new[] { "FXSDKCoreKit.FXButton" });
 
         var result = MarshallingHelpers.GetObjCBaseTypeName(cls);
 
-        Assert.Equal("FBSDKCoreKit.FBSDKButton", result);
+        Assert.Equal("FXSDKCoreKit.FXSDKButton", result);
     }
 
     [Fact]
@@ -395,19 +395,19 @@ public class ClassObjCRootedTests
     [Fact]
     public void GetObjCBaseTypeName_ThirdPartyObjCExportedSwiftSuperclass_UsesSwiftName()
     {
-        // An @objc-exported *Swift* class (e.g. `@objc(FBSDKIcon) open class FBIcon`) has a Clang
+        // An @objc-exported *Swift* class (e.g. `@objc(FXSDKIcon) open class FXIcon`) has a Clang
         // superclass USR, but carries a Swift-module origin marker (`c:@M@<module>@objc(cs)<Name>`).
-        // The dependency binds it via the *Swift* pipeline under its Swift name (`FBIcon`), NOT the
+        // The dependency binds it via the *Swift* pipeline under its Swift name (`FXIcon`), NOT the
         // ObjC ApiDefinition pipeline — so the base reference must use the Swift superclass name,
-        // not the ObjC name recovered from the USR. (Contrast with the pure-ObjC `FBSDKButton`
+        // not the ObjC name recovered from the USR. (Contrast with the pure-ObjC `FXSDKButton`
         // case above, which IS bound under its ObjC name.)
-        var cls = CreateClassDecl("MessengerIcon", "FBSDKShareKit",
-            superclassUsr: "c:@M@FBSDKCoreKit@objc(cs)FBSDKIcon",
-            superclassNames: new[] { "FBSDKCoreKit.FBIcon", "ObjectiveC.NSObject" });
+        var cls = CreateClassDecl("MessengerIcon", "FXSDKShareKit",
+            superclassUsr: "c:@M@FXSDKCoreKit@objc(cs)FXSDKIcon",
+            superclassNames: new[] { "FXSDKCoreKit.FXIcon", "ObjectiveC.NSObject" });
 
         var result = MarshallingHelpers.GetObjCBaseTypeName(cls);
 
-        Assert.Equal("FBSDKCoreKit.FBIcon", result);
+        Assert.Equal("FXSDKCoreKit.FXIcon", result);
     }
 
     [Fact]
@@ -451,36 +451,36 @@ public class ClassObjCRootedTests
         // Negative case: a genuinely external pure-ObjC base (bound in a DIFFERENT module) has no
         // same-module bridge record, so the bridge lookup misses and the existing USR-name resolution
         // runs unchanged — no regression to normal cross-module ObjC-rooted base classes.
-        var cls = CreateClassDecl("FBLoginButton", "FBSDKLoginKit",
-            superclassUsr: "c:objc(cs)FBSDKButton",
-            superclassNames: new[] { "FBSDKCoreKit.FBButton" });
+        var cls = CreateClassDecl("FXLoginButton", "FXSDKLoginKit",
+            superclassUsr: "c:objc(cs)FXSDKButton",
+            superclassNames: new[] { "FXSDKCoreKit.FXButton" });
         // DB has a bridge record for a DIFFERENT ObjC class in this module — not the superclass.
-        var db = BuildDbWithObjCBridgeRecord("FBSDKLoginKit", "FBSDKSomethingElse", "FacebookLogin");
+        var db = BuildDbWithObjCBridgeRecord("FXSDKLoginKit", "FXSDKSomethingElse", "FanbaseLogin");
 
-        var result = MarshallingHelpers.GetObjCBaseTypeName(cls, "FBSDKLoginKit", db);
+        var result = MarshallingHelpers.GetObjCBaseTypeName(cls, "FXSDKLoginKit", db);
 
-        Assert.Equal("FBSDKCoreKit.FBSDKButton", result);
+        Assert.Equal("FXSDKCoreKit.FXSDKButton", result);
     }
 
     [Fact]
     public void GetObjCBaseTypeName_ExternalObjCBase_SameLeafNameCollision_DoesNotFalseResolve()
     {
-        // Collision case: a module hosts BOTH a local ObjC helper whose Swift-import leaf is `FBButton`
-        // AND an unrelated Swift class whose genuinely-external base is `FBSDKCoreKit.FBButton`
-        // (USR `c:objc(cs)FBSDKButton`). The ABI leaf names collide (`FBButton`) but the USRs differ.
+        // Collision case: a module hosts BOTH a local ObjC helper whose Swift-import leaf is `FXButton`
+        // AND an unrelated Swift class whose genuinely-external base is `FXSDKCoreKit.FXButton`
+        // (USR `c:objc(cs)FXSDKButton`). The ABI leaf names collide (`FXButton`) but the USRs differ.
         // The same-module bridge lookup must NOT fire off the leaf-name match alone — the record's raw
-        // ObjC name (`FBButton`) disagrees with the USR's (`FBSDKButton`), so the external base resolves
-        // via the USR path (`FBSDKCoreKit.FBSDKButton`), not the local helper's projection.
-        var cls = CreateClassDecl("Widget", "FBSDKLoginKit",
-            superclassUsr: "c:objc(cs)FBSDKButton",
-            superclassNames: new[] { "FBSDKCoreKit.FBButton" });
+        // ObjC name (`FXButton`) disagrees with the USR's (`FXSDKButton`), so the external base resolves
+        // via the USR path (`FXSDKCoreKit.FXSDKButton`), not the local helper's projection.
+        var cls = CreateClassDecl("Widget", "FXSDKLoginKit",
+            superclassUsr: "c:objc(cs)FXSDKButton",
+            superclassNames: new[] { "FXSDKCoreKit.FXButton" });
         // Local ObjC helper of the SAME Swift-import leaf name but a distinct raw ObjC name.
-        var localHelper = MakeObjCBridgeRecord("FBSDKLoginKit", "FBButton", "FBButton", "FBSDKLoginKit");
-        var db = BuildDbFromRecords("FBSDKLoginKit", localHelper);
+        var localHelper = MakeObjCBridgeRecord("FXSDKLoginKit", "FXButton", "FXButton", "FXSDKLoginKit");
+        var db = BuildDbFromRecords("FXSDKLoginKit", localHelper);
 
-        var result = MarshallingHelpers.GetObjCBaseTypeName(cls, "FBSDKLoginKit", db);
+        var result = MarshallingHelpers.GetObjCBaseTypeName(cls, "FXSDKLoginKit", db);
 
-        Assert.Equal("FBSDKCoreKit.FBSDKButton", result);
+        Assert.Equal("FXSDKCoreKit.FXSDKButton", result);
     }
 
     [Fact]
@@ -544,20 +544,20 @@ public class ClassObjCRootedTests
     [Fact]
     public void GetObjCBaseTypeName_DependencyDeclaredItUnderTheSwiftImportName_UsesThatName()
     {
-        // Cross-module: `FBSDKButton` lives in a dependency, which bound it under its Swift-import
-        // name `FBButton`. Only the dependency's generation knows that, and it says so in its module
+        // Cross-module: `FXSDKButton` lives in a dependency, which bound it under its Swift-import
+        // name `FXButton`. Only the dependency's generation knows that, and it says so in its module
         // database — a record carrying an ObjC runtime name distinct from its C# name. Substituting
         // the USR's raw ObjC name here would emit a base the dependency never declared.
-        var cls = CreateClassDecl("FBLoginButton", "FBSDKLoginKit",
-            superclassUsr: "c:objc(cs)FBSDKButton",
-            superclassNames: new[] { "FBSDKCoreKit.FBButton" });
-        var record = MakeObjCBridgeRecord("FBSDKCoreKit", "FBButton", "FBButton", "FacebookCore.Binding")
-            with { ObjCRuntimeName = "FBSDKButton" };
-        var db = BuildDbFromRecords("FBSDKCoreKit", record);
+        var cls = CreateClassDecl("FXLoginButton", "FXSDKLoginKit",
+            superclassUsr: "c:objc(cs)FXSDKButton",
+            superclassNames: new[] { "FXSDKCoreKit.FXButton" });
+        var record = MakeObjCBridgeRecord("FXSDKCoreKit", "FXButton", "FXButton", "FanbaseCore.Binding")
+            with { ObjCRuntimeName = "FXSDKButton" };
+        var db = BuildDbFromRecords("FXSDKCoreKit", record);
 
-        var result = MarshallingHelpers.GetObjCBaseTypeName(cls, "FBSDKLoginKit", db);
+        var result = MarshallingHelpers.GetObjCBaseTypeName(cls, "FXSDKLoginKit", db);
 
-        Assert.Equal("FacebookCore.Binding.FBButton", result);
+        Assert.Equal("FanbaseCore.Binding.FXButton", result);
     }
 
     [Fact]
@@ -566,15 +566,15 @@ public class ClassObjCRootedTests
         // The same lookup with no rename marker on the dependency's record: that binding kept the
         // ObjC spelling, so the USR-derived name is still the correct base. Pins that the new
         // dependency lookup narrows to renamed types only and leaves every other binding alone.
-        var cls = CreateClassDecl("FBLoginButton", "FBSDKLoginKit",
-            superclassUsr: "c:objc(cs)FBSDKButton",
-            superclassNames: new[] { "FBSDKCoreKit.FBButton" });
-        var record = MakeObjCBridgeRecord("FBSDKCoreKit", "FBButton", "FBSDKButton", "FacebookCore.Binding");
-        var db = BuildDbFromRecords("FBSDKCoreKit", record);
+        var cls = CreateClassDecl("FXLoginButton", "FXSDKLoginKit",
+            superclassUsr: "c:objc(cs)FXSDKButton",
+            superclassNames: new[] { "FXSDKCoreKit.FXButton" });
+        var record = MakeObjCBridgeRecord("FXSDKCoreKit", "FXButton", "FXSDKButton", "FanbaseCore.Binding");
+        var db = BuildDbFromRecords("FXSDKCoreKit", record);
 
-        var result = MarshallingHelpers.GetObjCBaseTypeName(cls, "FBSDKLoginKit", db);
+        var result = MarshallingHelpers.GetObjCBaseTypeName(cls, "FXSDKLoginKit", db);
 
-        Assert.Equal("FBSDKCoreKit.FBSDKButton", result);
+        Assert.Equal("FXSDKCoreKit.FXSDKButton", result);
     }
 
     [Fact]
@@ -669,18 +669,18 @@ public class ClassObjCRootedTests
     public void ObjCBoundary_ThirdPartyRenamedSuperclass_EmitsObjCNameInDeclaration()
     {
         // End-to-end through ClassHandler's isObjCBoundary branch: the emitted base reference must
-        // be the dependency's ObjC-bound name (`FBSDKCoreKit.FBSDKButton`), not the Swift-renamed
-        // name (`FBSDKCoreKit.FBButton`) which does not resolve (the reported CS0234).
-        var cls = CreateClassDecl("FBLoginButton", "TestModule",
-            superclassUsr: "c:objc(cs)FBSDKButton",
-            superclassNames: new[] { "FBSDKCoreKit.FBButton" });
+        // be the dependency's ObjC-bound name (`FXSDKCoreKit.FXSDKButton`), not the Swift-renamed
+        // name (`FXSDKCoreKit.FXButton`) which does not resolve (the reported CS0234).
+        var cls = CreateClassDecl("FXLoginButton", "TestModule",
+            superclassUsr: "c:objc(cs)FXSDKButton",
+            superclassNames: new[] { "FXSDKCoreKit.FXButton" });
         cls.IsObjCRooted = true;
 
         var output = EmitSingleObjCRootedClass(cls);
 
-        var declLine = GetClassDeclarationLine(output, "FBLoginButton");
-        Assert.Contains("FBSDKCoreKit.FBSDKButton", declLine);
-        Assert.DoesNotContain("FBSDKCoreKit.FBButton,", declLine);
+        var declLine = GetClassDeclarationLine(output, "FXLoginButton");
+        Assert.Contains("FXSDKCoreKit.FXSDKButton", declLine);
+        Assert.DoesNotContain("FXSDKCoreKit.FXButton,", declLine);
     }
 
     #endregion
@@ -1037,7 +1037,7 @@ public class ClassObjCRootedTests
     {
         // An ObjC-rooted class inherits NSObject.Handle (a NativeHandle property). A Swift method
         // projected to `Handle` shadows it (CS0108) and breaks later `.Handle` reads (CS0428 — the
-        // reported FBAEMKit crash). The sibling-property rename axis, seeded with the curated
+        // reported FXAEMKit crash). The sibling-property rename axis, seeded with the curated
         // NSObject property names, renames the method to `HandleMethod`.
         var cls = CreateClassDecl("AEMReporter", "TestModule",
             superclassUsr: "c:objc(cs)NSObject",

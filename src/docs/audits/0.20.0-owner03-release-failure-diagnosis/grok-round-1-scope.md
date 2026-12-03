@@ -30,7 +30,7 @@ artifacts live below that tree.
 
 Focused extra evidence:
 
-- KeychainAccess fresh generation/build under `/private/tmp/owner03-keychain-current`
+- KeychainStore fresh generation/build under `/private/tmp/owner03-keychain-current`
   reproduced the 16 CS1503 consumer errors and showed the two collision-safe factories;
 - the exact existing baseline unit test reproduced expected `4030`, actual `4061` at
   `RuntimeBaselinePlatformKeyTests.cs:140`;

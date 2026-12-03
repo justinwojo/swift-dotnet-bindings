@@ -4530,7 +4530,7 @@ public class MethodWrapperEmitterTests
     [Fact]
     public void StaticConstrainedExtension_StaysBoundOnDirectPath()
     {
-        // `extension KingfisherWrapper where Base: UIImage { static func animatedImage(…) }`: the
+        // `extension ImageWrapper where Base: UIImage { static func animatedImage(…) }`: the
         // wrapper cannot reach a static behind a narrowing constraint, so the static keeps the
         // direct call it had before statics took the wrapper (with the ABI floor still deciding
         // whether that call is sound). The planning gate must not drop it as if it were headed

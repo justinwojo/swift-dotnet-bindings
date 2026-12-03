@@ -128,7 +128,7 @@ public class UnsupportedClosureAsyncThrowingParam {
 /// only rejected non-void async-non-throwing closures), routed to the legacy
 /// escaping-closure path, and emitted an undeclared `handlerBox` (CS0103) plus a
 /// callback that silently discarded the returned `Task`. Mirrors the real-world
-/// `YouTubePlayerKit.OpenURLAction.init(handler: @escaping (URL, YouTubePlayer) async -> Void)`
+/// `OpenURLAction.init(handler: @escaping (URL, VideoPlayer) async -> Void)` of a video-player library
 /// that surfaced this under `nuke validate`. Both the constructor and the method
 /// forms are pinned: the constructor reaches the closure-param skip gate through a
 /// different early-return than an instance method, and the constructor form is the
@@ -143,7 +143,7 @@ public class UnsupportedClosureAsyncVoidReturn {
     public init() {}
 
     // Async-void closure constructor parameter — skipped (single-arg form,
-    // YouTubePlayerKit OpenURLAction.init(handler:) shape).
+    // the video-player library's OpenURLAction.init(handler:) shape).
     public init(handler: @escaping (UnsupportedClosureRequest) async -> Void) {
         self.onOpen = handler
     }

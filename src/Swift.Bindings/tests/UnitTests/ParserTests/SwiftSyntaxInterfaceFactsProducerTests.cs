@@ -778,8 +778,8 @@ public class SwiftSyntaxInterfaceFactsProducerTests(SwiftSyntaxInterfaceFactsPro
     /// custom actor. SwiftSyntax closes the gap by enabling the imported
     /// <c>@(?:\w+\.)+(?!MainActor\b)(\w*Actor)\b</c> heuristic at the member level, the same
     /// fallback it already used for type-level <c>customActorIsolatorMap</c>. There is no
-    /// corpus library that exercises this (the one imported actor in the corpus,
-    /// <c>@BlinkID.ProcessingActor</c>, is declared same-file and caught by the local
+    /// corpus library that exercises this (the one imported actor in the corpus, a
+    /// document-scanning SDK's <c>ProcessingActor</c>, is declared same-file and caught by the local
     /// short-name set), so this test is the durable guard for the divergence.
     /// </summary>
     [SkippableFact]

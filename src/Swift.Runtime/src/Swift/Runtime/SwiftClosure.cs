@@ -360,7 +360,8 @@ public sealed class SwiftEscapingClosure<TDelegate> : IDisposable where TDelegat
 {
     private SwiftClosureData _closureData;
     private TDelegate? _cachedInvoker;
-    private bool _disposed;
+    // 0 = live, 1 = released. Dispose and the finalizer claim the release with one atomic exchange.
+    private int _disposeState;
     private readonly bool _ownsContext;
     private readonly bool _isFromSwift;
 
@@ -404,7 +405,7 @@ public sealed class SwiftEscapingClosure<TDelegate> : IDisposable where TDelegat
     /// <summary>
     /// Gets whether this closure is valid and can be invoked.
     /// </summary>
-    public bool IsValid => !_disposed && _closureData.IsValid;
+    public bool IsValid => Volatile.Read(ref _disposeState) == 0 && _closureData.IsValid;
 
     /// <summary>
     /// Gets the function pointer for direct invocation.
@@ -455,25 +456,32 @@ public sealed class SwiftEscapingClosure<TDelegate> : IDisposable where TDelegat
 
     private void Dispose(bool disposing)
     {
-        if (_disposed)
+        // Claim the release before it runs. Releasing the context can run a Swift deinit that
+        // calls back into C# and disposes this closure again, and two threads, or Dispose and the
+        // finalizer, can race; only the claimant releases, so the context is released once.
+        if (Interlocked.Exchange(ref _disposeState, 1) != 0)
             return;
 
-        if (_ownsContext && _closureData.HasContext)
+        var closureData = _closureData;
+        _closureData = default;
+        _cachedInvoker = null;
+
+        if (_ownsContext && closureData.HasContext)
         {
             // C#→Swift path: only release on explicit Dispose. From the finalizer we cannot
             // tell whether Swift still references the GCHandle, so we leak rather than risk
             // a use-after-free on the Swift side.
             if (disposing)
             {
-                SwiftClosureMarshaller.ReleaseEscapingClosure(_closureData);
+                SwiftClosureMarshaller.ReleaseEscapingClosure(closureData);
             }
         }
-        else if (_isFromSwift && _closureData.HasContext)
+        else if (_isFromSwift && closureData.HasContext)
         {
             // Swift→C# path: balance the Arc.Retain done in FromSwift.
             if (disposing)
             {
-                Arc.Release(_closureData.Context);
+                Arc.Release(closureData.Context);
             }
             else if (!SwiftExitGuard.IsProcessExiting)
             {
@@ -487,13 +495,9 @@ public sealed class SwiftEscapingClosure<TDelegate> : IDisposable where TDelegat
                 // via [DllImport] after CallConvSwift contamination. The swallow lives on the
                 // non-generic SwiftReleaseTrampoline because emitting try/catch IL inside this
                 // generic class' finalizer trips Mono AOT shutdown.
-                SwiftReleaseTrampoline.SafeReleaseRawForFinalizer(_closureData.Context);
+                SwiftReleaseTrampoline.SafeReleaseRawForFinalizer(closureData.Context);
             }
         }
-
-        _closureData = default;
-        _cachedInvoker = null;
-        _disposed = true;
     }
 }
 

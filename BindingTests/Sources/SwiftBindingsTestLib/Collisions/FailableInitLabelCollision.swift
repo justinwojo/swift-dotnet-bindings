@@ -8,7 +8,7 @@
 // string, out …)`. They survive the primary label-inclusive dedup (distinct labels) yet collide at the
 // secondary projected-C# dedup. A failable initializer emits as a static `TryCreate(…, out T)` factory,
 // so the second overload used to be silently dropped as DuplicateSignature — the real-world shape was
-// FBSDKLoginKit's `LoginConfiguration.init?(permissions:tracking:nonce:)` /
+// a social-login SDK's `LoginConfiguration.init?(permissions:tracking:nonce:)` /
 // `init?(permissions:tracking:messengerPageId:)` pair, one of which vanished from the binding.
 //
 // The fix: the first-declared failable init keeps the plain `TryCreate`; each colliding sibling is

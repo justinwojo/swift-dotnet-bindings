@@ -461,28 +461,28 @@ public class ApiDefinitionEmitterTests
             ModuleName = "Test",
             Protocols =
             [
-                new ObjCProtocolDecl { Name = "MLNAnnotation" },
+                new ObjCProtocolDecl { Name = "QRNAnnotation" },
                 new ObjCProtocolDecl
                 {
-                    Name = "MLNFeature",
-                    // own (MLNAnnotation) + SDK (NSCopying) mixed in one inheritance list
-                    InheritedProtocolNames = ["MLNAnnotation", "NSCopying"]
+                    Name = "QRNFeature",
+                    // own (QRNAnnotation) + SDK (NSCopying) mixed in one inheritance list
+                    InheritedProtocolNames = ["QRNAnnotation", "NSCopying"]
                 }
             ],
             Classes =
             [
                 new ObjCClassDecl
                 {
-                    Name = "MLNShape",
-                    // own (MLNFeature) + SDK (NSCoding) mixed in one conformance list
-                    ProtocolNames = ["MLNFeature", "NSCoding"],
+                    Name = "QRNShape",
+                    // own (QRNFeature) + SDK (NSCoding) mixed in one conformance list
+                    ProtocolNames = ["QRNFeature", "NSCoding"],
                     Properties =
                     [
                         new ObjCPropertyDecl
                         {
                             Name = "primaryFeature",
-                            // member typed id<MLNAnnotation> — own protocol, must map to interface
-                            Type = new ObjCTypeRef { Name = "id", ProtocolQualifications = ["MLNAnnotation"] },
+                            // member typed id<QRNAnnotation> — own protocol, must map to interface
+                            Type = new ObjCTypeRef { Name = "id", ProtocolQualifications = ["QRNAnnotation"] },
                             IsReadonly = true,
                             GetterSelector = "primaryFeature"
                         }
@@ -494,20 +494,20 @@ public class ApiDefinitionEmitterTests
         var result = EmitAndRead(module);
 
         // Empty forward declarations for each own protocol's interface.
-        Assert.Contains("interface IMLNAnnotation { }", result);
-        Assert.Contains("interface IMLNFeature { }", result);
-        // Protocol declaration is bare (NOT pre-prefixed to `interface IMLNAnnotation` as [Protocol]).
-        Assert.Contains("partial interface MLNAnnotation", result);
-        Assert.DoesNotContain("partial interface IMLN", result);
+        Assert.Contains("interface IQRNAnnotation { }", result);
+        Assert.Contains("interface IQRNFeature { }", result);
+        // Protocol declaration is bare (NOT pre-prefixed to `interface IQRNAnnotation` as [Protocol]).
+        Assert.Contains("partial interface QRNAnnotation", result);
+        Assert.DoesNotContain("partial interface IQRN", result);
         // Protocol inheritance list: own bare, SDK I-prefixed.
-        Assert.Contains("partial interface MLNFeature : MLNAnnotation, INSCopying", result);
+        Assert.Contains("partial interface QRNFeature : QRNAnnotation, INSCopying", result);
         // Class conformance list: own bare, SDK I-prefixed.
-        Assert.Contains("partial interface MLNShape : MLNFeature, INSCoding", result);
-        // Member type id<MLNAnnotation> → the own-protocol INTERFACE.
-        Assert.Contains("IMLNAnnotation PrimaryFeature { get; }", result);
+        Assert.Contains("partial interface QRNShape : QRNFeature, INSCoding", result);
+        // Member type id<QRNAnnotation> → the own-protocol INTERFACE.
+        Assert.Contains("IQRNAnnotation PrimaryFeature { get; }", result);
         // The double-I bug shapes must never appear.
-        Assert.DoesNotContain("IIMLNFeature", result);
-        Assert.DoesNotContain("IIMLNAnnotation", result);
+        Assert.DoesNotContain("IIQRNFeature", result);
+        Assert.DoesNotContain("IIQRNAnnotation", result);
     }
 
     // --- Class/protocol name clash (Class 1: duplicate-emission de-dup) ---
@@ -3700,21 +3700,21 @@ public class ApiDefinitionEmitterTests
     [Theory]
     // The first selector part carries SEMANTICS past the receiver token: only the receiver is
     // dropped, so the verb survives instead of the callback collapsing onto the trailing label.
-    [InlineData("mapViewDidFailLoadingMap:withError:", "MLNMapViewDelegate", "DidFailLoadingMapWithError")]
-    [InlineData("mapViewDidFinishLoadingMap:", "MLNMapViewDelegate", "DidFinishLoadingMap")]
+    [InlineData("mapViewDidFailLoadingMap:withError:", "QRNMapViewDelegate", "DidFailLoadingMapWithError")]
+    [InlineData("mapViewDidFinishLoadingMap:", "QRNMapViewDelegate", "DidFinishLoadingMap")]
     [InlineData("chartViewDidFailRenderingChart:withReason:", "OUChartViewDelegate", "DidFailRenderingChartWithReason")]
     // The receiver token may be spelled with the class's ObjC prefix.
-    [InlineData("MLNMapViewDidStopLocatingUser:", "MLNMapViewDelegate", "DidStopLocatingUser")]
+    [InlineData("QRNMapViewDidStopLocatingUser:", "QRNMapViewDelegate", "DidStopLocatingUser")]
     // A data-source protocol names its receiver the same way.
-    [InlineData("mapViewNumberOfSources:", "MLNMapViewDataSource", "NumberOfSources")]
+    [InlineData("mapViewNumberOfSources:", "QRNMapViewDataSource", "NumberOfSources")]
     // The first part is JUST the receiver — nothing to keep, so today's drop-part[0] rule stands.
-    [InlineData("mapView:didSelectAnnotation:", "MLNMapViewDelegate", "DidSelectAnnotation")]
+    [InlineData("mapView:didSelectAnnotation:", "QRNMapViewDelegate", "DidSelectAnnotation")]
     [InlineData("chartView:didSelectIndex:", "OUChartViewDelegate", "DidSelectIndex")]
     // The first part does not name the receiver at all — unchanged behavior.
-    [InlineData("tableView:cellForRowAtIndexPath:", "MLNMapViewDelegate", "CellForRowAtIndexPath")]
-    [InlineData("didReceiveNotification:", "MLNMapViewDelegate", "DidReceiveNotification")]
+    [InlineData("tableView:cellForRowAtIndexPath:", "QRNMapViewDelegate", "CellForRowAtIndexPath")]
+    [InlineData("didReceiveNotification:", "QRNMapViewDelegate", "DidReceiveNotification")]
     // Single-part selectors keep their whole name whether or not a receiver is known.
-    [InlineData("viewDidLoad", "MLNMapViewDelegate", "ViewDidLoad")]
+    [InlineData("viewDidLoad", "QRNMapViewDelegate", "ViewDidLoad")]
     public void SelectorToDelegateMethodName_KeepsSemanticsCarriedByTheFirstPart(
         string selector, string delegatingProtocolName, string expected)
     {
@@ -3728,12 +3728,12 @@ public class ApiDefinitionEmitterTests
         // it would name the method after the trailing part only, which is the existing rule.
         Assert.Equal(
             "DidUpdate",
-            ApiDefinitionEmitter.SelectorToDelegateMethodName("mapView:didUpdate:", "MLNMapViewDelegate"));
+            ApiDefinitionEmitter.SelectorToDelegateMethodName("mapView:didUpdate:", "QRNMapViewDelegate"));
 
         // ...and with no second part there is nothing else to fall back to, so the part survives whole.
         Assert.Equal(
             "MapView",
-            ApiDefinitionEmitter.SelectorToDelegateMethodName("mapView", "MLNMapViewDelegate"));
+            ApiDefinitionEmitter.SelectorToDelegateMethodName("mapView", "QRNMapViewDelegate"));
     }
 
     [Fact]
@@ -3742,7 +3742,7 @@ public class ApiDefinitionEmitterTests
         var module = ObjCModuleBuilder.Create()
             .WithProtocol(new ObjCProtocolDecl
             {
-                Name = "MLNMapViewDelegate",
+                Name = "QRNMapViewDelegate",
                 IsDelegateProtocol = true,
                 Methods =
                 [
@@ -3753,13 +3753,13 @@ public class ApiDefinitionEmitterTests
                         IsInstanceMethod = true,
                         Parameters =
                         [
-                            new ObjCParameterDecl { Name = "mapView", Type = SimpleType("MLNMapView", isPointer: true) },
+                            new ObjCParameterDecl { Name = "mapView", Type = SimpleType("QRNMapView", isPointer: true) },
                             new ObjCParameterDecl { Name = "error", Type = SimpleType("NSError", isPointer: true) }
                         ]
                     }
                 ]
             })
-            .WithAppleSdkTypeNames("MLNMapView")
+            .WithAppleSdkTypeNames("QRNMapView")
             .Build();
 
         var result = EmitAndRead(module);
@@ -4310,13 +4310,13 @@ public class ApiDefinitionEmitterTests
     [Fact]
     public void Emit_ClassWithUnresolvableBaseType_Dropped_ResolvableSiblingKept()
     {
-        // A Swift test framework like Quick declares `QuickSpec : XCTestCase`. XCTestCase is NOT a
+        // A Swift BDD test framework declares `RunnerSpec : XCTestCase`. XCTestCase is NOT a
         // bindable Apple SDK type (it lives under the platform Developer-tools frameworks, so it is
         // absent from AppleSdkTypeNamespaces), so emitting [BaseType(typeof(XCTestCase))] would fail with
-        // CS0246. Degrade gracefully: drop QuickSpec but keep QuickConfiguration : NSObject.
+        // CS0246. Degrade gracefully: drop RunnerSpec but keep RunnerConfiguration : NSObject.
         var module = new ObjCModule
         {
-            ModuleName = "Quick",
+            ModuleName = "SpecRunner",
             // Non-empty → engages the precise oracle. NSString is a real SDK type; XCTestCase is
             // deliberately absent (mirroring the IsAppleSdkPath fix that excludes it).
             AppleSdkTypeNamespaces = new Dictionary<string, string> { ["NSString"] = "", ["NSObject"] = "" },
@@ -4324,7 +4324,7 @@ public class ApiDefinitionEmitterTests
             [
                 new ObjCClassDecl
                 {
-                    Name = "QuickSpec",
+                    Name = "RunnerSpec",
                     SuperclassName = "XCTestCase",
                     Methods = [new ObjCMethodDecl
                     {
@@ -4335,7 +4335,7 @@ public class ApiDefinitionEmitterTests
                 },
                 new ObjCClassDecl
                 {
-                    Name = "QuickConfiguration",
+                    Name = "RunnerConfiguration",
                     SuperclassName = "NSObject",
                     Methods = [new ObjCMethodDecl
                     {
@@ -4350,9 +4350,9 @@ public class ApiDefinitionEmitterTests
         var result = EmitAndRead(module);
         // Unresolvable-base class dropped entirely — no dangling [BaseType(typeof(XCTestCase))].
         Assert.DoesNotContain("XCTestCase", result);
-        Assert.DoesNotContain("partial interface QuickSpec", result);
+        Assert.DoesNotContain("partial interface RunnerSpec", result);
         // Resolvable sibling kept.
-        Assert.Contains("partial interface QuickConfiguration", result);
+        Assert.Contains("partial interface RunnerConfiguration", result);
         Assert.Contains("[BaseType(typeof(NSObject))]", result);
     }
 
@@ -4368,7 +4368,7 @@ public class ApiDefinitionEmitterTests
         // intentionally leaf-before-base to prove the fixpoint converges regardless of order.
         var module = new ObjCModule
         {
-            ModuleName = "Quick",
+            ModuleName = "SpecRunner",
             AppleSdkTypeNamespaces = new Dictionary<string, string> { ["NSString"] = "", ["NSObject"] = "" },
             Classes =
             [
@@ -4386,7 +4386,7 @@ public class ApiDefinitionEmitterTests
                 },
                 new ObjCClassDecl
                 {
-                    Name = "QuickConfiguration",
+                    Name = "RunnerConfiguration",
                     SuperclassName = "NSObject",
                     Methods = [new ObjCMethodDecl { Selector = "configure", ReturnType = new ObjCTypeRef { Name = "void" }, IsInstanceMethod = true }]
                 }
@@ -4412,30 +4412,30 @@ public class ApiDefinitionEmitterTests
         // A category on the transitively-dropped subclass is skipped too.
         Assert.DoesNotContain("MySpec_Extras", result);
         // The resolvable sibling is unaffected.
-        Assert.Contains("partial interface QuickConfiguration", result);
+        Assert.Contains("partial interface RunnerConfiguration", result);
     }
 
     [Fact]
     public void Emit_CategoryOnDroppedClass_Skipped()
     {
         // A category whose base class was dropped (unresolvable base type) would emit
-        // [Category][BaseType(typeof(QuickSpec))] against a removed class → CS0246. It must be
+        // [Category][BaseType(typeof(RunnerSpec))] against a removed class → CS0246. It must be
         // skipped too. A category on a kept class is unaffected.
         var module = new ObjCModule
         {
-            ModuleName = "Quick",
+            ModuleName = "SpecRunner",
             AppleSdkTypeNamespaces = new Dictionary<string, string> { ["NSString"] = "", ["NSObject"] = "" },
             Classes =
             [
-                new ObjCClassDecl { Name = "QuickSpec", SuperclassName = "XCTestCase" },
-                new ObjCClassDecl { Name = "QuickConfiguration", SuperclassName = "NSObject" }
+                new ObjCClassDecl { Name = "RunnerSpec", SuperclassName = "XCTestCase" },
+                new ObjCClassDecl { Name = "RunnerConfiguration", SuperclassName = "NSObject" }
             ],
             Categories =
             [
                 new ObjCCategoryDecl
                 {
                     CategoryName = "Extras",
-                    ClassName = "QuickSpec",
+                    ClassName = "RunnerSpec",
                     Methods = [new ObjCMethodDecl
                     {
                         Selector = "doExtra",
@@ -4446,7 +4446,7 @@ public class ApiDefinitionEmitterTests
                 new ObjCCategoryDecl
                 {
                     CategoryName = "Helpers",
-                    ClassName = "QuickConfiguration",
+                    ClassName = "RunnerConfiguration",
                     Methods = [new ObjCMethodDecl
                     {
                         Selector = "help",
@@ -4459,9 +4459,9 @@ public class ApiDefinitionEmitterTests
 
         var result = EmitAndRead(module);
         // Category on the dropped class is skipped.
-        Assert.DoesNotContain("QuickSpec_Extras", result);
+        Assert.DoesNotContain("RunnerSpec_Extras", result);
         // Category on the kept class survives.
-        Assert.Contains("QuickConfiguration_Helpers", result);
+        Assert.Contains("RunnerConfiguration_Helpers", result);
     }
 
     [Fact]
@@ -4679,12 +4679,12 @@ public class ApiDefinitionEmitterTests
         var module = new ObjCModule
         {
             ModuleName = "Test",
-            Protocols = [new ObjCProtocolDecl { Name = "MLNFeature" }],
+            Protocols = [new ObjCProtocolDecl { Name = "QRNFeature" }],
         };
 
         var result = EmitAndRead(module);
-        Assert.Contains("partial interface MLNFeature", result);
-        Assert.DoesNotContain("partial interface IMLNFeature", result);
+        Assert.Contains("partial interface QRNFeature", result);
+        Assert.DoesNotContain("partial interface IQRNFeature", result);
     }
 
     // ──────────────────────────────────────────────
@@ -4703,7 +4703,7 @@ public class ApiDefinitionEmitterTests
             ModuleName = "Test",
             Classes = [new ObjCClassDecl
             {
-                Name = "MLNImageSource",
+                Name = "QRNImageSource",
                 Properties = [new ObjCPropertyDecl
                 {
                     Name = "URL",
@@ -4737,7 +4737,7 @@ public class ApiDefinitionEmitterTests
             ModuleName = "Test",
             Classes = [new ObjCClassDecl
             {
-                Name = "MLNThing",
+                Name = "QRNThing",
                 Properties = [new ObjCPropertyDecl
                 {
                     Name = "url",
@@ -4770,7 +4770,7 @@ public class ApiDefinitionEmitterTests
             ModuleName = "Test",
             Classes = [new ObjCClassDecl
             {
-                Name = "MLNMapView",
+                Name = "QRNMapView",
                 Properties = [new ObjCPropertyDecl
                 {
                     Name = "camera",
@@ -5314,20 +5314,20 @@ public class ApiDefinitionEmitterTests
             AppleSdkTypeNamespaces = new Dictionary<string, string> { ["NSObject"] = "" },
             Classes =
             [
-                new ObjCClassDecl { Name = "AccessToken", RawObjCName = "FBSDKAccessToken" },
+                new ObjCClassDecl { Name = "AccessToken", RawObjCName = "FXSDKAccessToken" },
                 new ObjCClassDecl { Name = "Profile" },
             ],
             Protocols =
             [
-                new ObjCProtocolDecl { Name = "Sharing", RawObjCName = "FBSDKSharing" },
+                new ObjCProtocolDecl { Name = "Sharing", RawObjCName = "FXSDKSharing" },
             ],
         };
 
         var result = EmitAndRead(module);
 
-        Assert.Contains("[BaseType(typeof(NSObject), Name = \"FBSDKAccessToken\")]", result);
+        Assert.Contains("[BaseType(typeof(NSObject), Name = \"FXSDKAccessToken\")]", result);
         Assert.Contains("partial interface AccessToken", result);
-        Assert.Contains("[Protocol(Name = \"FBSDKSharing\")]", result);
+        Assert.Contains("[Protocol(Name = \"FXSDKSharing\")]", result);
         Assert.Contains("interface Sharing", result);
         // An un-renamed sibling must not pick up a redundant registration argument.
         Assert.Contains("[BaseType(typeof(NSObject))]", result);
@@ -7074,18 +7074,18 @@ public class ApiDefinitionEmitterTests
     {
         var module = new ObjCModule
         {
-            ModuleName = "Mapbox",
+            ModuleName = "Mapgrid",
             Constants =
             [
                 new ObjCConstantDecl
                 {
-                    Name = "MLNShapeSourceOptionClustered",
+                    Name = "QRNShapeSourceOptionClustered",
                     Type = SimpleType("NSString", isPointer: true),
                     IsExtern = true
                 },
                 new ObjCConstantDecl
                 {
-                    Name = "MLNOfflinePackError",
+                    Name = "QRNOfflinePackError",
                     Type = SimpleType("NSString", isPointer: true),
                     IsExtern = true
                 }
@@ -7093,11 +7093,11 @@ public class ApiDefinitionEmitterTests
         };
 
         var output = EmitAndRead(module);
-        Assert.Contains("partial interface MapboxConstants", output);
+        Assert.Contains("partial interface MapgridConstants", output);
         Assert.Contains("NSString ShapeSourceOptionClustered { get; }", output);
         Assert.Contains("NSString OfflinePackError { get; }", output);
-        Assert.DoesNotContain("MLNShapeSourceOptionClustered { get;", output);
-        Assert.DoesNotContain("MLNOfflinePackError { get;", output);
+        Assert.DoesNotContain("QRNShapeSourceOptionClustered { get;", output);
+        Assert.DoesNotContain("QRNOfflinePackError { get;", output);
     }
 
     [Fact]
@@ -7105,12 +7105,12 @@ public class ApiDefinitionEmitterTests
     {
         var module = new ObjCModule
         {
-            ModuleName = "Mapbox",
+            ModuleName = "Mapgrid",
             Constants =
             [
                 new ObjCConstantDecl
                 {
-                    Name = "MLNShapeSourceOptionClustered",
+                    Name = "QRNShapeSourceOptionClustered",
                     Type = SimpleType("NSString", isPointer: true),
                     IsExtern = true
                 },
@@ -7125,7 +7125,7 @@ public class ApiDefinitionEmitterTests
 
         var output = EmitAndRead(module);
         // No shared tag → first-letter PascalCase only (already PascalCase names unchanged)
-        Assert.Contains("NSString MLNShapeSourceOptionClustered { get; }", output);
+        Assert.Contains("NSString QRNShapeSourceOptionClustered { get; }", output);
         Assert.Contains("NSString OtherConstant { get; }", output);
         Assert.DoesNotContain("NSString ShapeSourceOptionClustered { get; }", output);
     }

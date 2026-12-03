@@ -156,7 +156,7 @@ public partial class EveryProtocolEmitterTests
     public void EmitProtocolExtension_TypeSeparableExistentialOverload_DispatchesBothSlots()
     {
         // Two raw-DISTINCT existential overloads of the same method name whose raw signature keys both
-        // erase to Swift.AnyType (the FirebaseFirestore add(any Expression)/add(any Sendable) shape).
+        // erase to Swift.AnyType (a real-world database SDK's add(any Expression)/add(any Sendable) shape).
         // The reverse-dispatch layout has always given each its own vtable slot (GetMethodKey keys off
         // the raw Swift type); what used to collapse was only the C# INTERFACE member, which left the
         // second slot null and forced its Swift witness to trap.
@@ -3809,7 +3809,7 @@ public partial class EveryProtocolEmitterTests
     public void PreScan_DroppedLocalParent_QualifiedWithOwnModule_StillSkipsChild()
     {
         // The companion to the guard above: when the constraint names OUR module, the simple-name
-        // arm must still fire, or the analytics-swift shape (`EventPlugin : Plugin` where Plugin
+        // arm must still fire, or a real-world analytics library's shape (`EventPlugin : Plugin` where Plugin
         // lost candidacy) regresses back to emitting a conformance Swift cannot satisfy.
         var child = CreateProtocolWithMethod("Child", "childMethod");
         child.InheritedProtocols.Add(new NamedTypeSpec("TestModule.Plugin"));

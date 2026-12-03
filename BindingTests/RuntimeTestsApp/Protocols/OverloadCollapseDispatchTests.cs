@@ -8,7 +8,7 @@ namespace RuntimeTestsApp.Protocols;
 
 /// <summary>
 /// Regression tests for the existential-overload collapse first seen breaking
-/// FirebaseFirestore generation (24× CS1503 in the generated binding).
+/// a real-world library's generation (24× CS1503 in the generated binding).
 ///
 /// Shape: a reverse-dispatch protocol declares TWO overloads of the same method
 /// name whose parameters are DIFFERENT existentials —

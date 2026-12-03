@@ -3375,9 +3375,9 @@ namespace BindingsGeneration.Tests
         //    SwiftFrameworkDependency roots, and recurse through its own swift-binding
         //    ProjectReferences, so a consumer's wrapper compile sees the TRANSITIVE Swift
         //    framework closure. A dependency's textual .swiftinterface can `import` a module
-        //    the dependency declares but the consumer does not (e.g. CoreKit imports FBAEMKit);
+        //    the dependency declares but the consumer does not (e.g. CoreKit imports FXAEMKit);
         //    under compiler skew swiftc rebuilds the dependency from its interface and needs
-        //    that module on -F, or it fails "no such module 'FBAEMKit'". ──
+        //    that module on -F, or it fails "no such module 'FXAEMKit'". ──
 
         [Fact]
         public void GetSwiftFrameworkSearchPaths_ReturnsOwnFrameworkDependencyRootsAsAbsolutePaths()
@@ -3440,7 +3440,7 @@ namespace BindingsGeneration.Tests
                 "src", "Swift.Bindings.Sdk", "Sdk", "Sdk.targets");
 
             // Dependency project A (the "CoreKit" of the graph). A declares a transitive
-            // framework dependency (the "FBAEMKit") that the consumer never names directly.
+            // framework dependency (the "FXAEMKit") that the consumer never names directly.
             var depProjDir = Path.Combine(_tempDir, "CoreDep.Swift.iOS");
             Directory.CreateDirectory(depProjDir);
             var depSourceXcfw = Path.Combine(depProjDir, "CoreDep.xcframework");

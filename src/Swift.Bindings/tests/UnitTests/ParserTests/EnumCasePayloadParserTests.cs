@@ -25,8 +25,9 @@ namespace BindingsGeneration.Tests;
 /// value. The earlier code matched only Tuple/TypeNominal, so a closure-payload case recorded
 /// ZERO associated values, the enum was misclassified as a simple (Int32-backed) enum, the
 /// parameter was marshalled as a 4-byte tag, and the Swift wrapper read the real multi-word
-/// closure-carrying enum out of that undersized buffer — the Alamofire
-/// URLEncoding.ArrayEncoding SIGSEGV. These tests drive the ABI-node path via
+/// closure-carrying enum out of that undersized buffer — a real-world networking library's
+/// SIGSEGV in a struct initializer taking a non-frozen enum whose cases carry bare closures.
+/// These tests drive the ABI-node path via
 /// <see cref="SwiftABIParser.ParseModule"/> (the routing decision lives there, not in
 /// <c>CreateTypeSpec</c>, which the existing direct-call tests already cover).
 /// </summary>

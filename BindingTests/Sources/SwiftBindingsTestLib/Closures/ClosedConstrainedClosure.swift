@@ -11,7 +11,7 @@
 //
 // The completion callbacks are modeled as SEPARATE success/failure closures (not a
 // `Result<_, ConcreteError>`), which the standard `@_cdecl` closure path already
-// marshals — this deliberately mirrors the Kingfisher `setImage` "twin" shape while
+// marshals — this deliberately mirrors an image-loading library's `setImage` "twin" shape while
 // staying inside the supported closure-argument set.
 
 /// A concrete host class used as the inheritance-constraint anchor. Same-module

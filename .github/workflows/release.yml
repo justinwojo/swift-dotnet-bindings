@@ -283,9 +283,9 @@ jobs:
   # fixture, the nupkg structure assertions and the AOT-injection descriptor flow, with no
   # signing identity, simulator or device; the 0.17.0 RealityFoundation wrapper-slice regression
   # was caught only by an owner-invoked local harness before it ran here. Its source-xcframework
-  # slicing legs are the only part gated on `nuke fetch` (Nuke is mode:source, a build-from-source
-  # step deliberately kept off the release critical path); PackGate logs and skips them when
-  # .libraries/Nuke is absent, without failing.
+  # slicing legs are the only part gated on `nuke fetch` (their fixture library is mode:source, a
+  # build-from-source step deliberately kept off the release critical path); PackGate logs and
+  # skips them when that library's checkout under .libraries/ is absent, without failing.
 
   release-pack:
     name: Unit tests, PackGate and release packages

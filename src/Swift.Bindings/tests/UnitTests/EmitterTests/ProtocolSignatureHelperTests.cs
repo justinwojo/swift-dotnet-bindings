@@ -54,8 +54,8 @@ public class ProtocolSignatureHelperTests
         // so `Request(A, B)` and `Request<T>(A, B)` coexist. The projected key must encode the
         // method's own generic arity; an arity-blind key collision-groups the two, suffixes one to
         // `Request2`, and when a protocol declares the non-generic shape bare the concrete impl's
-        // renamed member no longer satisfies the interface → CS0535. (Alamofire's
-        // CompositeEventMonitor.Request reproduced exactly this.)
+        // renamed member no longer satisfies the interface → CS0535. (A real-world networking
+        // library's composite event monitor reproduced exactly this.)
         var typeDatabase = CreateTypeDatabaseWithString();
         var moduleDecl = CreateModuleDecl("TestModule");
 

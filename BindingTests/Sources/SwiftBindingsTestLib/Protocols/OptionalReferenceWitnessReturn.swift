@@ -25,8 +25,9 @@ import Foundation
 //
 // The probe is vended as `any OptionalReferenceWitnessProbe` so the C# side reads each property
 // through the Swift-backed existential's own witness table — the exact path SB0003 used to reject,
-// and the path the real-world libraries (BlinkID `bundleURL`/`uiImage`, Kingfisher `contentURL`/
-// `image`, RichTextKit `layoutManagerWrapper`/`textStorageWrapper`) exercise.
+// and the path real-world libraries exercise (optional `URL`/`UIImage` getters such as
+// `bundleURL`/`uiImage`/`contentURL`/`image`, and optional wrapper-class getters such as
+// `layoutManagerWrapper`/`textStorageWrapper`).
 
 /// Protocol whose optional reference-type getters the convergence newly makes dispatchable:
 ///   * `fileURL: URL?`     — an ObjC-bridgeable VALUE type (the struct-bridges-to-`NSURL` case the

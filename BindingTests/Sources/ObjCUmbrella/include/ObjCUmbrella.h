@@ -3,7 +3,7 @@
 
 // Umbrella header for the pure-ObjC clang-module BindingTests fixture (W-1). This is the
 // first authored `module.modulemap` fixture in the harness — the durable regression gate
-// for the generator behaviors a pure-ObjC clang-umbrella library (e.g. MapLibre) depends on.
+// for the generator behaviors a pure-ObjC clang-umbrella library (e.g. a map-rendering SDK) depends on.
 // Each interface/protocol below is one deliberately-shaped generator stress case; see the
 // per-shape comments. Asserted by behavior from RuntimeTestsApp/ObjCInterop.
 
@@ -112,7 +112,7 @@ typedef id<OUElement> _Nonnull (^OUElementFactory)(NSInteger index);
 - (BOOL)acceptsReadingOptions:(NSDataReadingOptions)options;
 - (NSURLSessionTaskState)currentTaskState;
 - (UIApplicationState)preferredApplicationState;
-// NSJSONReadingOptions / NSJSONWritingOptions are the exact FBSDKTypeUtility JSON-utility surface
+// NSJSONReadingOptions / NSJSONWritingOptions are the exact JSON-utility surface of a social-login SDK's type-utility class
 // (JSONObjectWithData:options: / dataWithJSONObject:options:); they exercise the same objcValueTypes
 // registry path, projected with the JSON→Json acronym.
 - (NSJSONReadingOptions)defaultReadingOptions;
@@ -363,18 +363,18 @@ extern CGSize const OUDefaultTileSize;
 
 // MARK: - Shape 14 — an NS_ENUM whose cases share a prefix that is NOT the enum's own type name.
 //
-// The classic ObjC idiom repeats the type name on every case (`OUSourceKindMapTiler`), and that is
+// The classic ObjC idiom repeats the type name on every case (`OUSourceKindMapRaster`), and that is
 // what the prefix strip has always keyed on. Real headers also ship the shape below: the cases carry
 // only the MODULE's tag (`OU`), so the type-name strip cannot fire and every case used to keep the
 // tag in its C# name. Stripping the longest COMMON prefix of the case set instead would be worse
-// than doing nothing — here that prefix is `OUMap`, so the members would be `Tiler`/`Libre`/`box`,
+// than doing nothing — here that prefix is `OUMap`, so the members would be `Raster`/`Vector`/`grid`,
 // and adding one upstream case (`OUSatellite`) would collapse the prefix to `OU` and silently RENAME
 // all three. The tag is the stable choice: it comes from the module, not from which cases exist.
 // Shape observed in a mapping SDK's tile-source enum.
 typedef NS_ENUM(NSInteger, OUSourceKind) {
-    OUMapTiler = 0,
-    OUMapLibre = 1,
-    OUMapbox = 2,
+    OUMapRaster = 0,
+    OUMapVector = 1,
+    OUMapgrid = 2,
 };
 
 @interface OUSourcePicker : NSObject

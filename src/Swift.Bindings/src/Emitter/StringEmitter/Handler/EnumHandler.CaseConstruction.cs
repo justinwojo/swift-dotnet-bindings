@@ -942,7 +942,7 @@ namespace BindingsGeneration
             if (useCdeclWrapper)
             {
                 // Thread CurrentModuleName so the container-construction body qualifies a
-                // cross-module sibling protocol as `Alamofire.IParameterEncoding` in the emitted
+                // cross-module sibling protocol as `NetKit.IParameterEncoding` in the emitted
                 // `GetOrCreate<...>` type argument (below). Without it the factory BODY emits a bare
                 // `GetOrCreate<IParameterEncoding>` in the consuming module's namespace — CS0246,
                 // the same failure the public-signature qualification prevents.
@@ -1452,8 +1452,8 @@ namespace BindingsGeneration
             IReadOnlyList<GenericArgumentDecl>? genericParams = null, ModuleDecl? moduleDecl = null)
         {
             // Thread CurrentModuleName so GetPublicExistentialType qualifies a cross-module
-            // sibling protocol (e.g. an Alamofire `any ParameterEncoding` referenced from a
-            // Moya enum case) as `Alamofire.IParameterEncoding` rather than the bare
+            // sibling protocol (e.g. a networking module NetKit's `any ParameterEncoding` referenced from an
+            // API-client module's enum case) as `NetKit.IParameterEncoding` rather than the bare
             // `IParameterEncoding` — the bare name is unresolvable in the consuming package
             // and fails CS0246 in the enum-case factory method / TryGet out-param signatures.
             var existentialHandler = new ExistentialHandler(typeDatabase) { CurrentModuleName = moduleDecl?.Name };
@@ -1581,7 +1581,7 @@ namespace BindingsGeneration
 
             // Handle existential types.
             // Thread CurrentModuleName so a cross-module sibling protocol is qualified as
-            // `Alamofire.IParameterEncoding` in the emitted `GetOrCreate<...>` type argument
+            // `NetKit.IParameterEncoding` in the emitted `GetOrCreate<...>` type argument
             // (below); a bare `GetOrCreate<IParameterEncoding>` in the consuming module's
             // namespace fails CS0246 — the same shape the public-signature qualification fixes.
             var existentialHandler = new ExistentialHandler(typeDatabase) { CurrentModuleName = moduleDecl?.Name };

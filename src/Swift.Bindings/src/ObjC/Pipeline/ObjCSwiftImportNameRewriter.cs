@@ -19,7 +19,7 @@ public readonly record struct ObjCSwiftImportRename(string RawObjCName, string S
 /// DECLARED in C# under that Swift-import name, while keeping its Objective-C runtime identity.
 /// <para>
 /// A mixed framework's ObjC half is the same API the framework's own Swift consumers see, and they
-/// see it prefix-stripped or <c>NS_SWIFT_NAME</c>-renamed (<c>FBSDKAccessToken</c> is
+/// see it prefix-stripped or <c>NS_SWIFT_NAME</c>-renamed (<c>FXSDKAccessToken</c> is
 /// <c>AccessToken</c> to Swift). The companion emitted the raw spelling, so the same type had two
 /// names depending on which half of the binding you reached it through. This pass makes the emitted
 /// name the Swift-import name; the raw name survives on <see cref="ObjCClassDecl.RawObjCName"/> and

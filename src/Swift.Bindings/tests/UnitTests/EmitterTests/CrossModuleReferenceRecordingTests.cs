@@ -39,11 +39,11 @@ namespace BindingsGeneration.Tests
         // A dot is required at the boundary: these are unrelated namespaces that merely share a
         // textual prefix with an owned one.
         [InlineData("Swift.FoundationModels", false)]
-        [InlineData("Swift.SwiftUIX", false)]
+        [InlineData("Swift.SwiftUIExtras", false)]
         // Unrelated projections.
         [InlineData("Foundation", false)]
         [InlineData("System", false)]
-        [InlineData("MapLibre", false)]
+        [InlineData("VendorMaps", false)]
         [InlineData("", false)]
         [InlineData(null, false)]
         public void IsSupplementOwnedNamespace_ClassifiesByNamespaceBoundary(string? ns, bool expected)
@@ -130,7 +130,7 @@ namespace BindingsGeneration.Tests
         [Theory]
         [InlineData("Foundation.Measurement", "Swift.Foundation", "Measurement", "Foundation", true)]
         [InlineData("Foundation.NSOperationQueue", "Foundation", "NSOperationQueue", "Foundation", false)]
-        [InlineData("Foundation.Date", "Swift", "SwiftDate", "Foundation", false)]
+        [InlineData("Foundation.Date", "Swift", "DateValue", "Foundation", false)]
         [InlineData("RealityFoundation.Entity", "Swift.RealityFoundation", "Entity", "RealityFoundation", false)]
         public void Record_PairsSupplementOwnershipWithTheDeclaringSwiftModule(
             string swiftIdentity, string managedNamespace, string managedName, string swiftModule, bool supplementOwned)

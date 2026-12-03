@@ -36,6 +36,9 @@ public sealed class BorrowedExistentialArgument : IDisposable
     private readonly ExistentialContainer1 _container;
     private object? _keepAlive;
     private bool _owns;
+    // 0 = live, 1 = disposed. Dispose claims the release with one atomic exchange, so of two
+    // Disposes (two threads, or one re-entered from the release) exactly one releases.
+    private int _disposeState;
 
     private BorrowedExistentialArgument(ExistentialContainer1 container, bool owns, object? keepAlive)
     {
@@ -95,6 +98,8 @@ public sealed class BorrowedExistentialArgument : IDisposable
     /// </summary>
     public unsafe void Dispose()
     {
+        if (System.Threading.Interlocked.Exchange(ref _disposeState, 1) != 0)
+            return;
         var keepAlive = _keepAlive;
         _keepAlive = null;
         if (_owns)

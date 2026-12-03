@@ -125,6 +125,9 @@ public sealed class OwnedExistentialArgument<TContainer> : IDisposable
     private readonly TContainer _container;
     private OwnedExistentialRollback _rollback;
     private bool _transferred;
+    // 0 = live, 1 = disposed. Dispose claims the release with one atomic exchange, so of two
+    // Disposes (two threads, or one re-entered from the release) exactly one releases.
+    private int _disposeState;
 
     internal OwnedExistentialArgument(TContainer container, OwnedExistentialRollback rollback)
     {
@@ -141,6 +144,8 @@ public sealed class OwnedExistentialArgument<TContainer> : IDisposable
     /// <summary>Destroys the mint unless the callee took it. Idempotent.</summary>
     public unsafe void Dispose()
     {
+        if (System.Threading.Interlocked.Exchange(ref _disposeState, 1) != 0)
+            return;
         var rollback = _rollback;
         _rollback = OwnedExistentialRollback.None;
         if (_transferred || rollback == OwnedExistentialRollback.None)

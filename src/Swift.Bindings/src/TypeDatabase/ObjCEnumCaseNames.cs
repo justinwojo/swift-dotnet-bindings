@@ -12,9 +12,9 @@ namespace BindingsGeneration;
 /// The problem this exists to solve: the C# companion strips a shared prefix off every case (the
 /// enum's own type name, or the module's acronym tag), while Swift's Objective-C importer strips a
 /// prefix it derives independently — the common word prefix of the enum name and its cases. The two
-/// agree often and diverge silently: an enum <c>SourceKind</c> whose cases read <c>MLNMapTiler</c>
-/// imports into Swift as <c>mlnMapTiler</c> (Swift finds no common prefix to strip) while the
-/// companion declares <c>MapTiler</c> (the module tag stripped). PascalCasing the Swift spelling then
+/// agree often and diverge silently: an enum <c>SourceKind</c> whose cases read <c>QRNMapRaster</c>
+/// imports into Swift as <c>qrnMapRaster</c> (Swift finds no common prefix to strip) while the
+/// companion declares <c>MapRaster</c> (the module tag stripped). PascalCasing the Swift spelling then
 /// names a member that was never declared. Rather than re-implement Swift's importer, the record
 /// carries the emitted names and references resolve against them.
 /// </para>

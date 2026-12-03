@@ -174,7 +174,7 @@ public static class ObjCTypeMapper
         if (blockTypedefMap != null && blockTypedefMap.TryGetValue(typeRef.Name, out var blockResolved))
             return MapBlockType(blockResolved, genericTypeParams, typedefMap, localProtocolNames, classProtocolClashNames, synthesizedProtocolInterfaces);
 
-        // 10b. A member typed directly by an own-protocol name (e.g. `MLNAnnotation *`, parsed
+        // 10b. A member typed directly by an own-protocol name (e.g. `QRNAnnotation *`, parsed
         // without an `id<…>` qualification) binds to the protocol INTERFACE, exactly like the id<>
         // form in step 3. Without this it falls through to the bare fallback below and bgen picks
         // the generated Model CLASS → the same conforming-subclass InvalidCastException. Resolved at
@@ -338,7 +338,7 @@ public static class ObjCTypeMapper
     public static Dictionary<string, ObjCTypeRef> BuildResolvedTypedefMap(ObjCModule module)
     {
         // Use ResolutionTypedefs (all headers) when available for broader typedef resolution.
-        // This resolves external C types (e.g., nanopb pb_type_t → uint_least8_t → byte)
+        // This resolves external C types (e.g., a C serialization library's pb_type_t → uint_least8_t → byte)
         // that are defined in included headers outside the framework's own Headers directory.
         var sourceTypedefs = module.ResolutionTypedefs ?? module.Typedefs;
 
@@ -462,7 +462,7 @@ public static class ObjCTypeMapper
         // A wrapper type (Action<…>, Func<…>, NSDictionary<K,V>, NSSet<T>, T[]) is itself a known
         // pattern, but an argument type INSIDE it can still be unresolvable — e.g. a cross-module
         // third-party class with no `using` and no local declaration nested in a block parameter
-        // (Action<FBSDKAppLink, NSError>). Accepting the wrapper whole would emit a member whose
+        // (Action<FXSDKAppLink, NSError>). Accepting the wrapper whole would emit a member whose
         // inner name fails CS0246 in the api-definition contract compile, so resolvability must
         // recurse into the arguments: every argument has to resolve too. Primitive and Apple
         // value-type element names (byte, string, CGRect, …) are in knownTypes, so legitimate

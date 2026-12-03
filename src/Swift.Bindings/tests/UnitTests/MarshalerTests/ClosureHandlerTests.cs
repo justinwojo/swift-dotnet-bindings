@@ -313,7 +313,7 @@ public class ClosureHandlerTests
         // Task — silently dropping the async semantics — and, for an escaping argument,
         // emits an undeclared closure box (CS0103). The method must be skipped, matching the
         // `#if swift(>=99.0)`-gated `callAsyncVoidClosure` BindingTests fixture and the
-        // real-world YouTubePlayerKit `OpenURLAction.init(handler:)` regression.
+        // real-world video-player `OpenURLAction.init(handler:)` regression.
         var closureTypeSpec = new ClosureTypeSpec(
             new NamedTypeSpec("Swift.Bool"),
             TupleTypeSpec.Empty);
@@ -328,8 +328,8 @@ public class ClosureHandlerTests
         var typeDatabase = new MockTypeDatabase();
         var handler = new ClosureHandler(typeDatabase);
 
-        // Reproduces the YouTubePlayerKit `OpenURLAction.init(handler:)` shape:
-        // `@escaping (URL, YouTubePlayer) async -> Void`. Async, non-throwing, Void return,
+        // Reproduces a video-player library's `OpenURLAction.init(handler:)` shape:
+        // `@escaping (URL, VideoPlayer) async -> Void`. Async, non-throwing, Void return,
         // escaping — exactly the shape that previously slipped past the support gate, routed
         // to the legacy closure path, and produced an undeclared closure box (CS0103) once
         // async detection became exact. Must be rejected so the enclosing member is skipped.
@@ -2544,7 +2544,7 @@ public class ClosureHandlerTests
     [Fact]
     public void ContainsClosureNestedInCollection_DictionaryValueArrayOfClosures_True()
     {
-        // [Endpoint: [(Result) -> Void]] — the Moya `inflightRequests` shape.
+        // [Endpoint: [(Result) -> Void]] — a networking-abstraction library's `inflightRequests` shape.
         var arrayOfClosures = new NamedTypeSpec("Swift.Array",
             new ClosureTypeSpec(new NamedTypeSpec("TestModule.Result"), TupleTypeSpec.Empty));
         var dict = new NamedTypeSpec("Swift.Dictionary",

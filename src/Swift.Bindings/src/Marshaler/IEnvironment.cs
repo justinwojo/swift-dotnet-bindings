@@ -498,8 +498,8 @@ namespace BindingsGeneration
 
                 // Fluent/builder chain: the return type is a *sibling* nominal declared in the
                 // SAME module as the parent AND that return type itself exposes a fluent member.
-                // SnapKit's `equalToSuperview()` on ConstraintMakerRelatable returns
-                // ConstraintMakerEditable — a different builder type in the same module that
+                // A layout DSL's `equalToSuperview()` on AnchorMakerRelatable returns
+                // AnchorMakerEditable — a different builder type in the same module that
                 // itself chains further — so exact-parent matching misses it and the noun→Get
                 // policy wrongly produces `GetEqualToSuperview`. Builder continuations like this
                 // are not getters.

@@ -640,7 +640,7 @@ public class MemberValidationPipeline
         //       parent (the wrapper cannot disambiguate); or
         //   (b) the method carries generic constraints narrower than its parent declares (the
         //       wrapper conformance extension is emitted without a where-clause, so the
-        //       constrained method is invisible at the call site — the ObjectMapper
+        //       constrained method is invisible at the call site — an object-mapping library's
         //       `Mapper where N: ImmutableMappable` shape, which the same-type gate above
         //       misses because ExtractSameTypeConstraintForMethod only sees `where N == …`).
         // The emit-time bails stay as defense-in-depth. Both predicates read only

@@ -3097,7 +3097,7 @@ namespace BindingsGeneration
                                     // `case labeled(label: String, handler: ((Int32,String)->Bool)?)`
                                     // fixture). It must still never DROP a non-nominal element: a
                                     // skipped closure/function tuple element undersizes the enum the
-                                    // same way the single-payload case did (Alamofire SIGSEGV root
+                                    // same way the single-payload case did (bare-closure-payload SIGSEGV root
                                     // cause below), so route non-nominal children through CreateTypeSpec
                                     // and, on failure, record a placeholder rather than discarding it.
                                     foreach (var tupleElement in assocValuesNode.Children)
@@ -3117,7 +3117,7 @@ namespace BindingsGeneration
                                             catch (TypeSpecParseException ex)
                                             {
                                                 // Never DROP a tuple element on parse failure: a missing element
-                                                // undersizes the enum payload (Alamofire SIGSEGV root cause). Record
+                                                // undersizes the enum payload (bare-closure-payload SIGSEGV root cause). Record
                                                 // a placeholder, mirroring the non-nominal fallback below. EOF-strict
                                                 // Parse makes a malformed printedName throw here rather than
                                                 // prefix-accept; the throw must not escape and drop the whole enum.
@@ -3159,7 +3159,7 @@ namespace BindingsGeneration
                                 catch (TypeSpecParseException ex)
                                 {
                                     // Never DROP the payload on parse failure: a missing associated value
-                                    // undersizes the enum (Alamofire SIGSEGV root cause). Record a placeholder
+                                    // undersizes the enum (bare-closure-payload SIGSEGV root cause). Record a placeholder
                                     // rather than letting an EOF-strict throw escape and drop the whole enum.
                                     _logger.LogDebug($"Failed to parse nominal associated value '{assocValuesNode.PrintedName}' for enum case '{enumCaseDecl.Name}': {ex.Message}");
                                     enumCaseDecl.AssociatedValues.Add(new NamedTypeSpec(assocValuesNode.PrintedName));
@@ -3178,7 +3178,7 @@ namespace BindingsGeneration
                                 // tag, and the Swift wrapper loaded the real (multi-word,
                                 // closure-carrying) enum out of that undersized buffer — an
                                 // out-of-bounds read whose garbage non-trivial payload crashed on
-                                // ARC release (Alamofire URLEncoding.ArrayEncoding SIGSEGV). Route
+                                // ARC release (the bare-closure-payload enum-by-value SIGSEGV). Route
                                 // the node through CreateTypeSpec so the payload type is recorded
                                 // and the enum is correctly treated as having associated values.
                                 try
@@ -5549,7 +5549,7 @@ namespace BindingsGeneration
         /// the mixed bridge handles: a pure ObjC class (<c>c:objc(cs)&lt;Name&gt;</c>), a C/ObjC enum
         /// including <c>NS_ENUM</c> (<c>c:@E@&lt;Name&gt;</c> / <c>c:@EA@&lt;Name&gt;</c>), and a
         /// file-scoped typedef including <c>NS_TYPED_ENUM</c> / <c>NS_TYPED_EXTENSIBLE_ENUM</c>
-        /// (<c>c:&lt;file&gt;@T@&lt;Name&gt;</c>, e.g. <c>c:FBSDKLoginAuthType.h@T@FBSDKLoginAuthType</c>;
+        /// (<c>c:&lt;file&gt;@T@&lt;Name&gt;</c>, e.g. <c>c:FXSDKLoginAuthType.h@T@FXSDKLoginAuthType</c>;
         /// the file component may be empty for a compiler builtin typedef, <c>c:@T@&lt;Name&gt;</c>).
         /// Returns <c>null</c> for any other USR — notably an <c>@objc</c>-exported <em>Swift</em>
         /// class, whose USR carries a Swift-module origin marker (<c>c:@M@&lt;module&gt;@objc(cs)…</c>)

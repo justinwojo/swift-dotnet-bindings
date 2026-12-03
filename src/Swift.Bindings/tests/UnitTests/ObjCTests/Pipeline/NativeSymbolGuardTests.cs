@@ -201,36 +201,36 @@ public class NativeSymbolGuardTests
     [Fact]
     public void FreeSymbolGuard_DropsFunction_WithNoNativeSymbol()
     {
-        // MLNDegreesFromRadians is a static-inline helper: no _MLNDegreesFromRadians symbol exists,
-        // so a P/Invoke to it would be an undefined symbol at link. MLNRealExport is exported.
-        var module = ModuleWith(functions: [Func("MLNRealExport"), Func("MLNDegreesFromRadians")]);
+        // QRNDegreesFromRadians is a static-inline helper: no _QRNDegreesFromRadians symbol exists,
+        // so a P/Invoke to it would be an undefined symbol at link. QRNRealExport is exported.
+        var module = ModuleWith(functions: [Func("QRNRealExport"), Func("QRNDegreesFromRadians")]);
         var diag = new ObjCBindingDiagnostics();
 
         var filtered = ObjCPipeline.FilterToNativeSymbolBackedFreeSymbols(
-            module, ScanSymbols(NativeSymbolProbeOutcome.Gathered, "_MLNRealExport"), Logger, diag);
+            module, ScanSymbols(NativeSymbolProbeOutcome.Gathered, "_QRNRealExport"), Logger, diag);
 
         Assert.Single(filtered.Functions);
-        Assert.Equal("MLNRealExport", filtered.Functions[0].Name);
+        Assert.Equal("QRNRealExport", filtered.Functions[0].Name);
         Assert.Contains(diag.SkippedSymbols,
-            s => s.SymbolName == "MLNDegreesFromRadians" && s.Reason == ObjCSkipReason.MissingNativeSymbol);
+            s => s.SymbolName == "QRNDegreesFromRadians" && s.Reason == ObjCSkipReason.MissingNativeSymbol);
     }
 
     [Fact]
     public void FreeSymbolGuard_DropsExternConstant_WithNoNativeSymbol()
     {
-        // MapboxVersionNumber is declared FOUNDATION_EXPORT but the framework never defines it;
-        // MLNErrorDomain is a real exported global. Only the phantom one is dropped.
+        // MapgridVersionNumber is declared FOUNDATION_EXPORT but the framework never defines it;
+        // QRNErrorDomain is a real exported global. Only the phantom one is dropped.
         var module = ModuleWith(constants:
-            [Const("MLNErrorDomain", isExtern: true), Const("MapboxVersionNumber", isExtern: true)]);
+            [Const("QRNErrorDomain", isExtern: true), Const("MapgridVersionNumber", isExtern: true)]);
         var diag = new ObjCBindingDiagnostics();
 
         var filtered = ObjCPipeline.FilterToNativeSymbolBackedFreeSymbols(
-            module, ScanSymbols(NativeSymbolProbeOutcome.Gathered, "_MLNErrorDomain"), Logger, diag);
+            module, ScanSymbols(NativeSymbolProbeOutcome.Gathered, "_QRNErrorDomain"), Logger, diag);
 
         Assert.Single(filtered.Constants);
-        Assert.Equal("MLNErrorDomain", filtered.Constants[0].Name);
+        Assert.Equal("QRNErrorDomain", filtered.Constants[0].Name);
         Assert.Contains(diag.SkippedSymbols,
-            s => s.SymbolName == "MapboxVersionNumber" && s.Reason == ObjCSkipReason.MissingNativeSymbol);
+            s => s.SymbolName == "MapgridVersionNumber" && s.Reason == ObjCSkipReason.MissingNativeSymbol);
     }
 
     [Fact]
@@ -288,23 +288,23 @@ public class NativeSymbolGuardTests
     {
         using var fixture = new TempBinaries("simSlice", "deviceSlice");
         var runner = new SymbolRunner();
-        // Sim slice defines FBLPromise; device slice additionally defines DeviceOnly.
+        // Sim slice defines FXLPromise; device slice additionally defines DeviceOnly.
         runner.Set(fixture["simSlice"],
-            "0000000000001000 S _OBJC_CLASS_$_FBLPromise\n0000000000002000 T _someFunc\n");
+            "0000000000001000 S _OBJC_CLASS_$_FXLPromise\n0000000000002000 T _someFunc\n");
         runner.Set(fixture["deviceSlice"],
-            "0000000000001000 S _OBJC_CLASS_$_FBLPromise\n0000000000003000 S _OBJC_CLASS_$_DeviceOnly\n");
+            "0000000000001000 S _OBJC_CLASS_$_FXLPromise\n0000000000003000 S _OBJC_CLASS_$_DeviceOnly\n");
 
         var scan = NativeSymbolProbe.ScanObjCClassSymbols(
             [fixture["simSlice"], fixture["deviceSlice"]], runner, Logger);
 
         Assert.Equal(NativeSymbolProbeOutcome.Gathered, scan.Outcome);
-        Assert.Contains("FBLPromise", scan.DefinedClassNames);
+        Assert.Contains("FXLPromise", scan.DefinedClassNames);
         Assert.Contains("DeviceOnly", scan.DefinedClassNames);
         Assert.DoesNotContain("someFunc", scan.DefinedClassNames); // non-class symbol ignored
         // The full defined-symbol set retains every symbol verbatim (with leading underscore),
         // including the non-class `_someFunc`, so the free-symbol guard can consult it.
         Assert.Contains("_someFunc", scan.DefinedSymbols);
-        Assert.Contains("_OBJC_CLASS_$_FBLPromise", scan.DefinedSymbols);
+        Assert.Contains("_OBJC_CLASS_$_FXLPromise", scan.DefinedSymbols);
     }
 
     [Fact]

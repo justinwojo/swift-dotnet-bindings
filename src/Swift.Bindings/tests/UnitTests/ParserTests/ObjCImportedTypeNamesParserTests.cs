@@ -54,18 +54,18 @@ public class ObjCImportedTypeNamesParserTests
     {
         // NS_TYPED_ENUM (typedef NSString *Foo) imports as an 8-byte newtype struct. Its Clang identity
         // is a file-scoped typedef USR c:<file>@T@<RawName>; the NS_SWIFT_NAME rename lands only in
-        // printedName. This is the exact real-world FBSDKLoginAuthType shape: raw FBSDKLoginAuthType
+        // printedName. This is the exact real-world NS_TYPED_EXTENSIBLE_ENUM shape (`FXSDKLoginAuthType` here): raw FXSDKLoginAuthType
         // imported into Swift as LoginAuthType. The harvest must decode the @T@ segment and record the
         // rename so ObjCBridgeRecordRekeyer can re-key the mixed-bridge record off the raw name.
         var parser = CreateMinimalParser();
         var node = Nominal(
             name: "LoginAuthType",
             printedName: "TestModule.LoginAuthType",
-            usr: "c:FBSDKLoginAuthType.h@T@FBSDKLoginAuthType");
+            usr: "c:FXSDKLoginAuthType.h@T@FXSDKLoginAuthType");
 
         parser.CreateTypeSpec(node);
 
-        Assert.True(parser.ObjCImportedTypeNames.TryGetValue("FBSDKLoginAuthType", out var swiftName));
+        Assert.True(parser.ObjCImportedTypeNames.TryGetValue("FXSDKLoginAuthType", out var swiftName));
         Assert.Equal("LoginAuthType", swiftName);
     }
 

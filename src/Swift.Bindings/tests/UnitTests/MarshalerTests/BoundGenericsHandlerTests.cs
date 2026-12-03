@@ -44,7 +44,7 @@ public class BoundGenericsHandlerTests
     [Fact]
     public void TranslateBoundGenericTypeToCSharp_DictionaryWithAnySendable_ResolvesToExistentialContainer0()
     {
-        // Swift: Dictionary<String, any Sendable> — the cross-library Nuke userInfo shape.
+        // Swift: Dictionary<String, any Sendable> — the cross-library image-pipeline userInfo shape.
         // `any Sendable` is a marker-only existential: it filters to zero non-marker protocols,
         // so it is ABI-identical to bare Any and must resolve to ExistentialContainer0 (Box/Unbox),
         // NOT the dropped AnyType fallback.
@@ -3606,13 +3606,13 @@ public class BoundGenericsHandlerTests
 
     #region IsContainerWithSupportedDirectExistential — Result family
 
-    // Pin the Result<Success, Failure> admission branch. The canonical shape is Lottie's
-    // `Result<DotLottieFile, any Error>`: a bound-class success arm and the well-known
+    // Pin the Result<Success, Failure> admission branch. The canonical shape is an animation library's
+    // `Result<AnimationFile, any Error>`: a bound-class success arm and the well-known
     // `any Error` failure existential. The gate admits a Result iff every existential arm is
     // valid-for-container AND every non-existential arm projects to a real C# type.
 
     // TypeDatabase populated for Result<...> admission: Swift.String / Swift.Int as projectable
-    // value arms, a bound-class LoadedAsset (faithful to Lottie's class success payload), and an
+    // value arms, a bound-class LoadedAsset (faithful to that library's class success payload), and an
     // Unprojectable user struct that returns a null projection when given generic args.
     private static TypeDatabase BuildResultAdmissionTypeDatabase()
     {
@@ -3690,7 +3690,7 @@ public class BoundGenericsHandlerTests
     [Fact]
     public void IsContainerWithSupportedDirectExistential_ResultClassSuccess_AnyErrorFailure_Admitted()
     {
-        // Result<LoadedAsset, any Error> — faithful Lottie shape: bound-class success arm
+        // Result<LoadedAsset, any Error> — faithful animation-library shape: bound-class success arm
         // (projects to ClassProjection) + well-known `any Error` failure existential.
         var db = BuildResultAdmissionTypeDatabase();
         var handler = new BoundGenericsHandler(db);
@@ -3763,7 +3763,7 @@ public class BoundGenericsHandlerTests
     public void HasNonSwiftObjectGenericArg_ResultAnyErrorParameter_Dropped()
     {
         // Result<String, any Error> in PARAMETER position — the well-known existential failure arm
-        // is exactly the Lottie shape; must be dropped so it never emits broken outbound marshalling.
+        // is exactly the animation-library shape; must be dropped so it never emits broken outbound marshalling.
         var db = BuildResultAdmissionTypeDatabase();
         var handler = new BoundGenericsHandler(db);
 

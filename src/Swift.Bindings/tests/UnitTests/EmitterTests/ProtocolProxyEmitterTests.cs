@@ -2365,7 +2365,7 @@ public class ProtocolProxyEmitterTests
     [Fact]
     public void EmitProxyClass_TwoExistentialOverloadsSameRawKey_EmitsSingleReceiver()
     {
-        // FirebaseFirestore regression (S20): a protocol carries two overloads of the SAME
+        // Real-world database SDK regression (S20): a protocol carries two overloads of the SAME
         // method name whose params are DIFFERENT existentials — `record(any TagA)` and
         // `record(any TagB)`. The three protocol key functions diverge on this shape:
         //   • ProtocolSignatureHelper.GetMethodSignatureKey resolves each param via
@@ -8655,7 +8655,7 @@ public class ProtocolProxyEmitterTests
     // ---- ObjC-bridgeable-element containers: whole-container NS* bridge (design b) ----------
     //
     // When a witness-dispatched collection's ELEMENT is ObjC-bridgeable (e.g. Set<Foundation.URL>,
-    // where URL bridges to NSUrl — the exact shape FBSDKLoginKit's Set<LoggingBehavior> took once
+    // where URL bridges to NSUrl — the exact shape a real-world ObjC SDK's Set<LoggingBehavior> took once
     // its NS_TYPED_ENUM typedef synthesized an ObjCBridgeable record), the container crosses the
     // boundary as one NS* collection pointer at +1, NOT as a native Swift container box. The proxy
     // must read it via the NS bridge (GetINativeObject/ArrayFromHandleFunc with ownership adoption)

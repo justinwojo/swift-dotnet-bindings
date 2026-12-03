@@ -35,7 +35,7 @@ The wave's numbered defects are resolved or disproved; the remaining work is nar
 - The two completion-handler-to-Task error arms and the typed-throws async mismatch arm still lack the retained payload needed for dynamic typed-error classification. See the error-path entry in this file.
 - Reference-cell and Optional closure `inout` contracts remain refused.
 - A closure-bearing existential vtable slot remains deferred even though the concrete closure-only initializer now binds. Revisit when a consumer or corpus library needs the member through the existential.
-- The recorded Lottie package-route recheck requires a runtime at or after `82ef2b438`; check for a later receipt before repeating it.
+- The recorded package-route recheck of the third-party animation library requires a runtime at or after `82ef2b438`; check for a later receipt before repeating it.
 
 **Current decision:** hold these remaining shapes until their consumer signal or a scoped decision makes them relevant. The resolved items do not constitute a new wave proposal.
 
@@ -81,7 +81,7 @@ The legacy (non-token-threaded) async projection emits `tcs.TrySetCanceled()` wi
 
 ## Closure nested in a non-collection generic container still emits a `delegate*` type argument (CS0306)
 
-`ClosureHandler.ContainsClosureNestedInCollection` gates members whose closure sits under `Array`/`Set`/`Dictionary` (the Moya `[Endpoint: [(Result) -> Void]]` shape), because the projected element type is a `delegate* unmanaged[Swift]<…>` used as a generic type argument — illegal C# (CS0306) — and independently runtime-unsound (no FROM-Swift delegate marshal arm, no `Function` metadata for element stride/destroy). Other generic carriers can compose the same broken shape — e.g. `Result<() -> Void, E>` or a user generic `Box<(Int) -> Void>` — and are NOT covered by the collection-only predicate. Tuples-with-closures are already gated separately (`ContainsUnsupportedTupleElement` + the cdecl tuple-buffer gate). **Trigger:** a corpus or consumer red showing CS0306 from a closure under a non-collection generic container. Fix shape: widen the predicate to any bound-generic carrier whose projection passes the closure through as a generic type argument, keeping bare and `Optional<Closure>` (both supported) excluded.
+`ClosureHandler.ContainsClosureNestedInCollection` gates members whose closure sits under `Array`/`Set`/`Dictionary` (a networking-abstraction library's `[Endpoint: [(Result) -> Void]]` shape), because the projected element type is a `delegate* unmanaged[Swift]<…>` used as a generic type argument — illegal C# (CS0306) — and independently runtime-unsound (no FROM-Swift delegate marshal arm, no `Function` metadata for element stride/destroy). Other generic carriers can compose the same broken shape — e.g. `Result<() -> Void, E>` or a user generic `Box<(Int) -> Void>` — and are NOT covered by the collection-only predicate. Tuples-with-closures are already gated separately (`ContainsUnsupportedTupleElement` + the cdecl tuple-buffer gate). **Trigger:** a corpus or consumer red showing CS0306 from a closure under a non-collection generic container. Fix shape: widen the predicate to any bound-generic carrier whose projection passes the closure through as a generic type argument, keeping bare and `Optional<Closure>` (both supported) excluded.
 
 <a id="nested-closure-constructor-recovery-is-bounded-most-closure-bearing-initializers-are-still-refused"></a>
 

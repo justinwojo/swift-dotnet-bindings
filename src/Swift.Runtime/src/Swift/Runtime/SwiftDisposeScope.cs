@@ -18,7 +18,10 @@ public sealed class SwiftDisposeScope : IDisposable
 
     private readonly SwiftDisposeScope? _parent;
     private readonly List<IDisposable> _tracked = new();
-    private bool _disposed;
+    // 0 = open, 1 = disposed. Dispose claims it with one atomic exchange, so a scope disposed on two
+    // threads, or re-entered from a tracked object's Dispose, disposes its objects once.
+    private int _disposeState;
+    private bool _disposed => Volatile.Read(ref _disposeState) != 0;
 
     /// <summary>
     /// The currently active scope, or null if none.
@@ -92,8 +95,7 @@ public sealed class SwiftDisposeScope : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
+        if (Interlocked.Exchange(ref _disposeState, 1) != 0) return;
 
         // Dispose in reverse creation order (LIFO)
         for (int i = _tracked.Count - 1; i >= 0; i--)

@@ -13,8 +13,8 @@ namespace BindingsGeneration
     /// shadowing type and fails. The wrapper's answer is to strip those qualifiers and name the
     /// module's types bare — which re-opens the ambiguity the qualifiers existed to close, because
     /// a bare name resolves against every wildcard <c>import</c> at once. A module that both calls
-    /// itself <c>SwiftMessages</c> and declares an <c>AnimationContext</c> hits both halves: it
-    /// cannot say <c>SwiftMessages.AnimationContext</c>, and bare <c>AnimationContext</c> is
+    /// itself <c>NoticeKit</c> and declares an <c>AnimationContext</c> hits both halves: it
+    /// cannot say <c>NoticeKit.AnimationContext</c>, and bare <c>AnimationContext</c> is
     /// ambiguous against SwiftUI's.
     ///
     /// A scoped import (<c>import class M.AnimationContext</c>) binds one name to one declaration

@@ -6,7 +6,7 @@
 # ProjectInstances that share one obj/.../swift-binding/ tree.
 #
 # Why this exists: in a parallel fan-in build (one leaf Swift-binding csproj
-# referenced by many siblings — the "Stripe" shape), MSBuild can schedule the
+# referenced by many siblings — a multi-product SDK's shape), MSBuild can schedule the
 # SAME leaf csproj in two ProjectInstances at once. Both reach _CompileSwiftWrapper
 # sharing the same obj dir. Without a mutex, either (a) both invoke the generator
 # and the second's `Directory.Delete(xcframework)` nukes the first's in-progress

@@ -16,7 +16,7 @@ import Foundation
 // pass the payload pointer and reload the value on the Swift side. These fixtures
 // pin that carrier shape end to end.
 //
-// Provenance: this is the parameter shape behind the Mappedin SDK's
+// Provenance: this is the parameter shape behind an indoor-mapping SDK's
 // `getMapData(options:completion:)` family, where a `Result<_, any Error>`
 // completion rides next to enum-typed request options.
 

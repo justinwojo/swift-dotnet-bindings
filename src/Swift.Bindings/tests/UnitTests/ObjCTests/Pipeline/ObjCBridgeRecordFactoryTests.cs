@@ -21,24 +21,24 @@ namespace BindingsGeneration.Tests.ObjCTests;
 /// </summary>
 public class ObjCBridgeRecordFactoryTests
 {
-    private const string Module = "FBSDKCoreKit";
-    private const string Namespace = "FacebookLogin.Binding";
+    private const string Module = "FXSDKCoreKit";
+    private const string Namespace = "FanbaseLogin.Binding";
 
     // --- Class records ---
 
     [Fact]
     public void ClassRecord_KeyedByNsSwiftName_WhenPresent()
     {
-        // NS_SWIFT_NAME(AccessToken) on FBSDKAccessToken: a Swift member names the type
-        // `FBSDKCoreKit.AccessToken`, so THAT must be the Swift-facing resolution key.
+        // NS_SWIFT_NAME(AccessToken) on FXSDKAccessToken: a Swift member names the type
+        // `FXSDKCoreKit.AccessToken`, so THAT must be the Swift-facing resolution key.
         var module = ObjCModuleBuilder.Create(Module)
-            .WithClass("FBSDKAccessToken", configure: c => c.SwiftName("AccessToken"))
+            .WithClass("FXSDKAccessToken", configure: c => c.SwiftName("AccessToken"))
             .Build();
 
         var record = Assert.Single(ObjCBridgeRecordFactory.CreateRecords(module, Module, Namespace, Logger));
 
-        Assert.Equal("FBSDKCoreKit.AccessToken", record.SwiftTypeName.ModuleQualifiedName);
-        Assert.Equal("FBSDKCoreKit", record.SwiftTypeName.Module);
+        Assert.Equal("FXSDKCoreKit.AccessToken", record.SwiftTypeName.ModuleQualifiedName);
+        Assert.Equal("FXSDKCoreKit", record.SwiftTypeName.Module);
         Assert.Equal("AccessToken", record.SwiftTypeName.Name);
     }
 
@@ -46,12 +46,12 @@ public class ObjCBridgeRecordFactoryTests
     public void ClassRecord_KeyedByRawObjCName_WhenNoSwiftName()
     {
         var module = ObjCModuleBuilder.Create(Module)
-            .WithClass("FBSDKSettings")
+            .WithClass("FXSDKSettings")
             .Build();
 
         var record = Assert.Single(ObjCBridgeRecordFactory.CreateRecords(module, Module, Namespace, Logger));
 
-        Assert.Equal("FBSDKCoreKit.FBSDKSettings", record.SwiftTypeName.ModuleQualifiedName);
+        Assert.Equal("FXSDKCoreKit.FXSDKSettings", record.SwiftTypeName.ModuleQualifiedName);
     }
 
     [Fact]
@@ -63,21 +63,21 @@ public class ObjCBridgeRecordFactoryTests
         // which is the stage that holds the ABI-harvested map. What this pins is the namespace: the
         // projection must live where the companion is emitted, or it points at a type that isn't there.
         var module = ObjCModuleBuilder.Create(Module)
-            .WithClass("FBSDKAccessToken", configure: c => c.SwiftName("AccessToken"))
+            .WithClass("FXSDKAccessToken", configure: c => c.SwiftName("AccessToken"))
             .Build();
 
         var record = Assert.Single(ObjCBridgeRecordFactory.CreateRecords(module, Module, Namespace, Logger));
 
         Assert.Equal(Namespace, record.CSharpTypeName.Namespace);
-        Assert.Equal("FBSDKAccessToken", record.CSharpTypeName.Name);
-        Assert.Equal("FacebookLogin.Binding.FBSDKAccessToken", record.CSharpTypeName.FullyQualifiedName);
+        Assert.Equal("FXSDKAccessToken", record.CSharpTypeName.Name);
+        Assert.Equal("FanbaseLogin.Binding.FXSDKAccessToken", record.CSharpTypeName.FullyQualifiedName);
     }
 
     [Fact]
     public void ClassRecord_IsObjCBridgedClassRequiringMemoryManagement()
     {
         var module = ObjCModuleBuilder.Create(Module)
-            .WithClass("FBSDKAccessToken", configure: c => c.SwiftName("AccessToken"))
+            .WithClass("FXSDKAccessToken", configure: c => c.SwiftName("AccessToken"))
             .Build();
 
         var record = Assert.Single(ObjCBridgeRecordFactory.CreateRecords(module, Module, Namespace, Logger));
@@ -93,13 +93,13 @@ public class ObjCBridgeRecordFactoryTests
     public void EnumRecord_IsSimpleEnum()
     {
         var module = ObjCModuleBuilder.Create(Module)
-            .WithEnum("FBSDKLoginBehavior", e => e.SwiftName("LoginBehavior").Case("browser").Case("systemAccount"))
+            .WithEnum("FXSDKLoginBehavior", e => e.SwiftName("LoginBehavior").Case("browser").Case("systemAccount"))
             .Build();
 
         var record = Assert.Single(ObjCBridgeRecordFactory.CreateRecords(module, Module, Namespace, Logger));
 
-        Assert.Equal("FBSDKCoreKit.LoginBehavior", record.SwiftTypeName.ModuleQualifiedName);
-        Assert.Equal("FBSDKLoginBehavior", record.CSharpTypeName.Name);
+        Assert.Equal("FXSDKCoreKit.LoginBehavior", record.SwiftTypeName.ModuleQualifiedName);
+        Assert.Equal("FXSDKLoginBehavior", record.CSharpTypeName.Name);
         Assert.Equal(TypeRecordKind.Enum, record.Kind);
         Assert.True(record.Flags.HasFlag(TypeRecordFlags.SimpleEnum));
         Assert.False(MarshallingHelpers.IsObjCBridged(record));
@@ -115,13 +115,13 @@ public class ObjCBridgeRecordFactoryTests
         // but ADDITIONALLY carries the OptionSet flag so the @_cdecl reconstruction skips the failable
         // `guard let` form (see CdeclParamMapper). A plain NS_ENUM must NOT carry the flag.
         var module = ObjCModuleBuilder.Create(Module)
-            .WithEnum("FBSDKShareBridgeOptions", e => e.Options().SwiftName("ShareBridgeOptions").UnderlyingType("NSUInteger").Case("photoAsset").Case("videoData"))
+            .WithEnum("FXSDKShareBridgeOptions", e => e.Options().SwiftName("ShareBridgeOptions").UnderlyingType("NSUInteger").Case("photoAsset").Case("videoData"))
             .Build();
 
         var record = Assert.Single(ObjCBridgeRecordFactory.CreateRecords(module, Module, Namespace, Logger));
 
-        Assert.Equal("FBSDKCoreKit.ShareBridgeOptions", record.SwiftTypeName.ModuleQualifiedName);
-        Assert.Equal("FBSDKShareBridgeOptions", record.CSharpTypeName.Name);
+        Assert.Equal("FXSDKCoreKit.ShareBridgeOptions", record.SwiftTypeName.ModuleQualifiedName);
+        Assert.Equal("FXSDKShareBridgeOptions", record.CSharpTypeName.Name);
         Assert.Equal(TypeRecordKind.Enum, record.Kind);
         Assert.True(record.Flags.HasFlag(TypeRecordFlags.SimpleEnum));
         Assert.True(record.Flags.HasFlag(TypeRecordFlags.OptionSet));
@@ -136,7 +136,7 @@ public class ObjCBridgeRecordFactoryTests
         // Guard against over-application: a plain (non-options) NS_ENUM must never get the OptionSet
         // flag, or its @_cdecl reconstruction would drop the failable guard a RawRepresentable needs.
         var module = ObjCModuleBuilder.Create(Module)
-            .WithEnum("FBSDKLoginBehavior", e => e.Case("browser").Case("systemAccount"))
+            .WithEnum("FXSDKLoginBehavior", e => e.Case("browser").Case("systemAccount"))
             .Build();
 
         var record = Assert.Single(ObjCBridgeRecordFactory.CreateRecords(module, Module, Namespace, Logger));
@@ -171,7 +171,7 @@ public class ObjCBridgeRecordFactoryTests
         string? underlyingType, string expectedCompanionBase, string expectedSwiftRaw)
     {
         var enumBuilder = ObjCModuleBuilder.Create(Module);
-        enumBuilder.WithEnum("FBSDKSomeEnum", e =>
+        enumBuilder.WithEnum("FXSDKSomeEnum", e =>
         {
             e.Case("first");
             if (underlyingType != null)
@@ -205,9 +205,9 @@ public class ObjCBridgeRecordFactoryTests
         // against the emitter's own resolver so the record cannot describe names the file does not
         // contain.
         var module = ObjCModuleBuilder.Create(Module)
-            .WithConstant("MLNErrorDomain", "NSString")
-            .WithConstant("MLNVersionString", "NSString")
-            .WithEnum("MLNSourceKind", e => e.Case("MLNMapTiler").Case("MLNMapbox"))
+            .WithConstant("QRNErrorDomain", "NSString")
+            .WithConstant("QRNVersionString", "NSString")
+            .WithEnum("QRNSourceKind", e => e.Case("QRNMapRaster").Case("QRNMapgrid"))
             .Build();
         var enumDecl = Assert.Single(module.Enums);
 
@@ -241,11 +241,11 @@ public class ObjCBridgeRecordFactoryTests
     [Fact]
     public void TypedEnumRecord_OverNSString_IsObjCBridgeableStruct()
     {
-        // typedef NSString *FBSDKLoginAuthType NS_TYPED_EXTENSIBLE_ENUM. It imports into Swift as an
+        // typedef NSString *FXSDKLoginAuthType NS_TYPED_EXTENSIBLE_ENUM. It imports into Swift as an
         // _ObjectiveCBridgeable value-type newtype backed by an NSString, so it must marshal through
         // the same URL↔NSURL ObjC bridge: an ObjCBridgeable struct record projecting to NSString.
         var module = ObjCModuleBuilder.Create(Module)
-            .WithTypedef(SwiftNewTypeString("FBSDKLoginAuthType"))
+            .WithTypedef(SwiftNewTypeString("FXSDKLoginAuthType"))
             .Build();
 
         var record = Assert.Single(ObjCBridgeRecordFactory.CreateRecords(module, Module, Namespace, Logger));
@@ -268,13 +268,13 @@ public class ObjCBridgeRecordFactoryTests
         // The rekeyer reads the raw name from SwiftTypeName.Name (CSharpTypeName is Foundation.NSString),
         // so the raw name MUST live on the Swift key.
         var module = ObjCModuleBuilder.Create(Module)
-            .WithTypedef(SwiftNewTypeString("FBSDKLoginAuthType"))
+            .WithTypedef(SwiftNewTypeString("FXSDKLoginAuthType"))
             .Build();
 
         var record = Assert.Single(ObjCBridgeRecordFactory.CreateRecords(module, Module, Namespace, Logger));
 
-        Assert.Equal("FBSDKCoreKit.FBSDKLoginAuthType", record.SwiftTypeName.ModuleQualifiedName);
-        Assert.Equal("FBSDKLoginAuthType", record.SwiftTypeName.Name);
+        Assert.Equal("FXSDKCoreKit.FXSDKLoginAuthType", record.SwiftTypeName.ModuleQualifiedName);
+        Assert.Equal("FXSDKLoginAuthType", record.SwiftTypeName.Name);
     }
 
     [Fact]
@@ -299,7 +299,7 @@ public class ObjCBridgeRecordFactoryTests
 
         var record = Assert.Single(ObjCBridgeRecordFactory.CreateRecords(module, Module, Namespace, Logger));
 
-        Assert.Equal("FBSDKCoreKit.AliasedAuthType", record.SwiftTypeName.ModuleQualifiedName);
+        Assert.Equal("FXSDKCoreKit.AliasedAuthType", record.SwiftTypeName.ModuleQualifiedName);
         Assert.True(record.Flags.HasFlag(TypeRecordFlags.ObjCBridgeable));
     }
 
@@ -343,10 +343,10 @@ public class ObjCBridgeRecordFactoryTests
     public void MixedModule_ProducesClassAndEnumRecords_IncludingOptions()
     {
         var module = ObjCModuleBuilder.Create(Module)
-            .WithClass("FBSDKAccessToken", configure: c => c.SwiftName("AccessToken"))
-            .WithClass("FBSDKProfile")
-            .WithEnum("FBSDKLoginBehavior", e => e.Case("a"))
-            .WithEnum("FBSDKLoginError", e => e.Options().Case("b"))
+            .WithClass("FXSDKAccessToken", configure: c => c.SwiftName("AccessToken"))
+            .WithClass("FXSDKProfile")
+            .WithEnum("FXSDKLoginBehavior", e => e.Case("a"))
+            .WithEnum("FXSDKLoginError", e => e.Options().Case("b"))
             .Build();
 
         var records = ObjCBridgeRecordFactory.CreateRecords(module, Module, Namespace, Logger);
@@ -485,17 +485,17 @@ public class ObjCBridgeRecordFactoryTests
     [Fact]
     public void SynthesizedClassRecord_MakesOptionalResolveAsObjCBridged()
     {
-        // The whole point of the bridge: a Swift member typed Optional<FBSDKCoreKit.AccessToken>.
-        // FBSDKCoreKit is NOT an Apple fallback module and "AccessToken" has no ObjC class prefix,
+        // The whole point of the bridge: a Swift member typed Optional<FXSDKCoreKit.AccessToken>.
+        // FXSDKCoreKit is NOT an Apple fallback module and "AccessToken" has no ObjC class prefix,
         // so WITHOUT a database record IsOptionalObjCBridged returns false (the member degrades).
         // Registering the factory's record flips it to true through the existing DB branch — no new
         // marshaling code, exactly as the design promises.
         var module = ObjCModuleBuilder.Create(Module)
-            .WithClass("FBSDKAccessToken", configure: c => c.SwiftName("AccessToken"))
+            .WithClass("FXSDKAccessToken", configure: c => c.SwiftName("AccessToken"))
             .Build();
         var records = ObjCBridgeRecordFactory.CreateRecords(module, Module, Namespace, Logger);
 
-        var optional = TypeSpecParser.Parse("Swift.Optional<FBSDKCoreKit.AccessToken>");
+        var optional = TypeSpecParser.Parse("Swift.Optional<FXSDKCoreKit.AccessToken>");
 
         Assert.False(MarshallingHelpers.IsOptionalObjCBridged(optional, new StubTypeDatabase()));
         Assert.True(MarshallingHelpers.IsOptionalObjCBridged(optional, new StubTypeDatabase(records)));

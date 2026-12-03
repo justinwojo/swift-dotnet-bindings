@@ -222,7 +222,7 @@ public static partial class ApiDefinitionEmitter
     /// Computes the transitive closure of classes that must be dropped because their base-type
     /// chain isn't resolvable in the binding context, mapping each dropped class to a human-readable
     /// drop reason. A class is dropped when its mapped superclass isn't resolvable (an external
-    /// superclass with no .NET binding, e.g. a Swift test framework's QuickSpec : XCTestCase) OR
+    /// superclass with no .NET binding, e.g. a Swift test framework's RunnerSpec : XCTestCase) OR
     /// when its raw superclass is itself an already-dropped class. The transitive case can't be
     /// caught by the per-class base-type check alone: every class name is seeded into
     /// <paramref name="knownTypes"/> before emission, so a dropped class still satisfies
@@ -400,8 +400,8 @@ public static partial class ApiDefinitionEmitter
         // Resolvability gate (must run before any emission): drop the class if it's in the
         // precomputed unresolvable-base-class set — the fixpoint closure of classes whose base type
         // isn't resolvable in the binding context (e.g. a Swift test framework's
-        // QuickSpec : XCTestCase) PLUS their transitive subclasses (MySpec : QuickSpec). Emitting
-        // [BaseType(typeof(QuickSpec))] for a dropped QuickSpec would dangle → CS0246.
+        // RunnerSpec : XCTestCase) PLUS their transitive subclasses (MySpec : RunnerSpec). Emitting
+        // [BaseType(typeof(RunnerSpec))] for a dropped RunnerSpec would dangle → CS0246.
         if (droppedClassReasons != null && droppedClassReasons.TryGetValue(cls.Name, out var dropReason))
         {
             logger.LogDebug("Skipping class {Name}: {Reason}", cls.Name, dropReason);
@@ -2389,7 +2389,7 @@ public static partial class ApiDefinitionEmitter
     /// </summary>
     /// <param name="selector">The Objective-C selector.</param>
     /// <param name="delegatingProtocolName">The delegate protocol's own ObjC name (e.g.
-    /// <c>MLNMapViewDelegate</c>), or null when it isn't known — in which case no receiver token is
+    /// <c>QRNMapViewDelegate</c>), or null when it isn't known — in which case no receiver token is
     /// peeled and the historical naming applies unchanged.</param>
     internal static string SelectorToDelegateMethodName(string selector, string? delegatingProtocolName = null)
     {
@@ -2424,7 +2424,7 @@ public static partial class ApiDefinitionEmitter
         foreach (var receiver in DelegateReceiverCandidates(delegatingProtocolName))
         {
             // Case-insensitive: the receiver token lower-cases the class name's first letter
-            // (MLNMapView → mapView), and an acronym-leading class lower-cases the whole acronym.
+            // (QRNMapView → mapView), and an acronym-leading class lower-cases the whole acronym.
             if (firstSelectorPart.Length > receiver.Length
                 && firstSelectorPart.StartsWith(receiver, StringComparison.OrdinalIgnoreCase)
                 && char.IsUpper(firstSelectorPart[receiver.Length]))
@@ -2438,7 +2438,7 @@ public static partial class ApiDefinitionEmitter
     /// <paramref name="protocolName"/>, longest first so the match doesn't depend on candidate
     /// order. Two forms: the delegating class name itself (protocol name minus its role suffix)
     /// and that name with its framework acronym removed — ObjC selectors name the receiver by the
-    /// unprefixed class (<c>MLNMapViewDelegate</c> → <c>MLNMapView</c> → <c>mapView</c>).
+    /// unprefixed class (<c>QRNMapViewDelegate</c> → <c>QRNMapView</c> → <c>mapView</c>).
     /// </summary>
     static IEnumerable<string> DelegateReceiverCandidates(string protocolName)
     {
@@ -2461,7 +2461,7 @@ public static partial class ApiDefinitionEmitter
 
     /// <summary>
     /// Removes a leading all-uppercase framework acronym from <paramref name="name"/>, keeping the
-    /// acronym run's last letter when it starts the next PascalCase word (<c>MLNMapView</c> →
+    /// acronym run's last letter when it starts the next PascalCase word (<c>QRNMapView</c> →
     /// <c>MapView</c>). Returns the input unchanged when there is no acronym of at least two
     /// letters to remove.
     /// </summary>

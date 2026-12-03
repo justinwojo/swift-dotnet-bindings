@@ -1,4 +1,9 @@
-# OWNER-03 corpus-r4 swiftui-charts Color collection repair
+# OWNER-03 corpus-r4 C04 Color collection repair
+
+Third-party library names in this receipt are replaced by the codes of
+`corpus-r4-html-parser-arrayslice.md` (C01–C24); paths, file names and the mangled
+symbol that embedded the library's name carry its code instead. Apple-published
+packages keep their names.
 
 Date: 2026-09-15
 
@@ -6,7 +11,7 @@ Base: `acf95718a573425ad534f2a3399a68720b77a208`
 
 Runtime: macOS (`Darwin`)
 
-Disposition: **the selected `swiftui-charts` generator root is repaired and
+Disposition: **the selected `C04` generator root is repaired and
 validated; the historical corpus-r4 publication verdict remains BLOCKED**
 
 This is a bounded diagnosis and repair receipt, not a corpus rerun and not a
@@ -16,12 +21,12 @@ read-only and was never moved, restored, modified, or deleted.
 
 ## Authoritative failure and preserved evidence
 
-The authoritative `swiftui-charts` result identifies version `1.1.0`, product
-and module `Charts`, successful generation, publication authorization, and a
+The authoritative `C04` result identifies version `1.1.0`, product
+and module `C04`, successful generation, publication authorization, and a
 failed managed compile. The sole error was:
 
 ```text
-Charts.Types.StackedAreaChartStyle.cs(153,89): error CS1503:
+C04.Types.StackedAreaChartStyle.cs(153,89): error CS1503:
 Argument 1: cannot convert from
 'System.Collections.Generic.IEnumerable<SwiftUI.Color>' to
 'System.Collections.Generic.IEnumerable<SwiftUI.Color.Buffer>'
@@ -29,25 +34,25 @@ Argument 1: cannot convert from
 
 | Evidence | SHA-256 |
 |---|---|
-| authoritative `.../library-artifacts/swiftui-charts/result.json` | `0497851ff616abc9ac79d9d2b3bfb9a62cf206d7b9a9913f06e1595f0ea3f7c8` |
-| authoritative `.../library-artifacts/swiftui-charts/Charts/compile.log` | `5da4900f61cacd9a5b4b844ac9133feaecc0d3a3bf51a2e446d3c80e065ce59d` |
-| preserved `Charts.Types.StackedAreaChartStyle.cs` | `11bb145f6862326fcc689a43f9e719120f4c0c9245bc44e5b1d7d197d7eee6ee` |
-| preserved arm64 public `Charts.swiftinterface` | `074d8c765f7a9d3d61e425503e45bae212d46c6d0dc40868fdf32b899e361a69` |
-| preserved arm64 `Charts` ABI JSON | `c02413937bfa504067606fdfa396d638c8e14b0c75c14880a80a0ad1eeda35b6` |
+| authoritative `.../library-artifacts/C04/result.json` | `0497851ff616abc9ac79d9d2b3bfb9a62cf206d7b9a9913f06e1595f0ea3f7c8` |
+| authoritative `.../library-artifacts/C04/C04/compile.log` | `5da4900f61cacd9a5b4b844ac9133feaecc0d3a3bf51a2e446d3c80e065ce59d` |
+| preserved `C04.Types.StackedAreaChartStyle.cs` | `11bb145f6862326fcc689a43f9e719120f4c0c9245bc44e5b1d7d197d7eee6ee` |
+| preserved arm64 public `C04.swiftinterface` | `074d8c765f7a9d3d61e425503e45bae212d46c6d0dc40868fdf32b899e361a69` |
+| preserved arm64 `C04` ABI JSON | `c02413937bfa504067606fdfa396d638c8e14b0c75c14880a80a0ad1eeda35b6` |
 
 The authoritative files are rooted at
 `/Users/wojo/Dev/swift-bindings/src/docs/sessions/0.20.0/execution/P8/corpus-r4/corpus-q-r4/receipts`.
 The three preserved files are respectively rooted at
-`sweep/output/swiftui-charts/Charts`,
-`sweep/xcframeworks/swiftui-charts/Charts.xcframework/ios-arm64/Charts.framework/Modules/Charts.swiftmodule`,
+`sweep/output/C04/C04`,
+`sweep/xcframeworks/C04/C04.xcframework/ios-arm64/C04.framework/Modules/C04.swiftmodule`,
 and
-`sweep/output/swiftui-charts/Charts/pack-staging/ios-arm64/Charts.xcframework/ios-arm64/Charts.framework/Modules/Charts.swiftmodule`
+`sweep/output/C04/C04/pack-staging/ios-arm64/C04.xcframework/ios-arm64/C04.framework/Modules/C04.swiftmodule`
 under the read-only Trash corpus.
 
 The exact Swift declaration is:
 
 ```swift
-public init(_ lineType: Charts.LineType = .quadCurve,
+public init(_ lineType: C04.LineType = .quadCurve,
             colors: [SwiftUICore.Color] = [.red, .orange, .yellow,
                                             .green, .blue, .purple])
 ```
@@ -55,7 +60,7 @@ public init(_ lineType: Charts.LineType = .quadCurve,
 The ABI JSON independently describes the second parameter as printed
 `[SwiftUI.Color]`, with element `SwiftUI.Color`, and freezes the constructor
 symbol as
-`$s6Charts21StackedAreaChartStyleV_6colorsAcA8LineTypeO_Say7SwiftUI5ColorVGtcfc`.
+`$s3C0421StackedAreaChartStyleV_6colorsAcA8LineTypeO_Say7SwiftUI5ColorVGtcfc`.
 The preserved generated public C# signature was correctly
 `StackedAreaChartStyle(LineType, IEnumerable<SwiftUI.Color>)`, but its body
 incorrectly called:
@@ -98,7 +103,7 @@ encode the defective asymmetry.
 
 The adjacent bounded inspection found the same invalid generic argument could
 reach Set, Dictionary and nested Result shapes. Unit coverage now pins all four
-generic families. No distinct downstream patch, Charts signature guess, skip,
+generic families. No distinct downstream patch, library signature guess, skip,
 waiver, or timeout change was introduced.
 
 ## Accepted ownership follow-up (focused Grok High/Medium)
@@ -231,14 +236,14 @@ timeout widening, or special-case gate was used.
 
 The frozen corpus-r4 authority remains 120 candidates: 84 available, 60
 successful, 24 nonzero, and 36 absent. This batch locally repairs the selected
-`swiftui-charts` row; the preceding `corpus-r4-swiftsoup-arrayslice.md` receipt
-locally repairs the SwiftSoup row. The other 22 historical nonzero candidates
-remain unrequalified here: Euclid, SwiftDraw, epoxy-ios, Auth0.swift, SwiftOTP,
-CoreStore, SwiftLocation, SwiftRichString, Time, ReactorKit,
-swift-dependencies, swift-identified-collections, Moya, SocketIO,
-swift-protobuf, Yams, analytics-swift, RevenueCat, TelemetryDeck,
-swift-clocks, swift-numerics, and swift-system. The exact 36 absent names and
-their fixed-input caveat remain in `corpus-r4-swiftsoup-arrayslice.md`.
+`C04` row; the preceding `corpus-r4-html-parser-arrayslice.md` receipt
+locally repairs the C17 row. The other 22 historical nonzero candidates
+remain unrequalified here: C01, C02, C03, C05, C06,
+C07, C08, C09, C10, C11,
+C12, C13, C14, C15,
+swift-protobuf, C18, C19, C20, C21,
+C22, swift-numerics, and swift-system. The exact 36 absent names and
+their fixed-input caveat remain in `corpus-r4-html-parser-arrayslice.md`.
 
 Only a future authoritative corpus rerun can change those published outcomes.
 The current host's 12 GiB reserve and the 36 unavailable fixed inputs remain

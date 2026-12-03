@@ -4424,7 +4424,7 @@ public partial class EveryProtocolEmitter
     //
     // Two raw-DISTINCT existential overloads of the same method name can collapse onto a SINGLE C#
     // interface method — either because their raw signature keys erase to the same Swift.AnyType
-    // (add(any Expression)/add(any Sendable), the FirebaseFirestore shape) or because their projected
+    // (add(any Expression)/add(any Sendable), a real-world database SDK's shape) or because their projected
     // C# param types coincide (consume(any A)/consume(any B) → Consume(object)). The reverse-dispatch
     // LAYOUT still gives each overload its OWN vtable slot (GetMethodKey keys off the raw Swift type,
     // so the struct is sized correctly and never shrinks below Swift's — see EmitProtocolVtableStruct),

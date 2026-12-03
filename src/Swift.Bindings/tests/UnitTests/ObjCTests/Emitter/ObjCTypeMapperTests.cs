@@ -278,9 +278,9 @@ public class ObjCTypeMapperTests
     [Fact]
     public void MapType_ProtocolQualifiedId_LocalProtocol_ReturnsInterface()
     {
-        var typeRef = new ObjCTypeRef { Name = "id", ProtocolQualifications = ["MLNFeature"] };
-        var local = new HashSet<string>(StringComparer.Ordinal) { "MLNFeature" };
-        Assert.Equal("IMLNFeature", ObjCTypeMapper.MapType(typeRef, localProtocolNames: local));
+        var typeRef = new ObjCTypeRef { Name = "id", ProtocolQualifications = ["QRNFeature"] };
+        var local = new HashSet<string>(StringComparer.Ordinal) { "QRNFeature" };
+        Assert.Equal("IQRNFeature", ObjCTypeMapper.MapType(typeRef, localProtocolNames: local));
     }
 
     [Fact]
@@ -289,19 +289,19 @@ public class ObjCTypeMapperTests
         // NSCopying is not declared in this binding, so it keeps its `I` prefix even when a
         // set of local protocols is supplied.
         var typeRef = new ObjCTypeRef { Name = "id", ProtocolQualifications = ["NSCopying"] };
-        var local = new HashSet<string>(StringComparer.Ordinal) { "MLNFeature" };
+        var local = new HashSet<string>(StringComparer.Ordinal) { "QRNFeature" };
         Assert.Equal("INSCopying", ObjCTypeMapper.MapType(typeRef, localProtocolNames: local));
     }
 
     [Fact]
     public void MapType_DirectLocalProtocolPointer_ReturnsInterface()
     {
-        // A direct protocol-pointer member (`MLNAnnotation *`, parsed without an id<…>
-        // qualification) also binds to the protocol interface `IMLNAnnotation`, not the bare
+        // A direct protocol-pointer member (`QRNAnnotation *`, parsed without an id<…>
+        // qualification) also binds to the protocol interface `IQRNAnnotation`, not the bare
         // Model class — otherwise it falls through to the acronym fallback and bgen mis-binds it.
-        var typeRef = new ObjCTypeRef { Name = "MLNAnnotation", IsPointer = true };
-        var local = new HashSet<string>(StringComparer.Ordinal) { "MLNAnnotation" };
-        Assert.Equal("IMLNAnnotation", ObjCTypeMapper.MapType(typeRef, localProtocolNames: local));
+        var typeRef = new ObjCTypeRef { Name = "QRNAnnotation", IsPointer = true };
+        var local = new HashSet<string>(StringComparer.Ordinal) { "QRNAnnotation" };
+        Assert.Equal("IQRNAnnotation", ObjCTypeMapper.MapType(typeRef, localProtocolNames: local));
     }
 
     // Block types
@@ -1090,15 +1090,15 @@ public class ObjCTypeMapperTests
     [Fact]
     public void MapType_DirectOwnProtocolName_RecordsSynthesizedInterface()
     {
-        var typeRef = new ObjCTypeRef { Name = "MLNAnnotation", IsPointer = true };
-        var localProtocols = new HashSet<string> { "MLNAnnotation" };
+        var typeRef = new ObjCTypeRef { Name = "QRNAnnotation", IsPointer = true };
+        var localProtocols = new HashSet<string> { "QRNAnnotation" };
         var synthesized = new HashSet<string>(StringComparer.Ordinal);
         var mapped = ObjCTypeMapper.MapType(typeRef, localProtocolNames: localProtocols, synthesizedProtocolInterfaces: synthesized);
-        Assert.Equal("IMLNAnnotation", mapped);
-        Assert.Contains("IMLNAnnotation", synthesized);
+        Assert.Equal("IQRNAnnotation", mapped);
+        Assert.Contains("IQRNAnnotation", synthesized);
     }
 
-    // The negative half of the recording contract — the shape that regressed the Intercom binding.
+    // The negative half of the recording contract — the shape that regressed a customer-messaging SDK binding.
     // A class name that merely starts with I must never enter the set.
     [Fact]
     public void MapType_ClassNameBeginningWithI_RecordsNothing()

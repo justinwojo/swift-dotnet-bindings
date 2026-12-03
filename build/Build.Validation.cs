@@ -2281,7 +2281,7 @@ partial class Build
         var depOutdir = outputBase / dep;
 
         // A pure-ObjC binding emits {Module}.ObjC.{Platform}.csproj and builds to bin.objc/,
-        // not bin/ — a Swift module depending on one (FirebaseAuth on FirebaseCore) resolves
+        // not bin/ — a Swift module depending on one (an auth module on its SDK's ObjC core) resolves
         // nothing if only bin/ is searched, and the dependency gate skips it forever as
         // "dependencies not resolved".
         var binDirs = new[] { Path.Combine(depOutdir, "bin"), Path.Combine(depOutdir, "bin.objc") }
@@ -2779,7 +2779,7 @@ $"""
     //
     // Both the generator and the wrapper compiler need these: the generator resolves the
     // import graph from them, and SWIFTBIND119 fails closed when that graph is not provably
-    // closed. A multi-module SDK (Firebase, Stripe) cannot bind without its siblings.
+    // closed. A multi-module SDK cannot bind without its siblings.
     List<string> CollectFrameworkDependencyArgs(
         ValidationTarget target, Dictionary<string, string> fwToLib)
     {
@@ -2805,14 +2805,14 @@ $"""
         }
 
         // Sibling xcframeworks (same library directory) cover transitive deps that are not
-        // declared explicitly — e.g. GTMAppAuth imports AppAuth and GTMSessionFetcher, both
-        // of which sit beside it under .libraries/Firebase/.
+        // declared explicitly — e.g. an auth-glue module imports an OAuth module and a session-fetcher
+        // module, both of which sit beside it in the same multi-module library directory.
         //
         // Only the siblings actually reachable through the import graph are supplied. Passing
         // every sibling closes the graph too, but --framework-dependency is a *declared*
         // dependency: the emitter writes a <PackageReference> for each one, so a blanket add
         // makes the csproj reference packages the binding never uses and the restore fails
-        // NU1101 (e.g. FirebaseAuth acquiring FirebaseAILogic, whose types it never touches).
+        // NU1101 (e.g. an auth module acquiring an unrelated sibling product whose types it never touches).
         foreach (var (module, path) in ReachableSiblingModules(target.XcframeworkPath, target.Platform))
         {
             if (!addedDeps.Add($"{module}.xcframework")) continue;
@@ -2865,7 +2865,7 @@ $"""
     //
     // Derived rather than hand-declared so the manifest can't drift from what the frameworks
     // actually import. Only siblings that are themselves validation products qualify — a
-    // support framework nobody binds (FirebaseSharedSwift, Promises) has no DLL to reference.
+    // support framework nobody binds (a shared-Swift helper or a promises library) has no DLL to reference.
     ValidationManifest WithDerivedDependencies(ValidationManifest manifest)
     {
         var libraries = new List<ValidationLibrary>(manifest.Libraries.Count);
@@ -2952,8 +2952,8 @@ $"""
 
                     // Take only leading identifier characters. The module name can be followed
                     // immediately by a submodule path or an attached comment with no separating
-                    // space — "@_exported import FirebaseCore/*.Timestamp*/" — so cutting at the
-                    // first '.' would yield "FirebaseCore/*" and silently drop the dependency.
+                    // space — "@_exported import CoreKit/*.Timestamp*/" — so cutting at the
+                    // first '.' would yield "CoreKit/*" and silently drop the dependency.
                     var name = TakeIdentifier(rest);
                     if (name.Length > 0) imports.Add(name);
                 }

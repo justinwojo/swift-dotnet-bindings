@@ -5,7 +5,7 @@ import Foundation
 
 // MARK: - Optional ObjC-rooted class property round-trip
 //
-// Mirrors the Stripe `STPAPIClient.appInfo: STPAppInfo?` / `STPAppInfo.name: String`
+// Mirrors a payments SDK's `APIClient.appInfo: AppInfo?` / `AppInfo.name: String`
 // shape that surfaced a confirmed string-corruption bug: reading an Optional-typed
 // ObjC-rooted (NSObject-derived) class property back out, then reading a String
 // property off the returned object, mangled the string ("TestApp" -> "TestCpp",
@@ -13,12 +13,12 @@ import Foundation
 //
 // `InfoCarrier` is an NSObject subclass (so the generator treats it as ObjC-rooted)
 // with a String stored property plus three Optional<String> stored properties,
-// matching STPAppInfo's `init(name:partnerId:version:url:)`. `ClientCarrier` holds
+// matching that SDK's `AppInfo.init(name:partnerId:version:url:)`. `ClientCarrier` holds
 // it as a settable `Optional<InfoCarrier>` property so the optbuf/`passRetained`
 // getter path is exercised end to end.
 
 /// NSObject-derived info object with a non-optional and several optional String
-/// properties — the STPAppInfo analogue.
+/// properties — the payments SDK's `AppInfo` analogue.
 public class InfoCarrier: NSObject {
     public let name: String
     public let partnerId: String?
@@ -35,7 +35,7 @@ public class InfoCarrier: NSObject {
 }
 
 /// NSObject-derived client holding the info object as a settable Optional property —
-/// the STPAPIClient.appInfo analogue. The getter returns `Optional<InfoCarrier>`.
+/// the payments SDK's `APIClient.appInfo` analogue. The getter returns `Optional<InfoCarrier>`.
 public class ClientCarrier: NSObject {
     public var info: InfoCarrier?
 

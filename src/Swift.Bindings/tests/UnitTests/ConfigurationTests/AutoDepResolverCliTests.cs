@@ -72,20 +72,20 @@ namespace BindingsGeneration.Tests
         {
             // The verb's REAL probes (Directory.GetFiles + File.ReadAllText) must find a binding
             // project whose file name has nothing to do with the synthesized `{Module}.Swift.{Platform}`
-            // package id — the swift-dotnet-packages shape, where `FBAEMKit.xcframework` sits next to
-            // `SwiftBindings.Facebook.AEM.csproj`. Unit tests inject those probes; this pins the wiring.
+            // package id — the swift-dotnet-packages shape, where `FXAEMKit.xcframework` sits next to
+            // `SwiftBindings.Fanbase.AEM.csproj`. Unit tests inject those probes; this pins the wiring.
             var tempRoot = Path.Combine(Path.GetTempPath(), "autodep-cli-" + Guid.NewGuid().ToString("N"));
-            var depDir = Path.Combine(tempRoot, "FBAEMKit");
+            var depDir = Path.Combine(tempRoot, "FXAEMKit");
             Directory.CreateDirectory(depDir);
             try
             {
-                var bindingProject = Path.Combine(depDir, "SwiftBindings.Facebook.AEM.csproj");
+                var bindingProject = Path.Combine(depDir, "SwiftBindings.Fanbase.AEM.csproj");
                 File.WriteAllText(bindingProject, "<Project Sdk=\"SwiftBindings.Sdk/0.18.0\"></Project>");
                 // A non-binding project in the same directory must not create ambiguity.
                 File.WriteAllText(Path.Combine(depDir, "Unrelated.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"></Project>");
 
-                var xcfw = Path.Combine(depDir, "FBAEMKit.xcframework");
-                var spec = $"FBAEMKit|FBAEMKit.Swift.iOS|0.0.0|{xcfw}";
+                var xcfw = Path.Combine(depDir, "FXAEMKit.xcframework");
+                var spec = $"FXAEMKit|FXAEMKit.Swift.iOS|0.0.0|{xcfw}";
 
                 var (stdout, _, exitCode) = RunResolveAutoDeps(spec, explicitDeps: "");
 
@@ -93,7 +93,7 @@ namespace BindingsGeneration.Tests
                 var lines = SplitNonEmptyLines(stdout);
                 var projRef = Assert.Single(lines);
                 Assert.StartsWith("PROJREF|", projRef, StringComparison.Ordinal);
-                Assert.EndsWith("SwiftBindings.Facebook.AEM.csproj", projRef, StringComparison.Ordinal);
+                Assert.EndsWith("SwiftBindings.Fanbase.AEM.csproj", projRef, StringComparison.Ordinal);
             }
             finally
             {
@@ -110,20 +110,20 @@ namespace BindingsGeneration.Tests
             // (MSBuild would then fail with a circular ProjectReference). Pins the CLI wiring of
             // the option, not just the resolver logic.
             var tempRoot = Path.Combine(Path.GetTempPath(), "autodep-cli-" + Guid.NewGuid().ToString("N"));
-            var depDir = Path.Combine(tempRoot, "Facebook");
+            var depDir = Path.Combine(tempRoot, "Fanbase");
             Directory.CreateDirectory(depDir);
             try
             {
-                var self = Path.Combine(depDir, "SwiftBindings.Facebook.Core.csproj");
+                var self = Path.Combine(depDir, "SwiftBindings.Fanbase.Core.csproj");
                 File.WriteAllText(self, "<Project Sdk=\"SwiftBindings.Sdk/0.18.0\"></Project>");
 
-                var xcfw = Path.Combine(depDir, "FBSDKCoreKit_Basics.xcframework");
-                var spec = $"FBSDKCoreKit_Basics|FBSDKCoreKit_Basics.Swift.iOS|0.0.0|{xcfw}";
+                var xcfw = Path.Combine(depDir, "FXSDKCoreKit_Basics.xcframework");
+                var spec = $"FXSDKCoreKit_Basics|FXSDKCoreKit_Basics.Swift.iOS|0.0.0|{xcfw}";
 
                 var (withSelf, _, selfExit) = RunResolveAutoDeps(spec, explicitDeps: "", consumerProject: self);
                 Assert.Equal(0, selfExit);
                 var selfLine = Assert.Single(SplitNonEmptyLines(withSelf));
-                Assert.StartsWith("WARN|FBSDKCoreKit_Basics|", selfLine, StringComparison.Ordinal);
+                Assert.StartsWith("WARN|FXSDKCoreKit_Basics|", selfLine, StringComparison.Ordinal);
 
                 // Control: the same layout WITHOUT the exclusion resolves to that very project —
                 // proving the assertion above is the exclusion at work, not an unrelated miss.
@@ -131,7 +131,7 @@ namespace BindingsGeneration.Tests
                 Assert.Equal(0, exit);
                 var line = Assert.Single(SplitNonEmptyLines(withoutSelf));
                 Assert.StartsWith("PROJREF|", line, StringComparison.Ordinal);
-                Assert.EndsWith("SwiftBindings.Facebook.Core.csproj", line, StringComparison.Ordinal);
+                Assert.EndsWith("SwiftBindings.Fanbase.Core.csproj", line, StringComparison.Ordinal);
             }
             finally
             {

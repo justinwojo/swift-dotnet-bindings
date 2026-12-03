@@ -4,10 +4,10 @@
 import Foundation
 
 // MARK: - Enum case carrying a BARE (non-optional) closure payload, used as a
-//         struct constructor parameter (Alamofire URLEncoding.ArrayEncoding shape)
+//         struct constructor parameter
 //
-// This is the exact shape behind the Alamofire `URLEncoding(arrayEncoding:)`
-// SIGSEGV regression. A bare (non-optional) function/closure payload such as
+// This is the exact shape behind a SIGSEGV regression in a real-world struct
+// initializer taking such an enum by value. A bare (non-optional) function/closure payload such as
 // `case custom((String, Int) -> String)` is encoded by swift-api-digester as a
 // TypeFunc node in the payload-application position — NOT a nominal (TypeNominal)
 // nor a tuple (Tuple). A parser that matched only those two kinds recorded ZERO
@@ -23,8 +23,8 @@ import Foundation
 // that the parser already classified correctly. Only the BARE closure payload
 // here exercises the regressed (TypeFunc) parse path.
 
-/// Enum mixing tag-only cases with a bare-closure-payload case — the
-/// `Alamofire.URLEncoding.ArrayEncoding` shape.
+/// Enum mixing tag-only cases with a bare-closure-payload case — the shape of a
+/// non-frozen enum nested in a struct whose initializer takes it by value.
 public enum ArrayBracketEncoding {
     /// Tag-only case.
     case brackets
@@ -36,7 +36,7 @@ public enum ArrayBracketEncoding {
 }
 
 /// Struct whose initializer takes the bare-closure-payload enum BY VALUE — the
-/// exact `URLEncoding(arrayEncoding:)` crash surface. Constructing it with a
+/// exact real-world crash surface. Constructing it with a
 /// tag-only case must not crash: success proves the enum is sized as a complex
 /// (associated-value) enum, not a 4-byte simple enum.
 public struct BracketEncodingConfig {

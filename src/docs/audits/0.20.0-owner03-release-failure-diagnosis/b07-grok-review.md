@@ -48,7 +48,7 @@ No Critical or High production defect was found. The reviewer confirmed that the
 and Python validators agree on the strict versioned JSONL contract, both production
 harness paths emit and validate a required passing terminal, the original two-value
 aggregation is absent from production, the exact shared fixtures drive both self-test
-paths, and B06 DeviceKit/KeychainAccess migrations remain outside the B07 diff.
+paths, and B06 DeviceInfo/KeychainStore migrations remain outside the B07 diff.
 
 Two evidence findings were retained:
 
@@ -97,7 +97,7 @@ second review cycle.
 | Bash 3.2 `set -e` function behavior | Drop | Production validation is top-level and hashed self-tests reached success markers. |
 | Malformed mode accepts any validator nonzero | Drop | Other modes and production still require Python and validated passing receipts. |
 | UTF-8 BOM difference | Drop | Python is stricter; the emitter writes no BOM. |
-| B06 paths accidentally included | Drop | DeviceKit/KeychainAccess appear only in unchanged library-list context. |
+| B06 paths accidentally included | Drop | DeviceInfo/KeychainStore appear only in unchanged library-list context. |
 | Missing 15-cell proof / live-run overclaim / false primary test claim / suspicious duplicate hashes | Drop | Hashes and logs match; limitations are explicit; identical fixture-mode output is expected. |
 
 No High/Medium candidate was silently discarded, no candidates were merged, and there

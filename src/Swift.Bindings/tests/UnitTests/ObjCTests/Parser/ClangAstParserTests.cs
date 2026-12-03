@@ -3380,7 +3380,7 @@ public class ClangAstParserTests
     // The platform's clang builtins under Developer/usr are tooling, not bindable SDK types.
     [InlineData("/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/usr/lib/clang/include/stdint.h", false)]
     // A third-party header (not under any SDK path) is never an Apple SDK type.
-    [InlineData("/Users/me/Build/Quick.framework/Headers/Quick.h", false)]
+    [InlineData("/Users/me/Build/SpecRunner.framework/Headers/SpecRunner.h", false)]
     [InlineData(null, false)]
     [InlineData("", false)]
     public void IsAppleSdkPath_ClassifiesPathsCorrectly(string filePath, bool expected)
@@ -3402,7 +3402,7 @@ public class ClangAstParserTests
         {
             "kind": "FunctionDecl",
             {{MakeLoc()}},
-            "name": "MLNDegreesFromRadians",
+            "name": "QRNDegreesFromRadians",
             "storageClass": "static",
             "inline": true,
             "type": { "qualType": "double (double)" },
@@ -3465,7 +3465,7 @@ public class ClangAstParserTests
         {
             "kind": "FunctionDecl",
             {{MakeLoc()}},
-            "name": "MLNRealExport",
+            "name": "QRNRealExport",
             "type": { "qualType": "double (double)" },
             "inner": [
                 { "kind": "ParmVarDecl", "name": "x", "type": { "qualType": "double" } }
@@ -3475,7 +3475,7 @@ public class ClangAstParserTests
 
         var module = ClangAstParser.Parse(json, "TestLib", HeadersPath);
         var func = Assert.Single(module.Functions);
-        Assert.Equal("MLNRealExport", func.Name);
+        Assert.Equal("QRNRealExport", func.Name);
     }
 
     [Fact]
@@ -3678,9 +3678,9 @@ public class ClangAstParserTests
     // Two such shells (ours + the owning module's real binding) register the same
     // native name and the static registrar rejects the app.
     //
-    // The shapes below are taken from the real FBSDKCoreKit 18.1.0 clang dump: clang
-    // propagates a definition's attributes onto every later re-declaration, so
-    // `@protocol FBSDKDataPersisting;` in FBSDKCoreKit's headers arrives as
+    // The shapes below are taken from the clang dump of a real-world ObjC SDK framework
+    // (`FXSDKCoreKit` here): clang propagates a definition's attributes onto every later re-declaration, so
+    // `@protocol FXSDKDataPersisting;` in FXSDKCoreKit's headers arrives as
     // `inner: [SwiftNameAttr]` — non-empty, and therefore a "definition" under the old
     // no-inner-children rule.
     // ──────────────────────────────────────────────────────────────────────────
@@ -3915,7 +3915,7 @@ public class ClangAstParserTests
     public void Parse_ProtocolDefinitionDoesNotSuppressASameNamedClassForwardDeclaration()
     {
         // ObjC keeps classes and protocols in separate namespaces, and real SDKs use that:
-        // FBSDKCoreKit ships `@protocol FBSDKAppLink` (defined) alongside `@class FBSDKAppLink;`
+        // FXSDKCoreKit ships `@protocol FXSDKAppLink` (defined) alongside `@class FXSDKAppLink;`
         // (forward only). Matching on the bare name would let the protocol's definition suppress the
         // class, silently deleting a type the old parser emitted.
         var json = WrapInTranslationUnit($$"""

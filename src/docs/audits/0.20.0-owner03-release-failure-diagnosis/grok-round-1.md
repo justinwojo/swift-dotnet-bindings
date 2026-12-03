@@ -6,7 +6,7 @@ I'll review exactly the named scope, read-only, against the evidence and reposit
 **Reviewer areas:** solo inspection of the ledger against P8 receipts/logs, extra Keychain/baseline evidence, and checked-out source. Nested reviewers were not launched.
 **Status:** **complete**
 
-The 14 `swift-dotnet-packages` red cells plus four internal product reds are all present. D05/D06 correctly split Nuke’s two identities. D02/D06/D09 root causes match emitter/source and cell logs. D04/D05/D10 do not recommend reverting safer APIs. Corpus 24/36 and Mono x20 40/2/9/1 plus the nine clobber names are carried forward. The artifact does not claim implementation, merge, or publication.
+The 14 `swift-dotnet-packages` red cells plus four internal product reds are all present. D05/D06 correctly split ImagePipeline’s two identities. D02/D06/D09 root causes match emitter/source and cell logs. D04/D05/D10 do not recommend reverting safer APIs. Corpus 24/36 and Mono x20 40/2/9/1 plus the nine clobber names are carried forward. The artifact does not claim implementation, merge, or publication.
 
 ---
 
@@ -65,18 +65,18 @@ D02 says “add emitter tests … asserting the nil initialization precedes the 
 
 **Action:** Name `MethodLevelGenericOpeningTests` (and any sibling `CountOccurrences == 1` lock) as tests that must change with the repair.
 
-**4. B05 is labeled independently shippable, but its Nuke “focused cells” cannot go green until B03**
+**4. B05 is labeled independently shippable, but its ImagePipeline “focused cells” cannot go green until B03**
 `0.20.0-owner03-release-failure-diagnosis.md:430-432`, `:72-79`
 
-Nuke sim/device/tvOS each failed **two** identities (`Nuke-ios-sim.log:332-333`): `CountLimitNative` (D05) and Swift-backed existential closures (D06). B05 migrates Mappedin + Nuke native-width source “then run only their focused cells” and “can ship before B01-B03 packages.” Mappedin can close. A Nuke cell rerun after only D05 still fails `DataLoader_LoadDataResponse`. Campaign rule 3 says a batch is independently shippable only when its owner-repository gate is complete.
+ImagePipeline sim/device/tvOS each failed **two** identities (`ImagePipeline-ios-sim.log:332-333`): `CountLimitNative` (D05) and Swift-backed existential closures (D06). B05 migrates MapSDK + ImagePipeline native-width source “then run only their focused cells” and “can ship before B01-B03 packages.” MapSDK can close. A ImagePipeline cell rerun after only D05 still fails `DataLoader_LoadDataResponse`. Campaign rule 3 says a batch is independently shippable only when its owner-repository gate is complete.
 
-**Action:** Split B05 completion into Mappedin-cell green vs Nuke native-width identity only; keep whole Nuke cells on B12 after B03.
+**Action:** Split B05 completion into MapSDK-cell green vs ImagePipeline native-width identity only; keep whole ImagePipeline cells on B12 after B03.
 
 ---
 
 ## Low / polish
 
-- D03’s proposed BindingTests “render-effect analogue” (`:177-182`) overlaps `ValueProviderDeliveryTests` (`:34-40`, `:56-62`), which already fail if the callback fires but Swift does not observe the returned value. It still would not catch a Lottie keypath/renderer miss; the four-arm differential is the real discriminator.
+- D03’s proposed BindingTests “render-effect analogue” (`:177-182`) overlaps `ValueProviderDeliveryTests` (`:34-40`, `:56-62`), which already fail if the callback fires but Swift does not observe the returned value. It still would not catch a AnimationKit keypath/renderer miss; the four-arm differential is the real discriminator.
 - Verdict “18 cells collapse to eleven signatures” (`:11-15`) folds in D11, which is the internal harness defect, not one of the 18 library cells.
 - `run-all-device.sh:146-147` uses the same `grep -c … || echo 0` shape as D11’s `run-all-sim.sh:225-287`.
 - D04’s “map-options fixture” (`:201-204`): seed is `ShowMapOptions` (`InOutClosureParamTests.cs:206-209`); mutation/writeback is `FocusOptions` (`:215-221`). Files are right; the fixture name is slightly off.
@@ -91,9 +91,9 @@ Nuke sim/device/tvOS each failed **two** identities (`Nuke-ios-sim.log:332-333`)
 | D07 `.storekit` via BindingTests/Nuke launch | **Keep High** | Contradicts `STOREKIT2-GUIDE.md` on this checkout |
 | D12 Mono-AOT-only close | **Keep Medium** | Same files show the same drift on other graded lanes |
 | D02 missing inversion of existing emitter assert | **Keep Medium** | Checklist 5: existing coverage disagrees with the proposed tests |
-| B05 Nuke cell green before B03 | **Keep Medium** | Independently-shippable completion criteria are not cell-true |
+| B05 ImagePipeline cell green before B03 | **Keep Medium** | Independently-shippable completion criteria are not cell-true |
 | D02 stale-`errorOut` root cause | **Drop** (confirmed, not a ledger defect) | Wrapper + CryptoKit log + C# `out` reuse story hold |
-| D06 existential closure gap | **Drop** (confirmed) | `ProtocolProxyEmitter.InterfaceImpl.cs:223-236`; Nuke log; `ProtocolClosureSkipTests` is reverse/C# impl, not Swift-vended forward |
+| D06 existential closure gap | **Drop** (confirmed) | `ProtocolProxyEmitter.InterfaceImpl.cs:223-236`; ImagePipeline log; `ProtocolClosureSkipTests` is reverse/C# impl, not Swift-vended forward |
 | D09 Apple metadata rooting | **Drop** (confirmed) | ModuleInitializer only registers the framework resolver (`AppleTypesCsEmitter.cs:96-127`); ILLink descriptor keeps only `Data` and `Measurement\`1\``; Translation device `Unable to get type metadata for type Language`; in-tree `TrimmerRoots` on `RuntimeTestsApp` |
 | D08 TipKit = launcher | **Drop** (confirmed) | UIKitMacHelper `_mainSceneIdentifier` / SIGABRT before managed entry; other TipKit platforms PASS; already recorded CRASH, not a product pass |
 | D01/D04/D05/D10 safety/environment rows | **Drop** | Fail-closed; do not revert inout / native-width / collision-safe factories |
@@ -105,7 +105,7 @@ Nuke sim/device/tvOS each failed **two** identities (`Nuke-ios-sim.log:332-333`)
 
 ## Coverage
 
-Inspected: the ledger; P8 qualification receipt + both adjudications + both JSON receipts; representative cell logs (ActivityKit, CryptoKit, Lottie, Mappedin, Nuke, StoreKit2, TipKit, Translation); Keychain extra evidence (16 one-string `new Keychain("…")`, factories `CreateWithService` / `CreateWithAccessGroup`); `RuntimeBaselinePlatformKeyTests.cs`; scalar/identity baselines; named first-party homes; throwing-wrapper / existential-closure / Apple-metadata emitters; `STOREKIT2-GUIDE.md`; `run-all-sim.sh`.
+Inspected: the ledger; P8 qualification receipt + both adjudications + both JSON receipts; representative cell logs (ActivityKit, CryptoKit, AnimationKit, MapSDK, ImagePipeline, StoreKit2, TipKit, Translation); Keychain extra evidence (16 one-string `new Keychain("…")`, factories `CreateWithService` / `CreateWithAccessGroup`); `RuntimeBaselinePlatformKeyTests.cs`; scalar/identity baselines; named first-party homes; throwing-wrapper / existential-closure / Apple-metadata emitters; `STOREKIT2-GUIDE.md`; `run-all-sim.sh`.
 
 **Unresolved (not blockers):** whether `SessionCore.PermissionsError Code=3` is specifically missing `aps-environment` vs another ActivityKit permission; whether a Sandbox Apple ID is operable for first-party tvOS smoke; `BQ-08` is named only in this ledger (`:335-336`), not found elsewhere in this checkout.
 

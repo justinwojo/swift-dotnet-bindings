@@ -1151,15 +1151,15 @@ namespace BindingsGeneration.Tests
         public void Process_CdeclReferencingNSInvocation_IsPreserved()
         {
             var input = """
-                @_cdecl("SBW_Quick_forwardInvocation")
-                public func SBW_Quick_forwardInvocation(_ self_: UnsafeRawPointer, _ invocation: NSInvocation) {
-                    let obj = Unmanaged<QuickSpec>.fromOpaque(self_).takeUnretainedValue()
+                @_cdecl("SBW_Runner_forwardInvocation")
+                public func SBW_Runner_forwardInvocation(_ self_: UnsafeRawPointer, _ invocation: NSInvocation) {
+                    let obj = Unmanaged<RunnerSpec>.fromOpaque(self_).takeUnretainedValue()
                     obj.forwardInvocation(invocation)
                 }
 
-                @_cdecl("SBW_Quick_getName")
-                public func SBW_Quick_getName(_ self_: UnsafeRawPointer) -> UnsafeMutableRawPointer {
-                    let obj = Unmanaged<QuickSpec>.fromOpaque(self_).takeUnretainedValue()
+                @_cdecl("SBW_Runner_getName")
+                public func SBW_Runner_getName(_ self_: UnsafeRawPointer) -> UnsafeMutableRawPointer {
+                    let obj = Unmanaged<RunnerSpec>.fromOpaque(self_).takeUnretainedValue()
                     return SwiftBindingsHelpers.stringToPointer(obj.name)
                 }
 
@@ -1168,14 +1168,14 @@ namespace BindingsGeneration.Tests
             Assert.Equal(0, result.StrippedBlockCount);
             Assert.Contains("NSInvocation", result.CleanedContent);
             Assert.Contains("forwardInvocation", result.CleanedContent);
-            Assert.Contains("SBW_Quick_getName", result.CleanedContent);
+            Assert.Contains("SBW_Runner_getName", result.CleanedContent);
         }
 
         [Fact]
         public void Process_ExtensionReferencingNSInvocation_IsPreserved()
         {
             var input = """
-                extension QuickSpec {
+                extension RunnerSpec {
                     @objc func forwardInvocation(_ invocation: NSInvocation) {
                         super.forwardInvocation(invocation)
                     }
@@ -1191,16 +1191,16 @@ namespace BindingsGeneration.Tests
         public void Process_BlockWithoutNSInvocation_Preserved()
         {
             var input = """
-                @_cdecl("SBW_Quick_getName")
-                public func SBW_Quick_getName(_ self_: UnsafeRawPointer) -> UnsafeMutableRawPointer {
-                    let obj = Unmanaged<QuickSpec>.fromOpaque(self_).takeUnretainedValue()
+                @_cdecl("SBW_Runner_getName")
+                public func SBW_Runner_getName(_ self_: UnsafeRawPointer) -> UnsafeMutableRawPointer {
+                    let obj = Unmanaged<RunnerSpec>.fromOpaque(self_).takeUnretainedValue()
                     return SwiftBindingsHelpers.stringToPointer(obj.name)
                 }
 
                 """;
             var result = SwiftWrapperPostProcessor.Process(input);
             Assert.Equal(0, result.StrippedBlockCount);
-            Assert.Contains("SBW_Quick_getName", result.CleanedContent);
+            Assert.Contains("SBW_Runner_getName", result.CleanedContent);
         }
     }
 

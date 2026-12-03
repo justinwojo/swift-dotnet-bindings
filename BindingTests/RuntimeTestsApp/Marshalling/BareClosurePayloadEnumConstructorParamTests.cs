@@ -7,7 +7,8 @@ using SwiftBindingsTestLib;
 namespace RuntimeTestsApp.Marshalling;
 
 /// <summary>
-/// Regression coverage for the Alamofire <c>URLEncoding(arrayEncoding:)</c> SIGSEGV
+/// Regression coverage for a SIGSEGV in a struct initializer taking a non-frozen enum whose
+/// cases carry bare closure payloads
 /// (bare-closure-payload enum mis-sized as a simple Int32 enum). See
 /// <c>BareClosurePayloadEnumConstructorParam.swift</c>.
 ///

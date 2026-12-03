@@ -2031,7 +2031,7 @@ public class MemberValidationPipelineTests
     [Fact]
     public void ValidateMethodEmission_ClosureBearingMemberItselfModuleInternal_PublicParent_ReturnsSkip()
     {
-        // This is the FBSDKCoreKit setSessionCompletionHandler(calling:) shape: a closure
+        // This is a real-world ObjC SDK's setSessionCompletionHandler(calling:) shape: a closure
         // method on a public type that is itself absent from the public interface. The
         // closure bridge (MCB) would otherwise emit a wrapper naming an unresolvable member.
         var typeDatabase = CreateTypeDatabase();

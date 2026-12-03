@@ -39,15 +39,15 @@ public class ErrorRegistryHelperEmitterTests
     [Fact]
     public void EmitCSharpRegistry_ModuleDeclaresSystemType_BclReferencesRemainGlobal()
     {
-        // A binding can legitimately declare `namespace Segment { public class System ... }`.
+        // A binding can legitimately declare `namespace Telemetry { public class System ... }`.
         // In that namespace, emitted `System.Exception` / `System.Action<T>` bind to the
         // generated type instead of the BCL namespace and fail with CS0426. Support code must
         // use root-qualified BCL names independently of the module's declared type names.
         var ctx = new ModuleEmissionContext();
-        ctx.ResolvedNamespace = "Segment";
-        ctx.RegisterErrorTypeId("Segment.AnalyticsError");
+        ctx.ResolvedNamespace = "Telemetry";
+        ctx.RegisterErrorTypeId("Telemetry.AnalyticsError");
 
-        var output = EmitCSharpRegistry(ctx, moduleName: "Segment", wrapperLib: "SegmentSwiftBindings");
+        var output = EmitCSharpRegistry(ctx, moduleName: "Telemetry", wrapperLib: "TelemetrySwiftBindings");
 
         Assert.Contains("global::System.Exception CreateException(", output);
         Assert.Contains("global::System.Exception CreateSyncException(", output);

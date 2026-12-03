@@ -93,7 +93,7 @@ Per-case enum availability propagation lives alongside the type-level annotation
 
 ## Naming convention
 
-- **Generator / project default package id**: `{Module}.Swift.<Platform>` (e.g. `CryptoKit.Swift.iOS`, `Nuke.Swift.iOS`) — `GetDefaultSwiftPackageId`. Suffix is `.Swift.<Platform>` rather than `.SwiftBindings.<Platform>` because (a) it matches the third-party binding convention, (b) shorter is better for local snapshot project names, (c) `Swift` already disambiguates from Microsoft.iOS's ObjC bindings.
+- **Generator / project default package id**: `{Module}.Swift.<Platform>` (e.g. `CryptoKit.Swift.iOS`, `ImagePipeline.Swift.iOS`) — `GetDefaultSwiftPackageId`. Suffix is `.Swift.<Platform>` rather than `.SwiftBindings.<Platform>` because (a) it matches the third-party binding convention, (b) shorter is better for local snapshot project names, (c) `Swift` already disambiguates from Microsoft.iOS's ObjC bindings.
 - **Published Apple portfolio NuGet id**: `SwiftBindings.Apple.<Framework>` (e.g. `SwiftBindings.Apple.CryptoKit`, `SwiftBindings.Apple.StoreKit2`). The `SwiftBindings.*` prefix is required on NuGet; bare `Swift.*` is reserved by Microsoft. Override via `--package-id` / csproj `PackageId`. StoreKit ships as **StoreKit2** naming, not bare StoreKit.
 - **Wrapper xcframework / dylib**: `<Module>SwiftBindings`.
 - **C# namespace**: typically `<Module>` (matches the Swift module name); StoreKit2 uses the StoreKit2 namespace pattern.

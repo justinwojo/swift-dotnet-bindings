@@ -30,6 +30,9 @@ public sealed unsafe class OpaqueExistentialArgument : IDisposable
 {
     private void* _buffer;
     private bool _transferred;
+    // 0 = live, 1 = disposed. Dispose claims the release with one atomic exchange, so of two
+    // Disposes (two threads, or one re-entered from the release) exactly one releases.
+    private int _disposeState;
 
     private OpaqueExistentialArgument(void* buffer) => _buffer = buffer;
 
@@ -60,6 +63,8 @@ public sealed unsafe class OpaqueExistentialArgument : IDisposable
     /// <summary>Destroys the container unless the callee consumed it, then frees the memory. Idempotent.</summary>
     public void Dispose()
     {
+        if (System.Threading.Interlocked.Exchange(ref _disposeState, 1) != 0)
+            return;
         var buffer = _buffer;
         _buffer = null;
         if (buffer == null)

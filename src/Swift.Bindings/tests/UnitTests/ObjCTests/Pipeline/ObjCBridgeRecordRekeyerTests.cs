@@ -18,8 +18,8 @@ namespace BindingsGeneration.Tests.ObjCTests;
 /// </summary>
 public class ObjCBridgeRecordRekeyerTests
 {
-    private const string Module = "FBSDKCoreKit";
-    private const string Namespace = "FacebookLogin.Binding";
+    private const string Module = "FXSDKCoreKit";
+    private const string Namespace = "FanbaseLogin.Binding";
 
     /// <summary>
     /// A record as the factory produces it on real input: keyed by the raw ObjC name (SwiftName null),
@@ -40,14 +40,14 @@ public class ObjCBridgeRecordRekeyerTests
     [Fact]
     public void Rekey_RenamesToSwiftImportName_WhenMapped()
     {
-        // FBSDKAccessToken carries NS_SWIFT_NAME(AccessToken): a Swift member references
-        // FBSDKCoreKit.AccessToken, so the record must be re-keyed to that name to resolve.
-        var records = new[] { RawKeyedRecord("FBSDKAccessToken") };
-        var map = new Dictionary<string, string> { ["FBSDKAccessToken"] = "AccessToken" };
+        // FXSDKAccessToken carries NS_SWIFT_NAME(AccessToken): a Swift member references
+        // FXSDKCoreKit.AccessToken, so the record must be re-keyed to that name to resolve.
+        var records = new[] { RawKeyedRecord("FXSDKAccessToken") };
+        var map = new Dictionary<string, string> { ["FXSDKAccessToken"] = "AccessToken" };
 
         var record = Assert.Single(ObjCBridgeRecordRekeyer.Rekey(records, Module, map));
 
-        Assert.Equal("FBSDKCoreKit.AccessToken", record.SwiftTypeName.ModuleQualifiedName);
+        Assert.Equal("FXSDKCoreKit.AccessToken", record.SwiftTypeName.ModuleQualifiedName);
         Assert.Equal("AccessToken", record.SwiftTypeName.Name);
         Assert.Equal(Module, record.SwiftTypeName.Module);
     }
@@ -59,12 +59,12 @@ public class ObjCBridgeRecordRekeyerTests
         // projection is this type's own companion declaration has to follow the key — leaving it on
         // the raw name resolves a Swift member onto a C# type the companion never emitted (CS0246).
         // The namespace and the marshalling classification are untouched either way.
-        var original = RawKeyedRecord("FBSDKAccessToken");
-        var map = new Dictionary<string, string> { ["FBSDKAccessToken"] = "AccessToken" };
+        var original = RawKeyedRecord("FXSDKAccessToken");
+        var map = new Dictionary<string, string> { ["FXSDKAccessToken"] = "AccessToken" };
 
         var record = Assert.Single(ObjCBridgeRecordRekeyer.Rekey(new[] { original }, Module, map));
 
-        Assert.Equal("FacebookLogin.Binding.AccessToken", record.CSharpTypeName.FullyQualifiedName);
+        Assert.Equal("FanbaseLogin.Binding.AccessToken", record.CSharpTypeName.FullyQualifiedName);
         Assert.Equal(Namespace, record.CSharpTypeName.Namespace);
         Assert.Equal(TypeRecordKind.Class, record.Kind);
         Assert.Equal(original.Flags, record.Flags);
@@ -119,12 +119,12 @@ public class ObjCBridgeRecordRekeyerTests
         // reads it there to cross-check a Clang USR. Moving the projection to the Swift-import name
         // has to carry that identity somewhere, or a Swift class subclassing this ObjC type stops
         // resolving against the record and emits a base the companion never declared.
-        var records = new[] { RawKeyedRecord("FBSDKAccessToken") };
-        var map = new Dictionary<string, string> { ["FBSDKAccessToken"] = "AccessToken" };
+        var records = new[] { RawKeyedRecord("FXSDKAccessToken") };
+        var map = new Dictionary<string, string> { ["FXSDKAccessToken"] = "AccessToken" };
 
         var record = Assert.Single(ObjCBridgeRecordRekeyer.Rekey(records, Module, map));
 
-        Assert.Equal("FBSDKAccessToken", record.ObjCRuntimeName);
+        Assert.Equal("FXSDKAccessToken", record.ObjCRuntimeName);
     }
 
     [Fact]
@@ -137,7 +137,7 @@ public class ObjCBridgeRecordRekeyerTests
             Module,
             new Dictionary<string, string> { ["MLevel"] = "MLevel" });
         var typedEnum = ObjCBridgeRecordRekeyer.Rekey(
-            new[] { RawKeyedRecord("FBSDKProfile") }, Module, new Dictionary<string, string>());
+            new[] { RawKeyedRecord("FXSDKProfile") }, Module, new Dictionary<string, string>());
 
         Assert.Null(Assert.Single(unrenamed).ObjCRuntimeName);
         Assert.Null(Assert.Single(typedEnum).ObjCRuntimeName);
@@ -153,7 +153,7 @@ public class ObjCBridgeRecordRekeyerTests
 
         var record = Assert.Single(ObjCBridgeRecordRekeyer.Rekey(new[] { original }, Module, map));
 
-        Assert.Equal("FBSDKCoreKit.MLevel", record.SwiftTypeName.ModuleQualifiedName);
+        Assert.Equal("FXSDKCoreKit.MLevel", record.SwiftTypeName.ModuleQualifiedName);
         Assert.Same(original, record); // key already correct → same reference, no needless clone
     }
 
@@ -163,24 +163,24 @@ public class ObjCBridgeRecordRekeyerTests
         // The ObjC type isn't referenced by this framework's own Swift ABI, so the map has no entry.
         // The record keeps its existing (raw) Swift name — the honest near-term behavior; a downstream
         // module referencing such a renamed-but-unreferenced type is the documented Phase-2 gap.
-        var records = new[] { RawKeyedRecord("FBSDKProfile") };
+        var records = new[] { RawKeyedRecord("FXSDKProfile") };
         var map = new Dictionary<string, string>(); // empty
 
         var record = Assert.Single(ObjCBridgeRecordRekeyer.Rekey(records, Module, map));
 
-        Assert.Equal("FBSDKCoreKit.FBSDKProfile", record.SwiftTypeName.ModuleQualifiedName);
+        Assert.Equal("FXSDKCoreKit.FXSDKProfile", record.SwiftTypeName.ModuleQualifiedName);
     }
 
     [Fact]
     public void Rekey_RenamesEnumRecords_TheSameAsClasses()
     {
         // The rename path is kind-agnostic: an NS_ENUM renamed via NS_SWIFT_NAME re-keys identically.
-        var records = new[] { RawKeyedRecord("FBSDKLoginBehavior", TypeRecordKind.Enum) };
-        var map = new Dictionary<string, string> { ["FBSDKLoginBehavior"] = "LoginBehavior" };
+        var records = new[] { RawKeyedRecord("FXSDKLoginBehavior", TypeRecordKind.Enum) };
+        var map = new Dictionary<string, string> { ["FXSDKLoginBehavior"] = "LoginBehavior" };
 
         var record = Assert.Single(ObjCBridgeRecordRekeyer.Rekey(records, Module, map));
 
-        Assert.Equal("FBSDKCoreKit.LoginBehavior", record.SwiftTypeName.ModuleQualifiedName);
+        Assert.Equal("FXSDKCoreKit.LoginBehavior", record.SwiftTypeName.ModuleQualifiedName);
         Assert.Equal(TypeRecordKind.Enum, record.Kind);
     }
 
@@ -192,8 +192,8 @@ public class ObjCBridgeRecordRekeyerTests
         // coherent with the database it is registered into — even in the unmapped fallback.
         var foreign = new TypeRecord
         {
-            CSharpTypeName = CSharpTypeName.FromNamespaceAndName(Namespace, "FBSDKProfile"),
-            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("SomeOtherModule.FBSDKProfile"),
+            CSharpTypeName = CSharpTypeName.FromNamespaceAndName(Namespace, "FXSDKProfile"),
+            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("SomeOtherModule.FXSDKProfile"),
             MetadataAccessor = string.Empty,
             Flags = TypeRecordFlags.ObjCBridged | TypeRecordFlags.RequiresMemoryManagement,
             Kind = TypeRecordKind.Class,
@@ -201,7 +201,7 @@ public class ObjCBridgeRecordRekeyerTests
 
         var record = Assert.Single(ObjCBridgeRecordRekeyer.Rekey(new[] { foreign }, Module, new Dictionary<string, string>()));
 
-        Assert.Equal("FBSDKCoreKit.FBSDKProfile", record.SwiftTypeName.ModuleQualifiedName);
+        Assert.Equal("FXSDKCoreKit.FXSDKProfile", record.SwiftTypeName.ModuleQualifiedName);
     }
 
     [Fact]
@@ -209,23 +209,23 @@ public class ObjCBridgeRecordRekeyerTests
     {
         // An NS_TYPED_ENUM record projects to Foundation.NSString, so its CSharpTypeName.Name is
         // "NSString" — NOT the typedef's own name. The raw ObjC name lives ONLY on the pre-rekey Swift
-        // key (SwiftTypeName.Name == "FBSDKLoginAuthType"). The rekeyer must read the raw name from
+        // key (SwiftTypeName.Name == "FXSDKLoginAuthType"). The rekeyer must read the raw name from
         // there to hit the ABI map; reading CSharpTypeName.Name would look up "NSString", miss, and
         // leave the record stuck under the raw key (unresolvable by a Swift member naming LoginAuthType).
         var typedEnum = new TypeRecord
         {
             CSharpTypeName = CSharpTypeName.FromNamespaceAndName("Foundation", "NSString"),
             NativeTypeName = CSharpTypeName.FromNamespaceAndName("Foundation", "NSString"),
-            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName($"{Module}.FBSDKLoginAuthType"),
+            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName($"{Module}.FXSDKLoginAuthType"),
             MetadataAccessor = string.Empty,
             Flags = TypeRecordFlags.ObjCBridgeable,
             Kind = TypeRecordKind.Struct,
         };
-        var map = new Dictionary<string, string> { ["FBSDKLoginAuthType"] = "LoginAuthType" };
+        var map = new Dictionary<string, string> { ["FXSDKLoginAuthType"] = "LoginAuthType" };
 
         var record = Assert.Single(ObjCBridgeRecordRekeyer.Rekey(new[] { typedEnum }, Module, map));
 
-        Assert.Equal("FBSDKCoreKit.LoginAuthType", record.SwiftTypeName.ModuleQualifiedName);
+        Assert.Equal("FXSDKCoreKit.LoginAuthType", record.SwiftTypeName.ModuleQualifiedName);
         Assert.Equal("LoginAuthType", record.SwiftTypeName.Name);
         // The C# projection and ObjC-bridge classification survive the re-key untouched.
         Assert.Equal("Foundation.NSString", record.CSharpTypeName.FullyQualifiedName);
@@ -237,21 +237,21 @@ public class ObjCBridgeRecordRekeyerTests
     {
         var records = new[]
         {
-            RawKeyedRecord("FBSDKAccessToken"),
-            RawKeyedRecord("FBSDKProfile"),                                  // unmapped → fallback
-            RawKeyedRecord("FBSDKLoginBehavior", TypeRecordKind.Enum),
+            RawKeyedRecord("FXSDKAccessToken"),
+            RawKeyedRecord("FXSDKProfile"),                                  // unmapped → fallback
+            RawKeyedRecord("FXSDKLoginBehavior", TypeRecordKind.Enum),
         };
         var map = new Dictionary<string, string>
         {
-            ["FBSDKAccessToken"] = "AccessToken",
-            ["FBSDKLoginBehavior"] = "LoginBehavior",
+            ["FXSDKAccessToken"] = "AccessToken",
+            ["FXSDKLoginBehavior"] = "LoginBehavior",
         };
 
         var result = ObjCBridgeRecordRekeyer.Rekey(records, Module, map);
 
         Assert.Equal(3, result.Count);
-        Assert.Contains(result, r => r.SwiftTypeName.ModuleQualifiedName == "FBSDKCoreKit.AccessToken");
-        Assert.Contains(result, r => r.SwiftTypeName.ModuleQualifiedName == "FBSDKCoreKit.FBSDKProfile");
-        Assert.Contains(result, r => r.SwiftTypeName.ModuleQualifiedName == "FBSDKCoreKit.LoginBehavior");
+        Assert.Contains(result, r => r.SwiftTypeName.ModuleQualifiedName == "FXSDKCoreKit.AccessToken");
+        Assert.Contains(result, r => r.SwiftTypeName.ModuleQualifiedName == "FXSDKCoreKit.FXSDKProfile");
+        Assert.Contains(result, r => r.SwiftTypeName.ModuleQualifiedName == "FXSDKCoreKit.LoginBehavior");
     }
 }

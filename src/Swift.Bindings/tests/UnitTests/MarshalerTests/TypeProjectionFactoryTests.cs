@@ -131,20 +131,20 @@ public class TypeProjectionFactoryTests
     public void Project_ObjCTypedEnumRecord_FromBridgeFactory_ReturnsObjCBridgeableProjection()
     {
         // End-to-end parity: the record ObjCBridgeRecordFactory synthesizes for an NS_TYPED_ENUM
-        // (typedef NSString *FBSDKLoginAuthType NS_TYPED_EXTENSIBLE_ENUM) must route through the SAME
+        // (typedef NSString *FXSDKLoginAuthType NS_TYPED_EXTENSIBLE_ENUM) must route through the SAME
         // whole-object / whole-container ObjC bridge as Foundation.URL — ObjCBridgeableProjection —
         // when TypeProjectionFactory resolves a Swift member that names it. Feeding the factory's own
         // output (not a hand-built record) keeps the two ends from silently drifting apart.
-        var module = ObjCModuleBuilder.Create("FBSDKLoginKit")
+        var module = ObjCModuleBuilder.Create("FXSDKLoginKit")
             .WithTypedef(new ObjCTypedefDecl
             {
-                Name = "FBSDKLoginAuthType",
+                Name = "FXSDKLoginAuthType",
                 UnderlyingType = new ObjCTypeRef { Name = "NSString", IsPointer = true },
                 IsSwiftNewType = true,
             })
             .Build();
         var bridgeRecord = Assert.Single(
-            ObjCBridgeRecordFactory.CreateRecords(module, "FBSDKLoginKit", "FacebookLogin.Binding", NullLogger.Instance));
+            ObjCBridgeRecordFactory.CreateRecords(module, "FXSDKLoginKit", "FanbaseLogin.Binding", NullLogger.Instance));
 
         var db = new MockTypeDatabase();
         db.AddType(bridgeRecord.SwiftTypeName.ModuleQualifiedName, bridgeRecord);

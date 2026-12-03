@@ -415,7 +415,7 @@ Durable copy: `/private/tmp/paired-stage-b-gnItcs/review-area3-csm.md`
 
 ## Candidate findings
 
-None at High/Medium. The staged A-05 repair is reachable and correct for `Swift.Array<XMLCoder.InternalElement>`. Residual predictor misses that I could not prove on a current production `SwiftQualifiedName` are recorded under Unresolved rather than promoted.
+None at High/Medium. The staged A-05 repair is reachable and correct for `Swift.Array<CoderModule.InternalElement>`. Residual predictor misses that I could not prove on a current production `SwiftQualifiedName` are recorded under Unresolved rather than promoted.
 
 ## Checklist verdicts
 
@@ -473,21 +473,21 @@ Stage A wrapped the entire spelling in a flat `NamedTypeSpec` (`c047262c0`, hist
 
 `InternalTypeReferenceWalker.NamedTypeReaches` walks `GenericParameters`, then the `InnerType` chain, and only short-name-matches when the name is unqualified or qualified to the current module (`InternalTypeReferenceWalker.cs:176-231`). Tuples, closures, and `ProtocolListTypeSpec` are handled in `Reaches` (`:128-149`). Optional is not a separate TypeSpec; desugared `Swift.Optional<T>` is a `NamedTypeSpec` with a generic argument and is walked.
 
-For the Stage A spelling `Swift.Array<XMLCoder.InternalElement>` with `SwiftType == null` (hint/generic path; `SwiftTypeName.FromModuleQualifiedName` throws on `<`):
+For the Stage A spelling `Swift.Array<CoderModule.InternalElement>` with `SwiftType == null` (hint/generic path; `SwiftTypeName.FromModuleQualifiedName` throws on `<`):
 
-1. Parsed spec is `NamedTypeSpec("Swift.Array")` with generic `NamedTypeSpec("XMLCoder.InternalElement")`.
-2. Walker hits `internalNames.Contains("XMLCoder.InternalElement")`.
+1. Parsed spec is `NamedTypeSpec("Swift.Array")` with generic `NamedTypeSpec("CoderModule.InternalElement")`.
+2. Walker hits `internalNames.Contains("CoderModule.InternalElement")`.
 3. Fallback is not reached (short-circuit on true).
 
-Cross-module `Swift.Array<OtherModule.InternalElement>`: inner `HasModule` is true, module is `OtherModule` ≠ `XMLCoder`, short-name `InternalElement` is not applied. Fallback then wraps the whole generic string as one name (`Module == "Swift"`) and also misses. Tests pin both sides:
+Cross-module `Swift.Array<OtherModule.InternalElement>`: inner `HasModule` is true, module is `OtherModule` ≠ `CoderModule`, short-name `InternalElement` is not applied. Fallback then wraps the whole generic string as one name (`Module == "Swift"`) and also misses. Tests pin both sides:
 
 ```2251:2286:src/Swift.Bindings/tests/UnitTests/EmitterTests/ConcreteSpecializationEngineTests.cs
     public void ConformerReferencesInternalType_NestedGenericArgument_ReturnsTrue()
     {
         // ...
         var conformer = new ConcreteSpecializationEngine.ConcreteConformer(
-            "Swift.Array<XMLCoder.InternalElement>",
-            "Swift.SwiftArray<XMLCoder.InternalElement>");
+            "Swift.Array<CoderModule.InternalElement>",
+            "Swift.SwiftArray<CoderModule.InternalElement>");
         Assert.True(...ConformerReferencesInternalType(method, conformer));
     }
 
@@ -503,7 +503,7 @@ Cross-module `Swift.Array<OtherModule.InternalElement>`: inner `HasModule` is tr
 
 Direct-name fallback still false-negatives on nested spellings. That is intended when the parsed path already succeeded (generic names never match as a single `NamedTypeSpec` key). It is a real miss only when parse fails, then the flat probe cannot see inner arguments (see Unresolved).
 
-`Array<XMLCoder.InternalElement>` (no `Swift.` prefix) still works: outer is unqualified, inner is module-qualified and matches the XMLCoder key. `Swift.Array<...>` vs `Array<...>` is not a double-true false-positive against XMLCoder internals.
+`Array<CoderModule.InternalElement>` (no `Swift.` prefix) still works: outer is unqualified, inner is module-qualified and matches the CoderModule key. `Swift.Array<...>` vs `Array<...>` is not a double-true false-positive against CoderModule internals.
 
 Parity with the withdrawn-type gate is now structural, not just comment-level: `ConformerReferencesWithdrawnType` (`ConcreteProtocolSpecializationEmitter.cs:2368-2376`) already called `TryBuildConformerTypeSpec` + a recursive `SpecReferencesSkippedType`. Stage B makes the internal-type gate use the same parse, then the module-aware walker.
 
@@ -511,19 +511,19 @@ Parity with the withdrawn-type gate is now structural, not just comment-level: `
 
 **Pass for the A-05 shape; residual parser/walker mismatch on sugar / non-angle-bracket composites.**
 
-Agreement on `Swift.Array<T>` / `Swift.Dictionary<K, V>` / `Swift.Optional<T>` / deeper angle-bracket nesting: parser fills `GenericParameters`, walker recurses them. `SplitGenericArgs` is depth-aware, so `Swift.Dictionary<Swift.String, Swift.Array<XMLCoder.InternalElement>>` is structured.
+Agreement on `Swift.Array<T>` / `Swift.Dictionary<K, V>` / `Swift.Optional<T>` / deeper angle-bracket nesting: parser fills `GenericParameters`, walker recurses them. `SplitGenericArgs` is depth-aware, so `Swift.Dictionary<Swift.String, Swift.Array<CoderModule.InternalElement>>` is structured.
 
 Mismatch: the ad-hoc parser is not `TypeSpecParser`. It does not emit `TupleTypeSpec`, `ProtocolListTypeSpec`, `IsAny`, `InnerType` chains, array sugar `[T]`, or optional sugar `T?`. The walker *can* recurse those TypeSpec kinds, but CSM admission never builds them from `SwiftQualifiedName`. Canonical grammar lives in `TypeSpecParser` (`src/Swift.Bindings/src/Model/TypeSpecParsing/TypeSpecParser.cs:16-23`, optional postfix at `:195-204`). The specialization engine already round-trips sugar through that parser for same-type comparison (`ConcreteSpecializationEngine.NormalizeTypeForComparison` at `:1574-1596`). The admission parser does not.
 
 `TryBuildConformerTypeSpec` prefers `conformer.SwiftType.ModuleQualifiedName` when `SwiftType != null` (`Async.cs:474-484`) and does **not** parse generics from `SwiftQualifiedName` in that arm. Production hint generics set `SwiftType` to null (factory throws on `<`, `ConcreteSpecializationEngine.cs:1690-1691`). ABI-indexed conformers cannot be generic (`IndexTypeConformances` skips `typeDecl.IsGeneric` at `:263-269`). So the SwiftType short-circuit does not steal the A-05 path. If both fields were ever inconsistent, parse would “succeed” with a non-generic spec, walker would miss, and the fallback flat name would also miss.
 
-### 10 (partial) — tests exercise the Stage A nested `Swift.Array<XMLCoder.InternalElement>` counterexample
+### 10 (partial) — tests exercise the Stage A nested `Swift.Array<CoderModule.InternalElement>` counterexample
 
 **Pass** at the predicate. The two new facts are the Stage A probe (nested generic) and the required cross-module near miss. They construct `ConcreteConformer` with `SwiftType` defaulting to null, matching production generic hints and the withdrawn-inner-generic test (`:2436-2439`).
 
 Not covered (coverage gaps, not a red checklist):
 
-- Deep nesting `Swift.Array<Swift.Optional<XMLCoder.InternalElement>>` (parser recursion vs the stale “one level” comment).
+- Deep nesting `Swift.Array<Swift.Optional<CoderModule.InternalElement>>` (parser recursion vs the stale “one level” comment).
 - Admission through `CanEmitConcreteOverloadForPairing` / `IsCsmSyncEligibleForGenericParent`, not only the helper.
 - Async pairing (`IsEmittableAsyncPairing` / `IsEmittableParentOnlyAsyncPairing`), which checks `ConformerReferencesWithdrawnType` but never `ConformerReferencesInternalType` (`Async.cs:732`, `AsyncGenericParent.cs:423`).
 - Parse-failure fallback (`…>` not at end of string).
@@ -559,9 +559,9 @@ Staged CSM hunk is only the parse-then-walk plus two tests (44 insertions). Unre
 
 ## Unresolved (residual A-05-class incompleteness, not promoted)
 
-1. **Parse failure then fallback miss.** `TryBuildNamedTypeSpecFromQualifiedName` returns false when the string contains `<` but does not end in `>` (`Async.cs:503`). `Swift.Array<XMLCoder.InternalElement>?` and `Swift.Array<T>.Index` take the flat fallback (`Emitter.cs:2728-2731`), which cannot see inner arguments. I did not find that spelling in `specialization-hints.json` or ABI `SwiftTypeName` factories.
+1. **Parse failure then fallback miss.** `TryBuildNamedTypeSpecFromQualifiedName` returns false when the string contains `<` but does not end in `>` (`Async.cs:503`). `Swift.Array<CoderModule.InternalElement>?` and `Swift.Array<T>.Index` take the flat fallback (`Emitter.cs:2728-2731`), which cannot see inner arguments. I did not find that spelling in `specialization-hints.json` or ABI `SwiftTypeName` factories.
 
-2. **Optional / array / `any` sugar.** `XMLCoder.InternalElement?` parses as a single name including `?` and misses `XMLCoder.InternalElement`. The same test file documents `SwiftQualifiedName: "Swift.Int?"` as a real CSM spelling for same-type matching (`ConcreteSpecializationEngineTests.cs:2604-2618`), and `TypeSpecParser` desugars `?` to `Swift.Optional<T>`. Hint `swiftType` values are unsugared; ABI `SwiftTypeName` cannot hold generics or `?`. Not promoted without a production conformer source that emits sugar as `SwiftQualifiedName`.
+2. **Optional / array / `any` sugar.** `CoderModule.InternalElement?` parses as a single name including `?` and misses `CoderModule.InternalElement`. The same test file documents `SwiftQualifiedName: "Swift.Int?"` as a real CSM spelling for same-type matching (`ConcreteSpecializationEngineTests.cs:2604-2618`), and `TypeSpecParser` desugars `?` to `Swift.Optional<T>`. Hint `swiftType` values are unsugared; ABI `SwiftTypeName` cannot hold generics or `?`. Not promoted without a production conformer source that emits sugar as `SwiftQualifiedName`.
 
 3. **Async CSM omits the internal-type gate.** Withdrawal is shared; internal-type is sync-`CanEmitConcreteOverloadForPairing` only. Async is hint-scoped (`HasKnownHintConformers`). Current hints do not name module-internal types. Defense-in-depth gap if such a hint is added.
 
@@ -581,7 +581,7 @@ Staged CSM hunk is only the parse-then-walk plus two tests (44 insertions). Unre
 
 ## Bottom line
 
-Stage B closes the Stage A A-05 hole for the stated nested-generic conformer and does not treat `OtherModule.InternalElement` as XMLCoder-internal. The parse/walk/fallback layering is consistent with the withdrawn-type gate on the shapes CSM actually constructs today (unsugared hint generics with `SwiftType == null`, ABI non-generic names). Residual incompleteness is real but unproven on current production spellings: sugar/`any`/trailing-`?` parse failures, async pairing not consulting this gate, and associated-type witnesses. Those are A-05-class leftovers, not a High/Critical defect in the staged change.Four areas are in. I’ll inspect the High and Medium citations now, and keep waiting on the remaining historical reviewer.I have a concrete MGB optional-class mismatch. I’ll confirm exact line numbers, then write the report.# Area 5 — Remaining historical generator/runtime/tests/docs (cross-commit interactions)
+Stage B closes the Stage A A-05 hole for the stated nested-generic conformer and does not treat `OtherModule.InternalElement` as CoderModule-internal. The parse/walk/fallback layering is consistent with the withdrawn-type gate on the shapes CSM actually constructs today (unsugared hint generics with `SwiftType == null`, ABI non-generic names). Residual incompleteness is real but unproven on current production spellings: sugar/`any`/trailing-`?` parse failures, async pairing not consulting this gate, and associated-type witnesses. Those are A-05-class leftovers, not a High/Critical defect in the staged change.Four areas are in. I’ll inspect the High and Medium citations now, and keep waiting on the remaining historical reviewer.I have a concrete MGB optional-class mismatch. I’ll confirm exact line numbers, then write the report.# Area 5 — Remaining historical generator/runtime/tests/docs (cross-commit interactions)
 
 - Area: Remaining historical generator/runtime/tests/docs
 - Snapshot: HEAD `fb1866044b2b6b14013e9063534156b5d26ebc81` matches. Staged fingerprint SHA-256 `c0050b171ab8882eddf88daa9bf350806e5ce26cd3504d1087a44ec933bc83f8` matches. No staged overlap in this area's generator/runtime/test files (the 15-file Stage B index is SurfaceAccounting / RuntimeNativeExports / CSM / validation-baseline promotion). Unrelated unstaged P3 work was ignored.
@@ -728,7 +728,7 @@ Not High: A-06’s High was a write without P1. Grep finds `Record("SurfaceAccou
 `build/SurfaceAccounting/schema.surface-accounting-1.json:74-75` (`commands` / `target_stages` are arrays with no item schema). Engine requires `log_sha256` and `output_tree_sha256` on those records. Writer currently emits them; output schema validation cannot fail-closed if they disappear. Old request JSON without the new C# required properties still fails at `DeserializeStrict` (fail-closed). Future-drift; existing C# required fields are the live guard.
 
 **L2 — Stale “one level of nesting” comment on a recursive parser**  
-`ConcreteProtocolSpecializationEmitter.Async.cs:487-489` vs recursive `TryBuildNamedTypeSpecFromQualifiedName` at `:512`. Implementation walks nested angle-brackets; the comment does not. Latent documentation drift, not a current miss on `Swift.Array<XMLCoder.InternalElement>`.
+`ConcreteProtocolSpecializationEmitter.Async.cs:487-489` vs recursive `TryBuildNamedTypeSpecFromQualifiedName` at `:512`. Implementation walks nested angle-brackets; the comment does not. Latent documentation drift, not a current miss on `Swift.Array<CoderModule.InternalElement>`.
 
 ---
 
@@ -739,7 +739,7 @@ Not High: A-06’s High was a write without P1. Grep finds `Record("SurfaceAccou
 | 1 | **A-02** const/enum values in public-shape comparison, including implicit enum and invariant formatting; readonly remains valueless | **Pass.** `SurfacePublicShape.ConstantValue` (`SurfaceAccountingModels.cs:164-167`) is hashed. `AddField` writes values only for `const` (`SurfaceSyntaxScanner.cs:418-420`). Enum members always get `ConstantValue` (`:488`). Implicit `Write` after `Read = 1` is `Int32:2` (test `:354-355`). Hex `0x2` collapses to `Int32:2`. `FormatConstant` uses invariant numeric/`R` (`:519-531`). Readonly `RuntimeValue` stays null (`:353`). Stage A probes are now shape-changes (`:359-376`). |
 | 2 | **A-03** distinct old/tip dirs; contained hashed logs; stage receipts bind capture/source/toolchain; hashed output trees; adversarial tests | **Fail — H1.** Distinct-dir is leaf-only. Logs are path-contained and SHA-256 verified (`:240-254`); tamper test passes. Stage receipts bind CaptureId/SourceSha/ToolchainSha256 (`:185-189`); wrong-source test passes. `HashDirectoryTree` (`:256-269`) is a content digest; tamper test passes. Tests do **not** cover `/tmp` vs `/private/tmp`. Same-content *copies* at two real directories remain an inherent self-authored-`SourceSha` limit (dropped, not a second High). |
 | 3 | **A-04** independent six-slice roster; plist metadata, Mach-O arch, exports independent; missing-symbol / wrong-slice / missing-plist-slice reject | **Pass.** `RequiredRuntimeNativeSlices` (`Build.RuntimeNativeExports.cs:29-37`) is a static six-row contract. Plist is actual-only (`ReadRuntimeNativeSlices`). Analysis joins roster vs plist IDs, roster vs plist metadata, roster vs `lipo -archs`, roster × symbols vs `nm`. Missing-plist-slice control (`:478-494`) drops the required ID from actual maps while keeping the roster. PackGate log: 49 imports, 478 requirements, 10 pairs, 6 slices; all three controls rejected. |
-| 4 | **A-05** CSM internal-type admission parses structure and recurses nested generics; defensive direct-name fallback; nested + cross-module tests | **Pass** for the Stage A counterexample. `ConformerReferencesInternalType` (`ConcreteProtocolSpecializationEmitter.cs:2724-2731`) prefers `TryBuildConformerTypeSpec` + `InternalTypeReferenceWalker`, then the flat-name fallback. Tests cover `Swift.Array<XMLCoder.InternalElement>` (true) and `Swift.Array<OtherModule.InternalElement>` (false). Residual sugar/`T?` parse-then-fallback misses are unproven on current production `SwiftQualifiedName` (unresolved, not High). |
+| 4 | **A-05** CSM internal-type admission parses structure and recurses nested generics; defensive direct-name fallback; nested + cross-module tests | **Pass** for the Stage A counterexample. `ConformerReferencesInternalType` (`ConcreteProtocolSpecializationEmitter.cs:2724-2731`) prefers `TryBuildConformerTypeSpec` + `InternalTypeReferenceWalker`, then the flat-name fallback. Tests cover `Swift.Array<CoderModule.InternalElement>` (true) and `Swift.Array<OtherModule.InternalElement>` (false). Residual sugar/`T?` parse-then-fallback misses are unproven on current production `SwiftQualifiedName` (unresolved, not High). |
 | 5 | **A-06** promotion requires SurfaceAccounting; record only after complete; self-test unchanged until final receipt | **Mostly fixed; residual M2.** Production required receipts include `SurfaceAccounting` (`Build.Validation.cs:571-572`). Record is only after Complete (`Build.SurfaceAccounting.cs:53-56`). Self-test keeps bytes unchanged through Validate/PackGate/BehaviorTier and promotes only after SurfaceAccounting (`Build.WithdrawalTests.cs:189-194`). `.After(SurfaceAccounting)` is still not a required run of P1. |
 | 6 | **A-01** accepted historical commit-message debt | **Confirmed.** Nine bodyless commits not re-filed. No history rewrite. |
 | 7 | **A-07** owner policy; no predictor-policy change in scope | **Confirmed.** Stage B does not add/remove emission-time predictors. OWNER-02 untouched. |

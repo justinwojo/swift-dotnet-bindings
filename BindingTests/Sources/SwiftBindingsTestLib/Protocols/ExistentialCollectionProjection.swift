@@ -5,16 +5,16 @@ import Foundation
 
 // MARK: - `any Sendable` in dictionary value position
 //
-// Mirrors Nuke's `ImageContainer.userInfo` / `ImageRequest.userInfo`, typed
+// Mirrors the `userInfo` property of an image-loading library's container and request types, typed
 // `[UserInfoKey: any Sendable]`. `any Sendable` is a marker-protocol existential:
 // after the generator filters marker protocols it has zero effective protocols,
 // so the value position projects to `object` (the same surface as bare `Any`),
 // NOT a dropped member. Both a String-keyed form (isolates the existential value)
-// and a custom-Hashable-struct-keyed form (faithful to Nuke's UserInfoKey) are
+// and a custom-Hashable-struct-keyed form (faithful to that library's UserInfoKey) are
 // exercised so a key-marshalling failure can be told apart from a value-projection
 // failure.
 
-/// Custom Hashable key, like Nuke's `UserInfoKey` struct.
+/// Custom Hashable key, like an image-loading library's `UserInfoKey` struct.
 public struct SendableInfoKey: Hashable {
     public let raw: String
     public init(_ raw: String) { self.raw = raw }
@@ -64,8 +64,8 @@ public func makeSendableInfo(name: String, count: Int) -> [String: any Sendable]
 
 // MARK: - `Result<T, any Error>` in return position
 //
-// Mirrors Lottie's `DotLottieFile.SynchronouslyBlockingCurrentThread.loadedFrom` /
-// `.named`, typed `-> Result<DotLottieFile, any Error>`. `any Error` is the
+// Mirrors an animation library's synchronous file loaders (`loadedFrom` / `.named` on a
+// nested namespace), typed `-> Result<AnimationFile, any Error>`. `any Error` is the
 // well-known stdlib error existential, projected to `Swift.Foundation.AnyError`.
 // The success payload is a bound class.
 

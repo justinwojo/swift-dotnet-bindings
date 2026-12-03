@@ -296,11 +296,11 @@ public class ProtocolHandlerOutputTests
         // Regression: an `inout` Swift parameter must carry the C# `ref` modifier on the
         // protocol INTERFACE declaration (and the proxy's public method), not just on the
         // concrete conformer. When the interface omitted `ref`, concrete classes that emit
-        // `ref` failed to satisfy the interface contract → CS0535 (the GRDB failure).
+        // `ref` failed to satisfy the interface contract → CS0535 (a real-world database library's failure).
         var typeDatabase = CreateTypeDatabase();
         var moduleDecl = CreateModuleDecl("TestModule");
 
-        // A non-frozen struct → ClassWithOpaquePayload, matching the real GRDB `Row`/statement shape.
+        // A non-frozen struct → ClassWithOpaquePayload, matching a real-world row/statement-writer shape.
         typeDatabase.AddOutOfModuleTypes(new[]
         {
             (SwiftTypeName.FromModuleQualifiedName("TestModule.Row"), new TypeRecord

@@ -795,8 +795,8 @@ partial class Build
         // keeps ObjC registration on the raw name — the bridge re-keyer reconciles the Swift-side
         // references to the same import name.
         //
-        // The typed enum ({module}AuthType, renamed to Swift `AuthType`) is the FBSDKLoginAuthType
-        // shape from issue #40's LoginKit report: NS_TYPED_ENUM/NS_TYPED_EXTENSIBLE_ENUM imports as
+        // The typed enum ({module}AuthType, renamed to Swift `AuthType`) is the social-login SDK's
+        // LoginAuthType shape from issue #40's report: NS_TYPED_ENUM/NS_TYPED_EXTENSIBLE_ENUM imports as
         // an 8-byte _ObjectiveCBridgeable newtype struct over an NSString reference. Without the
         // typedef in scope the Swift member's parameter/return degrades to Swift.AnyType; the bridge
         // synthesizes an ObjCBridgeable record (→ Foundation.NSString) so it resolves + round-trips.

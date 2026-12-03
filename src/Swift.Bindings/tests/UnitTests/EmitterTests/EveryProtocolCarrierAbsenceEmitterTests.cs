@@ -14,7 +14,7 @@ namespace BindingsGeneration.Tests;
 
 /// <summary>
 /// Full-pipeline regression net for the empty-<c>suitableProtocols</c> × full-proxy-eligible hole
-/// (the StripeCore SWIFTBIND108 report). When an ENTIRE module's suitable-protocol set is empty, the
+/// (a real-world payments SDK's SWIFTBIND108 report). When an ENTIRE module's suitable-protocol set is empty, the
 /// Swift side never runs <c>EmitEveryProtocolClass</c>, so no <c>@_cdecl("SBW_CreateEveryProtocol")</c>
 /// carrier is defined; the C# side must therefore NOT emit a full reverse-dispatch proxy, whose
 /// <c>NativeMethods</c> would name that never-defined factory as a P/Invoke <c>EntryPoint</c> — a

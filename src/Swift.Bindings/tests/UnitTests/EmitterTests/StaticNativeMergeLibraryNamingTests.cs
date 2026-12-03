@@ -27,9 +27,9 @@ namespace BindingsGeneration.Tests;
 /// </summary>
 public class StaticNativeMergeLibraryNamingTests
 {
-    private const string Vendor = "Mappedin";
-    private const string VendorDylib = "/tmp/Mappedin.xcframework/ios-arm64/Mappedin.framework/Mappedin";
-    private const string Wrapper = "MappedinSwiftBindings";
+    private const string Vendor = "VenueMap";
+    private const string VendorDylib = "/tmp/VenueMap.xcframework/ios-arm64/VenueMap.framework/VenueMap";
+    private const string Wrapper = "VenueMapSwiftBindings";
 
     private static IReadOnlySet<string> Merged(params string[] modules) =>
         ImmutableHashSet.Create(modules);
@@ -116,12 +116,12 @@ public class StaticNativeMergeLibraryNamingTests
     // A plain mangled API symbol, a generic metadata accessor, a same-module dispatch thunk, a
     // cross-module dispatch thunk, a path-form library, the in-process sentinel, and Swift's own
     // stdlib — the full shape matrix the resolver discriminates on.
-    [InlineData("Mappedin", "Mappedin", "$s8Mappedin6MapViewC10getMapDataSSyF")]
-    [InlineData("Mappedin", "Mappedin", "$s8Mappedin10TypedEventCMa")]
-    [InlineData("Mappedin", "Mappedin", "$s8Mappedin6MapViewC4nameSSvgTj")]
-    [InlineData("Mappedin", "Mappedin", "$s7SideKit6WidgetC4drawyyFTj")]
-    [InlineData("/tmp/build/Mappedin.dylib", "Mappedin", "$s7SideKit6WidgetC4drawyyFTj")]
-    [InlineData("__Internal", "Mappedin", "$s8Mappedin6MapViewC10getMapDataSSyF")]
+    [InlineData("VenueMap", "VenueMap", "$s8VenueMap6MapViewC10getMapDataSSyF")]
+    [InlineData("VenueMap", "VenueMap", "$s8VenueMap10TypedEventCMa")]
+    [InlineData("VenueMap", "VenueMap", "$s8VenueMap6MapViewC4nameSSvgTj")]
+    [InlineData("VenueMap", "VenueMap", "$s7SideKit6WidgetC4drawyyFTj")]
+    [InlineData("/tmp/build/VenueMap.dylib", "VenueMap", "$s7SideKit6WidgetC4drawyyFTj")]
+    [InlineData("__Internal", "VenueMap", "$s8VenueMap6MapViewC10getMapDataSSyF")]
     [InlineData("/usr/lib/swift/libswiftCore.dylib", "Swift", "$sSiMa")]
     public void EmptyMergedSet_ResolveModuleLibraryPathCore_MatchesThePreRedirectDecision(
         string moduleLibPath, string moduleName, string entryPoint)
@@ -141,9 +141,9 @@ public class StaticNativeMergeLibraryNamingTests
     }
 
     [Theory]
-    [InlineData("Mappedin", "$s8Mappedin6MapViewC4drawyyFTj")]
-    [InlineData("Mappedin", "$s7SideKit6WidgetC4drawyyFTj")]
-    [InlineData("MappedinSwiftBindings", "$s8Mappedin6MapViewC4drawyyFTj")]
+    [InlineData("VenueMap", "$s8VenueMap6MapViewC4drawyyFTj")]
+    [InlineData("VenueMap", "$s7SideKit6WidgetC4drawyyFTj")]
+    [InlineData("VenueMapSwiftBindings", "$s8VenueMap6MapViewC4drawyyFTj")]
     [InlineData("/usr/lib/swift/libswiftCore.dylib", "$ss6ObjectC4drawyyFTj")]
     public void EmptyMergedSet_TjXm_ReportsExactlyWhatTheUninformedRuleReports(
         string library, string entryPoint)

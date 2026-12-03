@@ -37,7 +37,7 @@ public struct ArithmeticValue {
 
 // MARK: - Class-Returning Arithmetic Operators
 //
-// Regression coverage for the "operator-return CS0029" family (Macaw.Size, SwiftDate.TimePeriod):
+// Regression coverage for the "operator-return CS0029" family (a vector-graphics library's `Size`, a date library's `TimePeriod`):
 // an `open class` whose arithmetic operators return the class itself. A class instance comes back
 // in x0 on the direct-call branch (no indirect result), so the raw pointer the P/Invoke returns
 // MUST be marshalled via SwiftMarshal.MarshalFromSwift<T>. Without that, the generated operator
@@ -61,7 +61,7 @@ open class Vector2D {
         return Vector2D(x: lhs.x - rhs.x, y: lhs.y - rhs.y)
     }
 
-    // Scalar right-hand side mirrors SwiftDate's `TimePeriod + Double` shape: still a
+    // Scalar right-hand side mirrors the date library's `TimePeriod + Double` shape: still a
     // class-returning operator, but with a non-class operand.
     public static func * (lhs: Vector2D, rhs: Double) -> Vector2D {
         return Vector2D(x: lhs.x * rhs, y: lhs.y * rhs)

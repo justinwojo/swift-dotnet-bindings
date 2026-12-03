@@ -7,13 +7,13 @@ namespace BindingsGeneration;
 
 /// <summary>
 /// Async-specific bridge generation for SwiftUI Views with async dependency chains.
-/// Explicit support for BlinkIDUXView pattern only.
+/// Explicit support for the one dictionary-registered view pattern below only.
 /// </summary>
 public static partial class SwiftUIBridgeEmitter
 {
     /// <summary>
     /// Known async View patterns. Maps view name to its async bridge configuration.
-    /// v1: Only BlinkIDUXView is supported. Other async Views remain as templates.
+    /// v1: Only the single registered view is supported. Other async Views remain as templates.
     /// </summary>
     private static readonly Dictionary<string, AsyncViewPattern> KnownAsyncPatterns = new()
     {
@@ -985,7 +985,7 @@ public static partial class SwiftUIBridgeEmitter
             }
 
             var argStr = args.Count > 0 ? string.Join(", ", args) : "";
-            // Constructor call vs static factory method (e.g. BlinkIDSdk.createBlinkIDSdk(...)).
+            // Constructor call vs static factory method (e.g. ScanSdk.createScanSdk(...)).
             var constructorOrFactory = step.FactoryMethod != null
                 ? $"{step.SwiftTypeName}.{step.FactoryMethod}"
                 : step.SwiftTypeName;

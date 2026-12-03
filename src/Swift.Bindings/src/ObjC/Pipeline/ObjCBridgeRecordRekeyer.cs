@@ -10,8 +10,8 @@ namespace BindingsGeneration.ObjC;
 /// the raw Objective-C declaration name to the Swift-import name a Swift member actually references.
 /// <para>
 /// The factory keys each record by the only name the ObjC side reliably knows — the raw ObjC name
-/// (e.g. <c>FBSDKAccessToken</c>). But a Swift member names the type by its <em>Swift-import</em> name
-/// (e.g. <c>FBSDKCoreKit.AccessToken</c>), which the Swift compiler derives from an explicit
+/// (e.g. <c>FXSDKAccessToken</c>). But a Swift member names the type by its <em>Swift-import</em> name
+/// (e.g. <c>FXSDKCoreKit.AccessToken</c>), which the Swift compiler derives from an explicit
 /// <c>NS_SWIFT_NAME</c> or automatic prefix stripping — a mapping Clang's <c>-ast-dump=json</c> does
 /// not expose (it omits the <c>SwiftNameAttr</c> string argument). The authoritative source is the
 /// Swift ABI itself: every ObjC-imported type reference carries the Swift name in <c>printedName</c>

@@ -268,16 +268,16 @@ public class SwiftDefaultValueMapperTests
     [Fact]
     public void DotCase_ObjCEnumCase_NamesTheDeclaredMemberNotThePascalCasedSwiftSpelling()
     {
-        // Companion declares `MapTiler` (module tag `MLN` stripped); Swift imports the case as
-        // `mlnMapTiler`, which PascalCases to `MlnMapTiler` — a member that was never declared.
+        // Companion declares `MapRaster` (module tag `QRN` stripped); Swift imports the case as
+        // `qrnMapRaster`, which PascalCases to `QrnMapRaster` — a member that was never declared.
         var db = new SimpleTypeDatabase(
             ("MapLib.SourceKind", TypeRecordKind.Enum, TypeRecordFlags.Frozen | TypeRecordFlags.SimpleEnum, "MapLib.Binding", "SourceKind"))
-            .WithObjCEnumCaseNames("MapLib.SourceKind", ("MLNMapTiler", "MapTiler"), ("MLNMapbox", "Mapbox"));
+            .WithObjCEnumCaseNames("MapLib.SourceKind", ("QRNMapRaster", "MapRaster"), ("QRNMapgrid", "Mapgrid"));
         var typeSpec = MakeNamedType("MapLib.SourceKind");
 
-        var result = SwiftDefaultValueMapper.TryMapToCSharpDefault(".mlnMapTiler", typeSpec, db);
+        var result = SwiftDefaultValueMapper.TryMapToCSharpDefault(".qrnMapRaster", typeSpec, db);
 
-        Assert.Equal("MapLib.Binding.SourceKind.MapTiler", result);
+        Assert.Equal("MapLib.Binding.SourceKind.MapRaster", result);
     }
 
     [Fact]
@@ -287,12 +287,12 @@ public class SwiftDefaultValueMapperTests
         // already the stripped word. It must resolve to the same declared member.
         var db = new SimpleTypeDatabase(
             ("MapLib.SourceKind", TypeRecordKind.Enum, TypeRecordFlags.Frozen | TypeRecordFlags.SimpleEnum, "MapLib.Binding", "SourceKind"))
-            .WithObjCEnumCaseNames("MapLib.SourceKind", ("MLNMapTiler", "MapTiler"), ("MLNMapbox", "Mapbox"));
+            .WithObjCEnumCaseNames("MapLib.SourceKind", ("QRNMapRaster", "MapRaster"), ("QRNMapgrid", "Mapgrid"));
         var typeSpec = MakeNamedType("MapLib.SourceKind");
 
-        var result = SwiftDefaultValueMapper.TryMapToCSharpDefault(".mapTiler", typeSpec, db);
+        var result = SwiftDefaultValueMapper.TryMapToCSharpDefault(".mapRaster", typeSpec, db);
 
-        Assert.Equal("MapLib.Binding.SourceKind.MapTiler", result);
+        Assert.Equal("MapLib.Binding.SourceKind.MapRaster", result);
     }
 
     [Fact]
@@ -301,12 +301,12 @@ public class SwiftDefaultValueMapperTests
         // Same resolution has to run on the qualified `Type.case` form, not just the leading-dot one.
         var db = new SimpleTypeDatabase(
             ("MapLib.SourceKind", TypeRecordKind.Enum, TypeRecordFlags.Frozen | TypeRecordFlags.SimpleEnum, "MapLib.Binding", "SourceKind"))
-            .WithObjCEnumCaseNames("MapLib.SourceKind", ("MLNMapTiler", "MapTiler"), ("MLNMapbox", "Mapbox"));
+            .WithObjCEnumCaseNames("MapLib.SourceKind", ("QRNMapRaster", "MapRaster"), ("QRNMapgrid", "Mapgrid"));
         var typeSpec = MakeNamedType("MapLib.SourceKind");
 
-        var result = SwiftDefaultValueMapper.TryMapToCSharpDefault("SourceKind.mlnMapbox", typeSpec, db);
+        var result = SwiftDefaultValueMapper.TryMapToCSharpDefault("SourceKind.qrnMapgrid", typeSpec, db);
 
-        Assert.Equal("MapLib.Binding.SourceKind.Mapbox", result);
+        Assert.Equal("MapLib.Binding.SourceKind.Mapgrid", result);
     }
 
     [Fact]
@@ -330,7 +330,7 @@ public class SwiftDefaultValueMapperTests
         // transform yields a name the compiler will reject loudly rather than a silently wrong case.
         var db = new SimpleTypeDatabase(
             ("MapLib.SourceKind", TypeRecordKind.Enum, TypeRecordFlags.Frozen | TypeRecordFlags.SimpleEnum, "MapLib.Binding", "SourceKind"))
-            .WithObjCEnumCaseNames("MapLib.SourceKind", ("MLNMapTiler", "MapTiler"));
+            .WithObjCEnumCaseNames("MapLib.SourceKind", ("QRNMapRaster", "MapRaster"));
         var typeSpec = MakeNamedType("MapLib.SourceKind");
 
         var result = SwiftDefaultValueMapper.TryMapToCSharpDefault(".somethingElse", typeSpec, db);

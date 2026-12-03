@@ -116,7 +116,7 @@ public sealed class ClangAstInvoker
 
         baseArgs += $"-F \"{frameworkSearchPath}\" ";
 
-        // XCTest (and other test-support frameworks pulled in by libraries like Quick/Nimble)
+        // XCTest (and other test-support frameworks pulled in by third-party BDD test and matcher libraries)
         // does NOT ship in the SDK — it lives under the platform's Developer/Library/Frameworks.
         // Add that directory so a header doing `@import XCTest;` / `#import <XCTest/XCTest.h>`
         // resolves; without it clang fails with "'XCTest/XCTest.h' file not found" and the whole

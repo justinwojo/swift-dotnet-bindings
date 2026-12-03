@@ -48,12 +48,12 @@ installed Apple pack from the main test suite, so its own receipt is authoritati
 | Rebuilt Apple NativeAOT package consumer | Passed | Passed |
 | App Store hygiene | Signed IPA and all eight Mac/Catalyst legs passed | Same |
 | Blast-radius exact goldens | Passed | Passed |
-| Nuke 13.0.4 validation, PackGate, BehaviorTier | Passed | Passed |
+| Source-built image-loading library (13.0.4) validation, PackGate, BehaviorTier | Passed | Passed |
 | Toolchain isolation regression tests | 21 passed | 21 passed |
 
 All listed passing runtime gates have zero failures/crashes. Existing skips are
 retained. Core equality regressions and the ObjC initialization/protocol fixes
-are included in these suites. IronSource 9.7.0 compiles with the candidate SDK
+are included in these suites. A third-party ad-network SDK (9.7.0) compiles with the candidate SDK
 on both toolchains; no ad-network initialization or service interaction is claimed.
 
 ## Product/package compatibility
@@ -142,7 +142,7 @@ can collide with such properties, and suppressing warnings leaves invalid roots.
   string golden is selected only for that profile. Native linkage/symbol goldens
   and the old26 string golden remain unchanged.
 - Withdrawal policies support exact alternative toolchain profiles. Only three
-  zero-exception Nuke policies were added for Xcode 27; all 132 original entries,
+  zero-exception policies for the source-built image-loading library were added for Xcode 27; all 132 original entries,
   112 original policies and original counts are preserved. Unknown, malformed or
   duplicate profiles fail closed. All 81 withdrawal assertions pass.
 
@@ -166,13 +166,13 @@ The harness fingerprint before the final cache-isolation correction/documentatio
 `692ded8b46bf58fdba93c2a42b384c6141fb347d5d7829a88e256d6c3a7000a2`.
 The complete final packaging runs on both profiles used source fingerprint
 `d6de68fafbff2d1e98f1a5f008a9122c40e01c5042a762952bfa80a4c9eeb381`.
-The final documentation update followed those runs. Their restored Nuke inputs
+The final documentation update followed those runs. Their restored image-loading-library inputs
 and source receipts match through fetch and execution; source slicing and
 auto-discovery actually ran (five slices/three RIDs), alongside static/dynamic
 mixed consumers and the filtered Foundation behavior fixture. The temporary
-unfiltered BehaviorTier attempt's missing Alamofire prerequisite and earlier
+unfiltered BehaviorTier attempt's missing networking-library prerequisite and earlier
 runs without source-slicing inputs are retained as partial attempts, not final
-acceptance. This is Nuke-focused real-library validation, not a full library-corpus
+acceptance. This is real-library validation focused on that image-loading library, not a full library-corpus
 sweep. The changed x64 fixture minimum does not establish x64 runtime qualification.
 Original baselines were not seeded or promoted. The parent-created disposable
 package-consumer simulator was deleted; worker simulators are restored to their

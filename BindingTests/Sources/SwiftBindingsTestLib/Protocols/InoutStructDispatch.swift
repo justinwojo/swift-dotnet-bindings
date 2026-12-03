@@ -7,7 +7,7 @@ import Foundation
 
 /// Protocol whose requirement takes an `inout` non-frozen struct parameter.
 ///
-/// Mirrors the GRDB shape (a row/statement writer that mutates a non-frozen value in place):
+/// Mirrors a row/statement writer that mutates a non-frozen value in place:
 /// the generated C# interface must declare the parameter with `ref` so that BOTH a generated
 /// concrete conformer AND a C# reverse-dispatch conformer can satisfy the contract. The
 /// regression this guards: the interface omitted `ref` while concrete conformers emitted it,

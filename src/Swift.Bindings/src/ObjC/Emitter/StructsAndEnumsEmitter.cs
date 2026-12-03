@@ -149,7 +149,7 @@ public static class StructsAndEnumsEmitter
         sb.AppendLine($"namespace {resolvedNamespace}");
         sb.AppendLine("{");
 
-        // The module's registered tag (the acronym every extern constant carries, e.g. MLN) is the
+        // The module's registered tag (the acronym every extern constant carries, e.g. QRN) is the
         // fallback prefix for enum cases that don't repeat their own type name. Resolved once per
         // module so one module has exactly one tag.
         var moduleTag = ResolveModuleCaseTag(module);
@@ -360,8 +360,8 @@ public static class StructsAndEnumsEmitter
     /// <item>the enum's own ObjC type name, when EVERY case repeats it at a PascalCase word boundary
     /// (the <c>EnumNameCaseName</c> idiom), or spells the type name exactly;</item>
     /// <item>otherwise the module's registered acronym tag, when every case carries it AND the
-    /// remainder starts a new PascalCase word — <c>MLNMapTiler</c>/<c>MLNMapLibre</c> under tag
-    /// <c>MLN</c> become <c>MapTiler</c>/<c>MapLibre</c>.</item>
+    /// remainder starts a new PascalCase word — <c>QRNMapRaster</c>/<c>QRNMapVector</c> under tag
+    /// <c>QRN</c> become <c>MapRaster</c>/<c>MapVector</c>.</item>
     /// </list>
     /// A longest-common-prefix over the case SET is deliberately not a rule here: the LCP moves when
     /// upstream adds a case, so every previously-emitted member would silently rename on a library
@@ -401,8 +401,8 @@ public static class StructsAndEnumsEmitter
     /// begins a new token — an upper-case letter, or a digit (<c>SpeedRate1ips</c> starts a new word
     /// at the <c>1</c> just as <c>SpeedRateFast</c> does at the <c>F</c>; the digit-leading remainder
     /// is escaped to a valid identifier downstream). The token-boundary requirement is what keeps the
-    /// strip from biting into the middle of a word: under tag <c>MLN</c>, <c>MLNMapTiler</c>
-    /// qualifies (<c>MapTiler</c>) while a hypothetical <c>MLNext</c> does not.
+    /// strip from biting into the middle of a word: under tag <c>QRN</c>, <c>QRNMapRaster</c>
+    /// qualifies (<c>MapRaster</c>) while a hypothetical <c>QRNext</c> does not.
     /// </summary>
     static bool CarriesTagAtTokenBoundary(string caseName, string tag) =>
         caseName.Length > tag.Length

@@ -25,18 +25,18 @@ public class ObjCSwiftImportNameRewriterTests
     [Fact]
     public void Rewrite_RenamesDeclaration_AndKeepsRawNameForRuntimeRegistration()
     {
-        var module = ObjCModuleBuilder.Create("FBSDKCoreKit")
-            .WithClass("FBSDKAccessToken")
+        var module = ObjCModuleBuilder.Create("FXSDKCoreKit")
+            .WithClass("FXSDKAccessToken")
             .Build();
 
-        var (rewritten, renames) = Rewrite(module, new() { ["FBSDKAccessToken"] = "AccessToken" });
+        var (rewritten, renames) = Rewrite(module, new() { ["FXSDKAccessToken"] = "AccessToken" });
 
         var cls = Assert.Single(rewritten.Classes);
         Assert.Equal("AccessToken", cls.Name);
-        Assert.Equal("FBSDKAccessToken", cls.RawObjCName);
+        Assert.Equal("FXSDKAccessToken", cls.RawObjCName);
 
         var rename = Assert.Single(renames);
-        Assert.Equal("FBSDKAccessToken", rename.RawObjCName);
+        Assert.Equal("FXSDKAccessToken", rename.RawObjCName);
         Assert.Equal("AccessToken", rename.SwiftImportName);
         Assert.Equal("class", rename.Kind);
     }
@@ -44,21 +44,21 @@ public class ObjCSwiftImportNameRewriterTests
     [Fact]
     public void Rewrite_RenamesProtocolsAndEnums_Too()
     {
-        var module = ObjCModuleBuilder.Create("FBSDKCoreKit")
-            .WithProtocol("FBSDKSharing")
-            .WithEnum("FBSDKLoginBehavior", e => e.Case("FBSDKLoginBehaviorBrowser"))
+        var module = ObjCModuleBuilder.Create("FXSDKCoreKit")
+            .WithProtocol("FXSDKSharing")
+            .WithEnum("FXSDKLoginBehavior", e => e.Case("FXSDKLoginBehaviorBrowser"))
             .Build();
 
         var (rewritten, renames) = Rewrite(module, new()
         {
-            ["FBSDKSharing"] = "Sharing",
-            ["FBSDKLoginBehavior"] = "LoginBehavior",
+            ["FXSDKSharing"] = "Sharing",
+            ["FXSDKLoginBehavior"] = "LoginBehavior",
         });
 
         Assert.Equal("Sharing", Assert.Single(rewritten.Protocols).Name);
-        Assert.Equal("FBSDKSharing", Assert.Single(rewritten.Protocols).RawObjCName);
+        Assert.Equal("FXSDKSharing", Assert.Single(rewritten.Protocols).RawObjCName);
         Assert.Equal("LoginBehavior", Assert.Single(rewritten.Enums).Name);
-        Assert.Equal("FBSDKLoginBehavior", Assert.Single(rewritten.Enums).RawObjCName);
+        Assert.Equal("FXSDKLoginBehavior", Assert.Single(rewritten.Enums).RawObjCName);
         Assert.Equal(2, renames.Count);
     }
 
@@ -67,26 +67,26 @@ public class ObjCSwiftImportNameRewriterTests
     {
         // Each of these is a distinct reference channel; missing any one leaves a member typed by a
         // name no longer declared.
-        var module = ObjCModuleBuilder.Create("FBSDKCoreKit")
-            .WithClass("FBSDKAccessToken")
-            .WithProtocol("FBSDKSharing")
-            .WithClass("FBSDKProfile", superclass: "FBSDKAccessToken", configure: c =>
+        var module = ObjCModuleBuilder.Create("FXSDKCoreKit")
+            .WithClass("FXSDKAccessToken")
+            .WithProtocol("FXSDKSharing")
+            .WithClass("FXSDKProfile", superclass: "FXSDKAccessToken", configure: c =>
             {
-                c.Protocol("FBSDKSharing");
-                c.Method("tokenFor:", "FBSDKAccessToken", parameters: [("token", "FBSDKAccessToken")]);
-                c.Property("current", "FBSDKAccessToken", isPointer: true);
+                c.Protocol("FXSDKSharing");
+                c.Method("tokenFor:", "FXSDKAccessToken", parameters: [("token", "FXSDKAccessToken")]);
+                c.Property("current", "FXSDKAccessToken", isPointer: true);
             })
-            .WithCategory("Extras", "FBSDKAccessToken")
-            .WithFunction("FBSDKCurrentToken", "FBSDKAccessToken")
+            .WithCategory("Extras", "FXSDKAccessToken")
+            .WithFunction("FXSDKCurrentToken", "FXSDKAccessToken")
             .Build();
 
         var (rewritten, _) = Rewrite(module, new()
         {
-            ["FBSDKAccessToken"] = "AccessToken",
-            ["FBSDKSharing"] = "Sharing",
+            ["FXSDKAccessToken"] = "AccessToken",
+            ["FXSDKSharing"] = "Sharing",
         });
 
-        var profile = rewritten.Classes.Single(c => c.Name == "FBSDKProfile");
+        var profile = rewritten.Classes.Single(c => c.Name == "FXSDKProfile");
         Assert.Equal("AccessToken", profile.SuperclassName);
         Assert.Equal("Sharing", Assert.Single(profile.ProtocolNames));
         Assert.Equal("AccessToken", Assert.Single(profile.Methods).ReturnType.Name);
@@ -101,15 +101,15 @@ public class ObjCSwiftImportNameRewriterTests
     {
         // Two C# types of one name is a hard compile failure and the raw name is always a correct
         // fallback, so a collision is declined rather than disambiguated.
-        var module = ObjCModuleBuilder.Create("FBSDKCoreKit")
-            .WithClass("FBSDKAccessToken")
+        var module = ObjCModuleBuilder.Create("FXSDKCoreKit")
+            .WithClass("FXSDKAccessToken")
             .WithClass("AccessToken")
             .Build();
 
-        var (rewritten, renames) = Rewrite(module, new() { ["FBSDKAccessToken"] = "AccessToken" });
+        var (rewritten, renames) = Rewrite(module, new() { ["FXSDKAccessToken"] = "AccessToken" });
 
         Assert.Empty(renames);
-        Assert.Equal(["FBSDKAccessToken", "AccessToken"], rewritten.Classes.Select(c => c.Name));
+        Assert.Equal(["FXSDKAccessToken", "AccessToken"], rewritten.Classes.Select(c => c.Name));
         Assert.All(rewritten.Classes, c => Assert.Null(c.RawObjCName));
     }
 
@@ -118,15 +118,15 @@ public class ObjCSwiftImportNameRewriterTests
     {
         // Structs and typedefs are never renamed by this pass but they DO occupy the module's C#
         // type namespace, so a rename must not land on one.
-        var module = ObjCModuleBuilder.Create("FBSDKCoreKit")
-            .WithClass("FBSDKRange")
+        var module = ObjCModuleBuilder.Create("FXSDKCoreKit")
+            .WithClass("FXSDKRange")
             .WithStruct("Range", ("location", "NSInteger"))
             .Build();
 
-        var (rewritten, renames) = Rewrite(module, new() { ["FBSDKRange"] = "Range" });
+        var (rewritten, renames) = Rewrite(module, new() { ["FXSDKRange"] = "Range" });
 
         Assert.Empty(renames);
-        Assert.Equal("FBSDKRange", Assert.Single(rewritten.Classes).Name);
+        Assert.Equal("FXSDKRange", Assert.Single(rewritten.Classes).Name);
     }
 
     [Fact]
@@ -135,8 +135,8 @@ public class ObjCSwiftImportNameRewriterTests
         // The ABI map spans every ObjC type the Swift half references, including ones imported from
         // sibling frameworks. Renaming those here would rewrite references to a declaration that
         // lives in another binding.
-        var module = ObjCModuleBuilder.Create("FBSDKCoreKit")
-            .WithClass("FBSDKAccessToken", configure: c => c.Property("session", "NSURLSession", isPointer: true))
+        var module = ObjCModuleBuilder.Create("FXSDKCoreKit")
+            .WithClass("FXSDKAccessToken", configure: c => c.Property("session", "NSURLSession", isPointer: true))
             .Build();
 
         var (rewritten, renames) = Rewrite(module, new() { ["NSURLSession"] = "URLSession" });
@@ -148,7 +148,7 @@ public class ObjCSwiftImportNameRewriterTests
     [Fact]
     public void Rewrite_IsIdentity_WhenTheMapIsEmptyOrNull()
     {
-        var module = ObjCModuleBuilder.Create("FBSDKCoreKit").WithClass("FBSDKAccessToken").Build();
+        var module = ObjCModuleBuilder.Create("FXSDKCoreKit").WithClass("FXSDKAccessToken").Build();
 
         foreach (var map in new Dictionary<string, string>?[] { null, new() })
         {
@@ -164,9 +164,9 @@ public class ObjCSwiftImportNameRewriterTests
         // A type Swift imports unchanged must not be stamped with a RawObjCName — that field is the
         // signal "this declaration was renamed", and a spurious one would put a redundant
         // `Name = "..."` on every registration attribute.
-        var module = ObjCModuleBuilder.Create("MapLib").WithClass("MLNMapView").Build();
+        var module = ObjCModuleBuilder.Create("MapLib").WithClass("QRNMapView").Build();
 
-        var (rewritten, renames) = Rewrite(module, new() { ["MLNMapView"] = "MLNMapView" });
+        var (rewritten, renames) = Rewrite(module, new() { ["QRNMapView"] = "QRNMapView" });
 
         Assert.Same(module, rewritten);
         Assert.Empty(renames);
@@ -229,15 +229,15 @@ public class ObjCSwiftImportNameRewriterTests
     {
         // The vetted map is what BOTH the companion rewrite and the Swift-side bridge re-key consume.
         // If the two ever disagreed, one half of a mixed binding would rename and the other would not.
-        var module = ObjCModuleBuilder.Create("FBSDKCoreKit")
-            .WithClass("FBSDKAccessToken")
-            .WithClass("FBSDKRange")
+        var module = ObjCModuleBuilder.Create("FXSDKCoreKit")
+            .WithClass("FXSDKAccessToken")
+            .WithClass("FXSDKRange")
             .WithStruct("Range", ("location", "NSInteger"))
             .Build();
         var map = new Dictionary<string, string>
         {
-            ["FBSDKAccessToken"] = "AccessToken",
-            ["FBSDKRange"] = "Range",
+            ["FXSDKAccessToken"] = "AccessToken",
+            ["FXSDKRange"] = "Range",
         };
 
         var accepted = ObjCSwiftImportNameRewriter.AcceptRenames(module, map, reservedName: null, Logger);
@@ -246,7 +246,7 @@ public class ObjCSwiftImportNameRewriterTests
         Assert.Equal(
             renames.Select(r => (r.RawObjCName, r.SwiftImportName)).OrderBy(r => r.RawObjCName),
             accepted.Select(kv => (kv.Key, kv.Value)).OrderBy(r => r.Key));
-        Assert.Equal(["FBSDKAccessToken"], accepted.Keys);
+        Assert.Equal(["FXSDKAccessToken"], accepted.Keys);
     }
 
     [Fact]
@@ -254,18 +254,18 @@ public class ObjCSwiftImportNameRewriterTests
     {
         // Enumeration order of the input map is not contractual. Ordering by raw name makes which
         // rename wins — and which is declined — a property of the source, not of dictionary internals.
-        var module = ObjCModuleBuilder.Create("FBSDKCoreKit")
-            .WithClass("FBSDKAToken")
-            .WithClass("FBSDKBToken")
+        var module = ObjCModuleBuilder.Create("FXSDKCoreKit")
+            .WithClass("FXSDKAToken")
+            .WithClass("FXSDKBToken")
             .Build();
 
-        var forward = Rewrite(module, new() { ["FBSDKAToken"] = "Token", ["FBSDKBToken"] = "Token" });
-        var reverse = Rewrite(module, new() { ["FBSDKBToken"] = "Token", ["FBSDKAToken"] = "Token" });
+        var forward = Rewrite(module, new() { ["FXSDKAToken"] = "Token", ["FXSDKBToken"] = "Token" });
+        var reverse = Rewrite(module, new() { ["FXSDKBToken"] = "Token", ["FXSDKAToken"] = "Token" });
 
-        Assert.Equal("FBSDKAToken", Assert.Single(forward.Renames).RawObjCName);
-        Assert.Equal("FBSDKAToken", Assert.Single(reverse.Renames).RawObjCName);
-        Assert.Equal(["Token", "FBSDKBToken"], forward.Module.Classes.Select(c => c.Name));
-        Assert.Equal(["Token", "FBSDKBToken"], reverse.Module.Classes.Select(c => c.Name));
+        Assert.Equal("FXSDKAToken", Assert.Single(forward.Renames).RawObjCName);
+        Assert.Equal("FXSDKAToken", Assert.Single(reverse.Renames).RawObjCName);
+        Assert.Equal(["Token", "FXSDKBToken"], forward.Module.Classes.Select(c => c.Name));
+        Assert.Equal(["Token", "FXSDKBToken"], reverse.Module.Classes.Select(c => c.Name));
     }
 
     [Fact]
@@ -354,14 +354,14 @@ public class ObjCSwiftImportNameRewriterTests
         // The pass-through is only for entries the rewriter can never apply. A class rename DECLINED
         // on a collision must stay out of the vetted map, or the rekeyer moves the Swift-side
         // reference to a C# name the companion kept on its raw spelling (CS0246).
-        var module = ObjCModuleBuilder.Create("FBSDKCoreKit")
-            .WithClass("FBSDKAccessToken")
+        var module = ObjCModuleBuilder.Create("FXSDKCoreKit")
+            .WithClass("FXSDKAccessToken")
             .WithClass("AccessToken")
             .Build();
 
         var accepted = ObjCSwiftImportNameRewriter.AcceptRenames(
             module,
-            new Dictionary<string, string> { ["FBSDKAccessToken"] = "AccessToken" },
+            new Dictionary<string, string> { ["FXSDKAccessToken"] = "AccessToken" },
             reservedName: null,
             Logger);
 

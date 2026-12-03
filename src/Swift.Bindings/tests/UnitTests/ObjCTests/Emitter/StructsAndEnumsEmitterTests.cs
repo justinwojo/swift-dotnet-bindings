@@ -193,7 +193,7 @@ public class StructsAndEnumsEmitterTests
     public void EmitEnum_CasesCarryModuleTagNotTypeName_StripsTheModuleTag()
     {
         // The ObjC idiom is `EnumNameCaseName`, but a large share of real enums instead repeat only
-        // the module's acronym tag (MLNMapTiler on MLNSourceKind). Those read as stutter in C#. The
+        // the module's acronym tag (QRNMapRaster on QRNSourceKind). Those read as stutter in C#. The
         // strip falls back to the tag the module's own extern constants already establish — never to
         // a longest-common-prefix over the case set, which would eat a real word the moment a
         // library ships cases that happen to share one.
@@ -202,33 +202,33 @@ public class StructsAndEnumsEmitterTests
             ModuleName = "MapLib",
             Constants =
             [
-                new ObjCConstantDecl { Name = "MLNErrorDomain", Type = SimpleType("NSString", isPointer: true), IsExtern = true },
-                new ObjCConstantDecl { Name = "MLNVersionString", Type = SimpleType("NSString", isPointer: true), IsExtern = true },
+                new ObjCConstantDecl { Name = "QRNErrorDomain", Type = SimpleType("NSString", isPointer: true), IsExtern = true },
+                new ObjCConstantDecl { Name = "QRNVersionString", Type = SimpleType("NSString", isPointer: true), IsExtern = true },
             ],
             Enums =
             [
                 new ObjCEnumDecl
                 {
-                    Name = "MLNSourceKind",
+                    Name = "QRNSourceKind",
                     Cases =
                     [
-                        new ObjCEnumCaseDecl { Name = "MLNMapTiler" },
-                        new ObjCEnumCaseDecl { Name = "MLNMapLibre" },
-                        new ObjCEnumCaseDecl { Name = "MLNMapbox" },
+                        new ObjCEnumCaseDecl { Name = "QRNMapRaster" },
+                        new ObjCEnumCaseDecl { Name = "QRNMapVector" },
+                        new ObjCEnumCaseDecl { Name = "QRNMapgrid" },
                     ]
                 }
             ]
         };
 
         var output = EmitAndRead(module);
-        // Anchored on the member indentation: a bare Contains("MapTiler,") is also satisfied by the
-        // unstripped "MLNMapTiler," it is supposed to rule out.
-        Assert.Contains("        MapTiler,", output);
-        Assert.Contains("        MapLibre,", output);
-        Assert.Contains("        Mapbox,", output);
-        Assert.DoesNotContain("MLNMapTiler", output);
+        // Anchored on the member indentation: a bare Contains("MapRaster,") is also satisfied by the
+        // unstripped "QRNMapRaster," it is supposed to rule out.
+        Assert.Contains("        MapRaster,", output);
+        Assert.Contains("        MapVector,", output);
+        Assert.Contains("        Mapgrid,", output);
+        Assert.DoesNotContain("QRNMapRaster", output);
         // The shared "Map" word survives — an LCP over the case set would have eaten it.
-        Assert.DoesNotContain("        Tiler,", output);
+        Assert.DoesNotContain("        Raster,", output);
     }
 
     [Fact]
@@ -241,17 +241,17 @@ public class StructsAndEnumsEmitterTests
             ModuleName = "MapLib",
             Constants =
             [
-                new ObjCConstantDecl { Name = "MLNErrorDomain", Type = SimpleType("NSString", isPointer: true), IsExtern = true },
-                new ObjCConstantDecl { Name = "MLNVersionString", Type = SimpleType("NSString", isPointer: true), IsExtern = true },
+                new ObjCConstantDecl { Name = "QRNErrorDomain", Type = SimpleType("NSString", isPointer: true), IsExtern = true },
+                new ObjCConstantDecl { Name = "QRNVersionString", Type = SimpleType("NSString", isPointer: true), IsExtern = true },
             ],
             Enums =
             [
                 new ObjCEnumDecl
                 {
-                    Name = "MLNSourceKind",
+                    Name = "QRNSourceKind",
                     Cases =
                     [
-                        new ObjCEnumCaseDecl { Name = "MLNMapTiler" },
+                        new ObjCEnumCaseDecl { Name = "QRNMapRaster" },
                         new ObjCEnumCaseDecl { Name = "Unknown" },
                     ]
                 }
@@ -259,47 +259,47 @@ public class StructsAndEnumsEmitterTests
         };
 
         var output = EmitAndRead(module);
-        Assert.Contains("MLNMapTiler,", output);
+        Assert.Contains("QRNMapRaster,", output);
         Assert.Contains("Unknown,", output);
     }
 
     [Fact]
     public void EmitEnum_ModuleTagNotOnATokenBoundary_LeavesEveryCaseAlone()
     {
-        // `MLNmapTiler` is not a tagged case, it is an identifier that happens to start with those
+        // `QRNmapRaster` is not a tagged case, it is an identifier that happens to start with those
         // three letters. Stripping it would produce a lowercase-leading member name.
         var module = new ObjCModule
         {
             ModuleName = "MapLib",
             Constants =
             [
-                new ObjCConstantDecl { Name = "MLNErrorDomain", Type = SimpleType("NSString", isPointer: true), IsExtern = true },
-                new ObjCConstantDecl { Name = "MLNVersionString", Type = SimpleType("NSString", isPointer: true), IsExtern = true },
+                new ObjCConstantDecl { Name = "QRNErrorDomain", Type = SimpleType("NSString", isPointer: true), IsExtern = true },
+                new ObjCConstantDecl { Name = "QRNVersionString", Type = SimpleType("NSString", isPointer: true), IsExtern = true },
             ],
             Enums =
             [
                 new ObjCEnumDecl
                 {
-                    Name = "MLNSourceKind",
+                    Name = "QRNSourceKind",
                     Cases =
                     [
-                        new ObjCEnumCaseDecl { Name = "MLNmapTiler" },
-                        new ObjCEnumCaseDecl { Name = "MLNmapbox" },
+                        new ObjCEnumCaseDecl { Name = "QRNmapRaster" },
+                        new ObjCEnumCaseDecl { Name = "QRNmapgrid" },
                     ]
                 }
             ]
         };
 
         var output = EmitAndRead(module);
-        Assert.Contains("MLNmapTiler,", output);
-        Assert.Contains("MLNmapbox,", output);
+        Assert.Contains("QRNmapRaster,", output);
+        Assert.Contains("QRNmapgrid,", output);
     }
 
     [Fact]
     public void EmitEnum_ModuleDeclaresNoConstants_SharedCasePrefixIsNotStripped()
     {
         // No constants means no registered tag, and there is no other stable source for one. The
-        // shared "MLN" is left in place rather than inferred from the case set.
+        // shared "QRN" is left in place rather than inferred from the case set.
         var module = new ObjCModule
         {
             ModuleName = "MapLib",
@@ -307,19 +307,19 @@ public class StructsAndEnumsEmitterTests
             [
                 new ObjCEnumDecl
                 {
-                    Name = "MLNSourceKind",
+                    Name = "QRNSourceKind",
                     Cases =
                     [
-                        new ObjCEnumCaseDecl { Name = "MLNMapTiler" },
-                        new ObjCEnumCaseDecl { Name = "MLNMapbox" },
+                        new ObjCEnumCaseDecl { Name = "QRNMapRaster" },
+                        new ObjCEnumCaseDecl { Name = "QRNMapgrid" },
                     ]
                 }
             ]
         };
 
         var output = EmitAndRead(module);
-        Assert.Contains("MLNMapTiler,", output);
-        Assert.Contains("MLNMapbox,", output);
+        Assert.Contains("QRNMapRaster,", output);
+        Assert.Contains("QRNMapgrid,", output);
     }
 
     [Fact]
@@ -335,11 +335,11 @@ public class StructsAndEnumsEmitterTests
                 new ObjCEnumDecl
                 {
                     Name = "SourceKind",
-                    RawObjCName = "MLNSourceKind",
+                    RawObjCName = "QRNSourceKind",
                     Cases =
                     [
-                        new ObjCEnumCaseDecl { Name = "MLNSourceKindTiler" },
-                        new ObjCEnumCaseDecl { Name = "MLNSourceKindVector" },
+                        new ObjCEnumCaseDecl { Name = "QRNSourceKindTiler" },
+                        new ObjCEnumCaseDecl { Name = "QRNSourceKindVector" },
                     ]
                 }
             ]
@@ -349,7 +349,7 @@ public class StructsAndEnumsEmitterTests
         Assert.Contains("public enum SourceKind", output);
         Assert.Contains("        Tiler,", output);
         Assert.Contains("        Vector,", output);
-        Assert.DoesNotContain("MLNSourceKind", output);
+        Assert.DoesNotContain("QRNSourceKind", output);
     }
 
     [Fact]
@@ -364,28 +364,28 @@ public class StructsAndEnumsEmitterTests
             ModuleName = "MapLib",
             Constants =
             [
-                new ObjCConstantDecl { Name = "MLNErrorDomain", Type = SimpleType("NSString", isPointer: true), IsExtern = true },
-                new ObjCConstantDecl { Name = "MLNVersionString", Type = SimpleType("NSString", isPointer: true), IsExtern = true },
+                new ObjCConstantDecl { Name = "QRNErrorDomain", Type = SimpleType("NSString", isPointer: true), IsExtern = true },
+                new ObjCConstantDecl { Name = "QRNVersionString", Type = SimpleType("NSString", isPointer: true), IsExtern = true },
                 new ObjCConstantDecl { Name = "InternalScratchKey", Type = SimpleType("NSString", isPointer: true), IsExtern = false },
             ],
             Enums =
             [
                 new ObjCEnumDecl
                 {
-                    Name = "MLNSourceKind",
+                    Name = "QRNSourceKind",
                     Cases =
                     [
-                        new ObjCEnumCaseDecl { Name = "MLNMapTiler" },
-                        new ObjCEnumCaseDecl { Name = "MLNMapbox" },
+                        new ObjCEnumCaseDecl { Name = "QRNMapRaster" },
+                        new ObjCEnumCaseDecl { Name = "QRNMapgrid" },
                     ]
                 }
             ]
         };
 
         var output = EmitAndRead(module);
-        Assert.Contains("        MapTiler,", output);
-        Assert.Contains("        Mapbox,", output);
-        Assert.DoesNotContain("MLNMapTiler", output);
+        Assert.Contains("        MapRaster,", output);
+        Assert.Contains("        Mapgrid,", output);
+        Assert.DoesNotContain("QRNMapRaster", output);
     }
 
     [Fact]
@@ -1262,7 +1262,7 @@ public class StructsAndEnumsEmitterTests
         // dropped (else CS0246). Clean delegates/functions are unaffected.
         var module = new ObjCModule
         {
-            ModuleName = "Quick",
+            ModuleName = "SpecRunner",
             Typedefs =
             [
                 // Tainted: a block param references the excluded Swift type.
@@ -1340,7 +1340,7 @@ public class StructsAndEnumsEmitterTests
         // typed as the tainted ExampleMetadataBlock, so it drops on the second iteration.
         var module = new ObjCModule
         {
-            ModuleName = "Quick",
+            ModuleName = "SpecRunner",
             Typedefs =
             [
                 new ObjCTypedefDecl
@@ -1385,7 +1385,7 @@ public class StructsAndEnumsEmitterTests
         // the missing delegate, CS0246.)
         var module = new ObjCModule
         {
-            ModuleName = "Quick",
+            ModuleName = "SpecRunner",
             Typedefs =
             [
                 new ObjCTypedefDecl
@@ -1443,7 +1443,7 @@ public class StructsAndEnumsEmitterTests
         // the typedef chain.
         var module = new ObjCModule
         {
-            ModuleName = "Quick",
+            ModuleName = "SpecRunner",
             Typedefs =
             [
                 // Non-block alias of the excluded Swift type.
@@ -2271,11 +2271,11 @@ public class StructsAndEnumsEmitterTests
         // rather than a hard-coded expectation, so the two cannot drift apart silently.
         var enumDecl = new ObjCEnumDecl
         {
-            Name = "MLNSourceKind",
+            Name = "QRNSourceKind",
             Cases =
             [
-                new ObjCEnumCaseDecl { Name = "MLNMapTiler" },
-                new ObjCEnumCaseDecl { Name = "MLNMapbox" },
+                new ObjCEnumCaseDecl { Name = "QRNMapRaster" },
+                new ObjCEnumCaseDecl { Name = "QRNMapgrid" },
             ]
         };
         var module = new ObjCModule
@@ -2283,8 +2283,8 @@ public class StructsAndEnumsEmitterTests
             ModuleName = "MapLib",
             Constants =
             [
-                new ObjCConstantDecl { Name = "MLNErrorDomain", Type = SimpleType("NSString", isPointer: true), IsExtern = true },
-                new ObjCConstantDecl { Name = "MLNVersionString", Type = SimpleType("NSString", isPointer: true), IsExtern = true },
+                new ObjCConstantDecl { Name = "QRNErrorDomain", Type = SimpleType("NSString", isPointer: true), IsExtern = true },
+                new ObjCConstantDecl { Name = "QRNVersionString", Type = SimpleType("NSString", isPointer: true), IsExtern = true },
             ],
             Enums = [enumDecl]
         };
@@ -2293,7 +2293,7 @@ public class StructsAndEnumsEmitterTests
         var names = StructsAndEnumsEmitter.ResolveEnumCaseNames(
             enumDecl, StructsAndEnumsEmitter.ResolveModuleCaseTag(module));
 
-        Assert.Equal(["MapTiler", "Mapbox"], names);
+        Assert.Equal(["MapRaster", "Mapgrid"], names);
         foreach (var name in names)
             Assert.Contains($"        {name},", output);
     }

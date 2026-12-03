@@ -1,13 +1,13 @@
 # Private framework dependencies — SDK feature plan (DEFERRED)
 
-> **Status: deferred 2026-05-02.** Stripe ships through the simpler standalone-NuGet route instead. See `swift-dotnet-packages/PRIVATE-FRAMEWORK-DEPENDENCIES.md` (not on main; recover via git history/worktrees) for the postponement note. Revisit this doc when we have 2–3 real vendor cases (Firebase, Facebook SDK, etc.) — designing the SDK feature against one Stripe-shaped hypothetical risks the wrong abstraction.
+> **Status: deferred 2026-05-02.** The first vendor with this shape (a multi-module payments SDK) ships through the simpler standalone-NuGet route instead. See `swift-dotnet-packages/PRIVATE-FRAMEWORK-DEPENDENCIES.md` (not on main; recover via git history/worktrees) for the postponement note. Revisit this doc when we have 2–3 real vendor cases (e.g. other multi-module app-platform or social-login SDKs) — designing the SDK feature against one vendor-shaped hypothetical risks the wrong abstraction.
 
 ## Why this is deferred (not abandoned)
 
-Stripe ships `Stripe3DS2` and `StripeCameraCore` in their public iOS release zip — they are public distribution artifacts, just "internal" by Stripe's mental model. Standalone NuGets work today: NuGet's transitive-dep mechanism is the right tool for shared deps, the existing rewriter and pack pipeline already cover the path, and consumers' disk/download cost is *better* with separate NuGets (one copy in the NuGet cache vs. duplicated bundling across every sibling pkg that links the dep).
+The payments vendor ships its 3-D Secure and camera-core modules in its public iOS release zip — they are public distribution artifacts, just "internal" by the vendor's mental model. Standalone NuGets work today: NuGet's transitive-dep mechanism is the right tool for shared deps, the existing rewriter and pack pipeline already cover the path, and consumers' disk/download cost is *better* with separate NuGets (one copy in the NuGet cache vs. duplicated bundling across every sibling pkg that links the dep).
 
 The SDK feature only becomes compelling when:
-- We have multiple vendors with the same internal-framework graph shape (Firebase, Facebook SDK, etc.), and
+- We have multiple vendors with the same internal-framework graph shape (e.g. multi-module app-platform or social-login SDKs), and
 - Standalone-NuGet duplication actually creates user-visible problems we can't solve with package descriptions / `DevelopmentDependency` flags.
 
 Until both are true, the SDK feature is YAGNI surface area.
@@ -21,7 +21,7 @@ Let multi-product Swift libraries declare a build/runtime framework dependency o
 **Don't add a new item type.** Add a metadata attribute on existing `SwiftFrameworkDependency`:
 
 ```xml
-<SwiftFrameworkDependency Include="../Stripe3DS2/Stripe3DS2.xcframework"
+<SwiftFrameworkDependency Include="../VendorThreeDS/VendorThreeDS.xcframework"
                           BundleInPackage="true" />
 ```
 
@@ -74,13 +74,13 @@ Codex's round-1 review of an earlier new-item-type version of this plan flagged 
 
 ## Round-2 strategic call (why we deferred)
 
-Codex round-2 framing, paraphrased: "B now, design A deliberately next, after seeing 2–3 real vendor graphs." Picking A for one Stripe-shaped case risks the wrong abstraction; picking B uses paths the SDK already supports. The reversibility argument matters too: A is a public SDK contract once shipped, B is "deprecate two pkgs and migrate" if we ever flip.
+Codex round-2 framing, paraphrased: "B now, design A deliberately next, after seeing 2–3 real vendor graphs." Picking A for one vendor-shaped case risks the wrong abstraction; picking B uses paths the SDK already supports. The reversibility argument matters too: A is a public SDK contract once shipped, B is "deprecate two pkgs and migrate" if we ever flip.
 
 ## Trigger to revisit
 
 Reopen this plan when any of the following hits:
 
-- A second vendor with the same internal-framework graph lands on the roadmap (Firebase, Facebook SDK, GoogleMobileAds, etc.).
-- Consumer feedback explicitly calls out the standalone-NuGet pattern as confusing (e.g., "why does my project depend on `SwiftBindings.Stripe.3DS2`?").
+- A second vendor with the same internal-framework graph lands on the roadmap (e.g. a multi-module app-platform, social-login or ads SDK).
+- Consumer feedback explicitly calls out the standalone-NuGet pattern as confusing (e.g., "why does my project depend on `SwiftBindings.<Vendor>.3DS2`?").
 - NuGet feed-publishing constraints force a smaller pkg count (we don't have these today).
 - Disk/download duplication from the standalone-NuGet model becomes a measurable problem (it currently isn't — NuGet de-dupes by package identity, so adding pkgs doesn't multiply size for users).

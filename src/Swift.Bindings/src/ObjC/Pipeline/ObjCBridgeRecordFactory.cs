@@ -9,8 +9,8 @@ namespace BindingsGeneration.ObjC;
 /// <summary>
 /// Synthesizes <see cref="TypeRecord"/>s from a parsed <see cref="ObjCModule"/> so the Swift half of
 /// a mixed (ObjC + Swift) binding can resolve references to ObjC-defined types. Without this bridge,
-/// a Swift member that names an ObjC type (e.g. <c>FBSDKCoreKit.AccessToken</c>, bound on the ObjC
-/// side as <c>partial interface FBSDKAccessToken</c>) has no <see cref="TypeRecord"/> to resolve
+/// a Swift member that names an ObjC type (e.g. <c>FXSDKCoreKit.AccessToken</c>, bound on the ObjC
+/// side as <c>partial interface FXSDKAccessToken</c>) has no <see cref="TypeRecord"/> to resolve
 /// against — Swift resolution can't see the ObjC binding — so the member degrades to
 /// <c>Swift.AnyType</c>/<c>object</c> or is dropped. Registering these records into the module's OWN
 /// <c>ModuleTypeDatabase</c> before Swift resolution runs lets the existing marshalling pipeline
@@ -40,7 +40,7 @@ namespace BindingsGeneration.ObjC;
 /// Handles ObjC classes (→ <see cref="TypeRecordKind.Class"/>, ObjCBridged), NS_ENUM
 /// (→ <see cref="TypeRecordKind.Enum"/>, SimpleEnum), and NS_TYPED_ENUM /
 /// NS_TYPED_EXTENSIBLE_ENUM over an NSString base (→ <see cref="TypeRecordKind.Struct"/>,
-/// ObjCBridgeable). A typed enum such as <c>typedef NSString *FBSDKLoginAuthType
+/// ObjCBridgeable). A typed enum such as <c>typedef NSString *FXSDKLoginAuthType
 /// NS_TYPED_EXTENSIBLE_ENUM</c> imports into Swift as an <c>_ObjectiveCBridgeable</c> value-type
 /// newtype wrapper backed by an NSString, so it marshals through the same whole-object /
 /// whole-container ObjC bridge as <c>Foundation.URL ↔ NSURL</c>: the C# projection is
@@ -66,7 +66,7 @@ public static class ObjCBridgeRecordFactory
     /// these records only fill the gaps Swift resolution can't.
     /// </summary>
     /// <param name="module">The eligibility-filtered module from <see cref="ObjCPipeline.Parse"/>.</param>
-    /// <param name="moduleName">The Swift/ObjC module name (e.g. <c>FBSDKCoreKit</c>) — the module
+    /// <param name="moduleName">The Swift/ObjC module name (e.g. <c>FXSDKCoreKit</c>) — the module
     /// component of every synthesized <see cref="SwiftTypeName"/>.</param>
     /// <param name="resolvedNamespace">The companion's resolved C# namespace, from
     /// <see cref="ObjCPipeline.Parse"/>.</param>
@@ -182,7 +182,7 @@ public static class ObjCBridgeRecordFactory
         // NSString-backed shape is bridged here — a typed enum over a non-object base (e.g. a typedef
         // over a numeric type marked NS_TYPED_ENUM) has no _ObjectiveCBridgeable import and is skipped.
         // The record is keyed by the RAW ObjC typedef name; ObjCBridgeRecordRekeyer re-keys it to the
-        // Swift-import name (e.g. FBSDKLoginAuthType → LoginAuthType) using the ABI-harvested map.
+        // Swift-import name (e.g. FXSDKLoginAuthType → LoginAuthType) using the ABI-harvested map.
         var typedefCount = 0;
         foreach (var td in module.Typedefs)
         {

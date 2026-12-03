@@ -29,7 +29,7 @@ public struct StrictMode: ProcessingMode {
 
 /// Resilient (non-`@frozen`) struct with non-trivial defaulted state — a `String`, an
 /// `Int32`, and an `Optional<Int32>` — behind a parameterless `init()`. This mirrors
-/// CryptoSwift's resilient `ECB` block mode exactly: `init()` with defaulted non-trivial
+/// a cryptography library's resilient `ECB` block mode exactly: `init()` with defaulted non-trivial
 /// fields (`options`, `customBlockSize: Int?`). Unlike the trivial `SimpleMode`/`StrictMode`
 /// (which box inline), this payload is non-bitwise-trivial and forces the existential value
 /// out of line through `swift_allocBox`. That owns=true, non-inline box is the exact shape
@@ -76,7 +76,7 @@ public struct OpenMode: ProcessingMode {
 
 /// Reference-type (`class`) conformer — the control for the struct boxing path. A class
 /// existential bridges through ARC rather than an inline/allocBox value copy, mirroring
-/// CryptoSwift's class block modes (`GCM`/`OCB`).
+/// the same cryptography library's class block modes (`GCM`/`OCB`).
 public final class ClassMode: ProcessingMode {
     private let name: String
     private let floor: Int32

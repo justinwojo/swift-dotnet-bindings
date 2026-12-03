@@ -86,13 +86,13 @@ public class ObjCSuperclassReanchorTests
     {
         // A genuinely external pure-ObjC base (bound in another module, not in this module's bridge
         // set) must be left as the ABI reports it — no false re-anchoring of a real cross-module base.
-        var cls = CreateClassDecl("FBLoginButton", "FBSDKLoginKit",
-            superclassUsr: "c:objc(cs)FBSDKButton",
-            superclassNames: new[] { "FBSDKCoreKit.FBButton" });
+        var cls = CreateClassDecl("FXLoginButton", "FXSDKLoginKit",
+            superclassUsr: "c:objc(cs)FXSDKButton",
+            superclassNames: new[] { "FXSDKCoreKit.FXButton" });
 
-        var record = RegisterAndGet(cls, localObjCClassNames: new[] { "FBSDKSomethingElse" });
+        var record = RegisterAndGet(cls, localObjCClassNames: new[] { "FXSDKSomethingElse" });
 
-        Assert.Equal("FBSDKCoreKit.FBButton", record.SuperclassTypeName!.ModuleQualifiedName);
+        Assert.Equal("FXSDKCoreKit.FXButton", record.SuperclassTypeName!.ModuleQualifiedName);
     }
 
     private static TypeRecord RegisterAndGet(ClassDecl cls, string[]? localObjCClassNames)

@@ -330,7 +330,7 @@ CGSize const OUDefaultTileSize = { 256, 512 };
 // Shape 14 — the module-tag-prefixed enum.
 @implementation OUSourcePicker
 - (OUSourceKind)nextAfter:(OUSourceKind)kind {
-    return kind == OUMapbox ? OUMapTiler : (OUSourceKind)(kind + 1);
+    return kind == OUMapgrid ? OUMapRaster : (OUSourceKind)(kind + 1);
 }
 @end
 

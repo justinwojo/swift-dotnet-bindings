@@ -162,8 +162,8 @@ namespace BindingsGeneration.Tests
         // The PackageId in a dependency record is SYNTHESIZED (`{Module}.Swift.{Platform}`) because
         // an auto-detected dependency only ever carries a module name and an xcframework path. The
         // four name-derived probes above are therefore blind to any repo that names its binding
-        // projects differently — the real shape being `FBAEMKit/SwiftBindings.Facebook.AEM.csproj`
-        // next to `FBAEMKit.xcframework`. Probe 5 looks in the dependency xcframework's OWN
+        // projects differently — the real shape being `FXAEMKit/SwiftBindings.Fanbase.AEM.csproj`
+        // next to `FXAEMKit.xcframework`. Probe 5 looks in the dependency xcframework's OWN
         // directory and identifies the binding project by CONTENT, so a satisfied dependency
         // closure stops reporting itself as unresolved.
 
@@ -269,22 +269,22 @@ namespace BindingsGeneration.Tests
         {
             // The four-argument overload keeps the pre-existing behavior exactly: no directory
             // scanning, so a differently-named sibling still warns.
-            var spec = "FBAEMKit|FBAEMKit.Swift.iOS|0.0.0|/repo/FBAEMKit/FBAEMKit.xcframework";
+            var spec = "FXAEMKit|FXAEMKit.Swift.iOS|0.0.0|/repo/FXAEMKit/FXAEMKit.xcframework";
 
-            var result = Resolve(spec, "", Exists("/repo/FBAEMKit/SwiftBindings.Facebook.AEM.csproj"));
+            var result = Resolve(spec, "", Exists("/repo/FXAEMKit/SwiftBindings.Fanbase.AEM.csproj"));
 
-            Assert.Equal(new[] { "WARN|FBAEMKit|FBAEMKit.Swift.iOS|0.0.0|/repo/FBAEMKit/FBAEMKit.xcframework" }, result);
+            Assert.Equal(new[] { "WARN|FXAEMKit|FXAEMKit.Swift.iOS|0.0.0|/repo/FXAEMKit/FXAEMKit.xcframework" }, result);
         }
 
         [Fact]
         public void Probe5_DedupStillWins_ExplicitlyDeclaredModuleIsNeverProbed()
         {
-            var spec = "FBAEMKit|FBAEMKit.Swift.iOS|0.0.0|/repo/FBAEMKit/FBAEMKit.xcframework";
-            var real = "/repo/FBAEMKit/SwiftBindings.Facebook.AEM.csproj";
+            var spec = "FXAEMKit|FXAEMKit.Swift.iOS|0.0.0|/repo/FXAEMKit/FXAEMKit.xcframework";
+            var real = "/repo/FXAEMKit/SwiftBindings.Fanbase.AEM.csproj";
 
             var result = AutoDepResolver.Resolve(
-                spec, explicitDeps: "FBAEMKit", Exists(), Identity,
-                Listing(("/repo/FBAEMKit", new[] { real })),
+                spec, explicitDeps: "FXAEMKit", Exists(), Identity,
+                Listing(("/repo/FXAEMKit", new[] { real })),
                 Contents((real, BindingProjectXml))).ToList();
 
             Assert.Empty(result);
@@ -351,17 +351,17 @@ namespace BindingsGeneration.Tests
             // auto-detected dependency's directory can be the consumer's own directory. Without
             // the exclusion the consumer is the sole content match and probe 5 injects a
             // self-ProjectReference (an MSBuild circular reference). Warn instead.
-            var self = "/repo/Facebook/SwiftBindings.Facebook.Core.csproj";
-            var spec = "FBSDKCoreKit_Basics|FBSDKCoreKit_Basics.Swift.iOS|0.0.0|/repo/Facebook/FBSDKCoreKit_Basics.xcframework";
+            var self = "/repo/Fanbase/SwiftBindings.Fanbase.Core.csproj";
+            var spec = "FXSDKCoreKit_Basics|FXSDKCoreKit_Basics.Swift.iOS|0.0.0|/repo/Fanbase/FXSDKCoreKit_Basics.xcframework";
 
             var result = AutoDepResolver.Resolve(
                 spec, "", Exists(), Identity,
-                Listing(("/repo/Facebook", new[] { self })),
+                Listing(("/repo/Fanbase", new[] { self })),
                 Contents((self, BindingProjectXml)),
                 consumerProjectPath: self).ToList();
 
             Assert.Equal(
-                new[] { "WARN|FBSDKCoreKit_Basics|FBSDKCoreKit_Basics.Swift.iOS|0.0.0|/repo/Facebook/FBSDKCoreKit_Basics.xcframework" },
+                new[] { "WARN|FXSDKCoreKit_Basics|FXSDKCoreKit_Basics.Swift.iOS|0.0.0|/repo/Fanbase/FXSDKCoreKit_Basics.xcframework" },
                 result);
         }
 
@@ -370,13 +370,13 @@ namespace BindingsGeneration.Tests
         {
             // The exclusion removes exactly one candidate — it must not disable the probe, and it
             // must not make a genuine two-project directory look ambiguous.
-            var self = "/repo/Facebook/SwiftBindings.Facebook.Core.csproj";
-            var sibling = "/repo/Facebook/SwiftBindings.Facebook.CoreBasics.csproj";
-            var spec = "FBSDKCoreKit_Basics|FBSDKCoreKit_Basics.Swift.iOS|0.0.0|/repo/Facebook/FBSDKCoreKit_Basics.xcframework";
+            var self = "/repo/Fanbase/SwiftBindings.Fanbase.Core.csproj";
+            var sibling = "/repo/Fanbase/SwiftBindings.Fanbase.CoreBasics.csproj";
+            var spec = "FXSDKCoreKit_Basics|FXSDKCoreKit_Basics.Swift.iOS|0.0.0|/repo/Fanbase/FXSDKCoreKit_Basics.xcframework";
 
             var result = AutoDepResolver.Resolve(
                 spec, "", Exists(), Identity,
-                Listing(("/repo/Facebook", new[] { self, sibling })),
+                Listing(("/repo/Fanbase", new[] { self, sibling })),
                 Contents((self, BindingProjectXml), (sibling, BindingProjectXml)),
                 consumerProjectPath: self).ToList();
 
@@ -389,18 +389,18 @@ namespace BindingsGeneration.Tests
             // MSBuild hands us $(MSBuildProjectFullPath); the enumerator yields whatever the
             // filesystem spells. The exclusion compares both through toAbsolutePath, so an
             // un-normalized spelling of the same file still excludes it.
-            var self = "/repo/Facebook/SwiftBindings.Facebook.Core.csproj";
-            var selfAsGiven = "/repo/Facebook/./SwiftBindings.Facebook.Core.csproj";
-            var spec = "Dep|Dep.Swift.iOS|0.0.0|/repo/Facebook/Dep.xcframework";
+            var self = "/repo/Fanbase/SwiftBindings.Fanbase.Core.csproj";
+            var selfAsGiven = "/repo/Fanbase/./SwiftBindings.Fanbase.Core.csproj";
+            var spec = "Dep|Dep.Swift.iOS|0.0.0|/repo/Fanbase/Dep.xcframework";
 
             var result = AutoDepResolver.Resolve(
                 spec, "", Exists(),
                 toAbsolutePath: p => p.Replace("/./", "/", StringComparison.Ordinal),
-                Listing(("/repo/Facebook", new[] { self })),
+                Listing(("/repo/Fanbase", new[] { self })),
                 Contents((self, BindingProjectXml)),
                 consumerProjectPath: selfAsGiven).ToList();
 
-            Assert.Equal(new[] { "WARN|Dep|Dep.Swift.iOS|0.0.0|/repo/Facebook/Dep.xcframework" }, result);
+            Assert.Equal(new[] { "WARN|Dep|Dep.Swift.iOS|0.0.0|/repo/Fanbase/Dep.xcframework" }, result);
         }
 
         [Fact]

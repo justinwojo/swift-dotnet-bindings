@@ -1851,7 +1851,7 @@ public class ConcreteSpecializationEngineTests
         bool isModuleInternal,
         bool isSpiProtected)
     {
-        // Segment's ABI contains process(incomingEvent:) even though the public
+        // A real-world analytics library's ABI contains process(incomingEvent:) even though the public
         // swiftinterface exposes only process(event:). The parser correctly classifies the
         // ABI-only generic member as internal, but CSM discovery historically ignored that
         // classification and emitted wrappers that could not compile in a client module.
@@ -3396,8 +3396,8 @@ public class ConcreteSpecializationEngineTests
     [Fact]
     public void CanEmitConcreteOverload_InternalConformer_DefersToCompilerRecovery()
     {
-        var module = BuildEmptyModule("XMLCoder");
-        module.InternalTypeNames = new HashSet<string> { "BoolBox", "XMLCoder.BoolBox" };
+        var module = BuildEmptyModule("MarkupCodec");
+        module.InternalTypeNames = new HashSet<string> { "BoolBox", "MarkupCodec.BoolBox" };
         var parent = CreateGenericStructDecl("Container", "T");
         parent.ModuleDecl = module;
 
@@ -3417,10 +3417,10 @@ public class ConcreteSpecializationEngineTests
         });
 
         var conformer = new ConcreteSpecializationEngine.ConcreteConformer(
-            "XMLCoder.BoolBox", "BoolBox");
+            "MarkupCodec.BoolBox", "BoolBox");
         var param = new ConcreteSpecializationEngine.SpecializableParam(
             parent.GenericParameters[0],
-            SwiftTypeName.FromModuleQualifiedName("XMLCoder.BoxProtocol"),
+            SwiftTypeName.FromModuleQualifiedName("MarkupCodec.BoxProtocol"),
             new List<ConcreteSpecializationEngine.ConcreteConformer> { conformer },
             IsParentGeneric: true);
 
@@ -3643,16 +3643,16 @@ public class ConcreteSpecializationEngineTests
     }
 
     [Theory]
-    [InlineData("XMLCoder.BoolBox")]
-    [InlineData("Swift.Array<XMLCoder.InternalElement>")]
+    [InlineData("MarkupCodec.BoolBox")]
+    [InlineData("Swift.Array<MarkupCodec.InternalElement>")]
     [InlineData("Swift.Array<OtherModule.InternalElement>")]
     public void PostProcessor_InternalConformerSpellings_ArePreservedForCompilerAttribution(string spelling)
     {
         var source = $"@_cdecl(\"SBW_CSM_probe\")\npublic func probe(_ p: UnsafeRawPointer) {{ _ = {spelling}.self }}\n";
         var result = SwiftWrapperPostProcessor.Process(
             source,
-            new HashSet<string> { "BoolBox", "InternalElement", "XMLCoder.BoolBox", "XMLCoder.InternalElement" },
-            currentModuleName: "XMLCoder");
+            new HashSet<string> { "BoolBox", "InternalElement", "MarkupCodec.BoolBox", "MarkupCodec.InternalElement" },
+            currentModuleName: "MarkupCodec");
 
         Assert.Equal(0, result.StrippedBlockCount);
         Assert.Contains(spelling, result.CleanedContent);

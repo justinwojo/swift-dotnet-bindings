@@ -352,7 +352,7 @@ public class ClosureParamTombstoneEmitterTests
     [Fact]
     public void Emit_Constructor_WithObjCRootedSuperclassWritesNativeHandleBaseChain()
     {
-        // Segment.ObjCBlockPlugin is ObjC-rooted, derives from ObjCEventPlugin, and has an
+        // A real-world analytics library's ObjCBlockPlugin is ObjC-rooted, derives from ObjCEventPlugin, and has an
         // unsupported closure initializer. Its base exposes NativeHandle/SwiftHandle
         // constructors, not the sentinel used by pure-Swift inheritance.
         var typeDatabase = CreateTypeDatabase();

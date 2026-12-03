@@ -13,7 +13,7 @@ aggregate remains blocked by unrelated rows**
 ## Authority and reproduction
 
 The historical row is recorded in
-`corpus-r4-swiftsoup-arrayslice.md`: ComplexModule failed generated C# compilation on
+`corpus-r4-html-parser-arrayslice.md`: ComplexModule failed generated C# compilation on
 unresolved `IAdditiveArithmetic` and `INumeric` (`CS0246`), RealModule passed, and the
 aggregate Numerics product consequently lacked ComplexModule.
 

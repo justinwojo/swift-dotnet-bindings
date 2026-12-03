@@ -379,7 +379,7 @@ public partial class ClosureAndExistentialEligibilityTests
         // that withCheckedContinuation can carry back, so an async -> Void closure has
         // nothing to resume with. This shape previously slipped past the async guard,
         // routed to the legacy escaping-closure path, and emitted an undeclared box
-        // (CS0103) plus a callback that discarded the returned Task — the YouTubePlayerKit
+        // (CS0103) plus a callback that discarded the returned Task — the real-world
         // OpenURLAction.init(handler:) regression. IsSupportedClosure must reject it so the
         // member is skipped (constructor) or tombstoned (method), never legacy-emitted.
         var closureTypeSpec = new ClosureTypeSpec(

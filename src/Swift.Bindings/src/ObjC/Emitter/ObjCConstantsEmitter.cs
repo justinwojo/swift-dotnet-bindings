@@ -90,7 +90,7 @@ internal static class ObjCConstantsEmitter
 
         // Seeded with the containing type's own name: a member spelled exactly like its enclosing
         // type is CS0542, and either naming path can land there (a symbol literally named
-        // `MLNConstants` in a module named `MLN` with no tag stripped, or one whose stripped
+        // `QRNConstants` in a module named `QRN` with no tag stripped, or one whose stripped
         // remainder reproduces the class name).
         var emittedNames = new HashSet<string>(StringComparer.Ordinal)
         {
@@ -193,13 +193,13 @@ internal static class ObjCConstantsEmitter
 
     /// <summary>
     /// Returns the uppercase module tag every constant in <paramref name="constants"/> shares
-    /// (<c>MLNShapeSourceOptionClustered</c>, <c>MLNOfflinePackErrorNotification</c> → <c>MLN</c>),
+    /// (<c>QRNShapeSourceOptionClustered</c>, <c>QRNOfflinePackErrorNotification</c> → <c>QRN</c>),
     /// or <see langword="null"/> when there is no such tag.
     /// <para/>
     /// Same conservative shape as the enum-case strip: it fires only when EVERY constant carries the
     /// tag, so one oddly-named constant leaves the whole module un-stripped rather than producing a
     /// half-renamed surface. The tag is taken from the constants themselves because the module name
-    /// does not carry it (a module named <c>Mapbox</c> prefixes its constants <c>MLN</c>).
+    /// does not carry it (a module named <c>Mapgrid</c> prefixes its constants <c>QRN</c>).
     /// </summary>
     internal static string? ResolveModuleTag(IReadOnlyList<ObjCConstantDecl> constants)
     {
@@ -220,8 +220,8 @@ internal static class ObjCConstantsEmitter
         }
 
         // Keep only the leading all-uppercase run: the tag is an acronym, and the common prefix can
-        // reach into a shared word (a module whose only constants are MLNShapeSourceOption* has
-        // "MLNShapeSourceOption" in common).
+        // reach into a shared word (a module whose only constants are QRNShapeSourceOption* has
+        // "QRNShapeSourceOption" in common).
         var run = 0;
         while (run < common.Length && common[run] is >= 'A' and <= 'Z')
             run++;
@@ -229,7 +229,7 @@ internal static class ObjCConstantsEmitter
             return null;
 
         // The last uppercase letter of the run starts the next PascalCase word when a lowercase
-        // letter follows it (FBSDKAppEventName → the run is "FBSDKA", the tag is "FBSDK").
+        // letter follows it (FXSDKAppEventName → the run is "FXSDKA", the tag is "FXSDK").
         if (run < common.Length && char.IsLower(common[run]))
             run--;
 

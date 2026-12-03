@@ -205,7 +205,7 @@ extension DependencyPoint {
     }
 
     /// Bug (e) sub-case e-1: two UNLABELED parameters on a cross-module struct-extension
-    /// method (SwiftDate's `arg0:` symptom — extending a Foundation type with unlabeled
+    /// method (a date library's `arg0:` symptom — extending a Foundation type with unlabeled
     /// params, reproduced here on the cross-module `DependencyPoint`). Pre-fix, the
     /// struct-receiver trampoline reconstructed the Swift call-site label straight from
     /// `ArgumentDecl.Name`, checking only for a literal `"_"` sentinel; an unlabeled
@@ -253,7 +253,7 @@ extension DependencyMagnitudeProviding {
 }
 
 /// Bug (e) sub-case e-2: a cross-module struct conforms to a protocol purely through
-/// its extension-default property, with no override (SwiftDate's `.calendar`/`.year`
+/// its extension-default property, with no override (a date library's `.calendar`/`.year`
 /// "invoked as a function" symptom). `ProtocolExtensionEmitter` synthesizes a getter
 /// MethodDecl for the extension-default property and marks it
 /// `IsExtensionPropertyGetter`; pre-fix, the cross-module struct trampoline always

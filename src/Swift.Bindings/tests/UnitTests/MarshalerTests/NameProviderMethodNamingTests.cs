@@ -141,16 +141,16 @@ public class NameProviderMethodNamingTests
     [Fact]
     public void IsSelfReturningMethod_SameModuleSiblingReturn_WithFluentMember_IsFluent()
     {
-        // SnapKit's `equalToSuperview()` on ConstraintMakerRelatable returns a *sibling* builder
-        // type in the same module (ConstraintMakerEditable) that ITSELF chains further (its own
+        // A layout DSL's `equalToSuperview()` on AnchorMakerRelatable returns a *sibling* builder
+        // type in the same module (AnchorMakerEditable) that ITSELF chains further (its own
         // methods return same-module builder types). It's a builder continuation, not a getter —
         // detected as self-returning so the noun→Get policy does not fire.
         var editable = BuildTypeWithMemberReturns(
-            "SnapKit", "ConstraintMakerEditable",
-            new NamedTypeSpec("SnapKit.ConstraintMakerRelatable")); // chains onward → builder family
+            "LayoutDSL", "AnchorMakerEditable",
+            new NamedTypeSpec("LayoutDSL.AnchorMakerRelatable")); // chains onward → builder family
         var method = BuildInstanceMethodReturning(
-            "SnapKit", "ConstraintMakerRelatable",
-            new NamedTypeSpec("SnapKit.ConstraintMakerEditable"),
+            "LayoutDSL", "AnchorMakerRelatable",
+            new NamedTypeSpec("LayoutDSL.AnchorMakerEditable"),
             registeredReturnTypes: new[] { editable });
         Assert.True(MethodEnvironment.IsSelfReturningMethod(method));
     }
@@ -203,8 +203,8 @@ public class NameProviderMethodNamingTests
     {
         // Regression: the pre-existing exact-parent self-return still counts as fluent.
         var method = BuildInstanceMethodReturning(
-            "SnapKit", "ConstraintMaker",
-            new NamedTypeSpec("SnapKit.ConstraintMaker"));
+            "LayoutDSL", "AnchorMaker",
+            new NamedTypeSpec("LayoutDSL.AnchorMaker"));
         Assert.True(MethodEnvironment.IsSelfReturningMethod(method));
     }
 
@@ -213,7 +213,7 @@ public class NameProviderMethodNamingTests
     {
         // `count() -> Swift.Int` returns a foreign-module value type → still a getter (keeps Get).
         var method = BuildInstanceMethodReturning(
-            "SnapKit", "ConstraintMakerRelatable",
+            "LayoutDSL", "AnchorMakerRelatable",
             new NamedTypeSpec("Swift.Int"));
         Assert.False(MethodEnvironment.IsSelfReturningMethod(method));
     }
@@ -224,7 +224,7 @@ public class NameProviderMethodNamingTests
         // A method returning its own generic parameter (`-> T`, unqualified) is not a
         // module-qualified nominal — FromTypeSpec throws and it is treated as non-fluent.
         var method = BuildInstanceMethodReturning(
-            "SnapKit", "Builder",
+            "LayoutDSL", "Builder",
             new NamedTypeSpec("T"));
         Assert.False(MethodEnvironment.IsSelfReturningMethod(method));
     }
@@ -234,7 +234,7 @@ public class NameProviderMethodNamingTests
     {
         // `boxedHandler() -> Box<Handler>` returns a same-module *generic* container — a
         // value-producing getter, not a builder continuation. Generic returns are excluded so
-        // the noun→Get policy still fires (GetBoxedHandler), unlike SnapKit's non-generic sibling.
+        // the noun→Get policy still fires (GetBoxedHandler), unlike the layout DSL's non-generic sibling.
         var box = new NamedTypeSpec("TestModule.Box");
         box.GenericParameters.Add(new NamedTypeSpec("TestModule.Handler"));
         var method = BuildInstanceMethodReturning("TestModule", "Loader", box);

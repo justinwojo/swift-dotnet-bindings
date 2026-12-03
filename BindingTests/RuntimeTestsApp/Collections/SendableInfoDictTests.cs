@@ -11,9 +11,9 @@ namespace RuntimeTestsApp.Collections;
 /// value case. <c>any Sendable</c> filters to zero non-marker protocols, so its ABI container is
 /// the zero-witness-table <c>ExistentialContainer0</c>, identical to bare <c>Any</c>; the value
 /// projects to <c>object</c> and round-trips through <c>ExistentialContainer0.Box/Unbox</c>.
-/// Mirrors Nuke's cross-library <c>ImageContainer.userInfo</c> / <c>ImageRequest.userInfo</c>
-/// (<c>[UserInfoKey: any Sendable]</c>): a String-keyed form isolates the existential value and a
-/// custom-Hashable-struct-keyed form (faithful to Nuke's <c>UserInfoKey</c>) exercises the same
+/// Mirrors a cross-library <c>userInfo</c> property on an image-loading library's container and
+/// request types (<c>[UserInfoKey: any Sendable]</c>): a String-keyed form isolates the existential
+/// value and a custom-Hashable-struct-keyed form (faithful to that library's <c>UserInfoKey</c>) exercises the same
 /// value projection with a non-String key. Sibling of <see cref="DictionaryAnyTests"/> (bare Any).
 /// </summary>
 public class SendableInfoDictTests : TestBase
@@ -90,7 +90,7 @@ public class SendableInfoDictTests : TestBase
 
     #endregion
 
-    #region Custom-Hashable-struct-keyed [SendableInfoKey: any Sendable] (faithful Nuke UserInfoKey)
+    #region Custom-Hashable-struct-keyed [SendableInfoKey: any Sendable] (faithful to an image-loading library's UserInfoKey)
 
     public void TestSendableInfoStructKeyedSetAndRead()
     {

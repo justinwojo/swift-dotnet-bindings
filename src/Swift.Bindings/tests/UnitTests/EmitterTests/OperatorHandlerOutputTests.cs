@@ -1510,7 +1510,7 @@ public class OperatorHandlerOutputTests
     [Fact]
     public void EmitOperator_ClassReturn_DirectPath_MarshalsFromSwift()
     {
-        // Regression (Macaw/SwiftDate "operator-return CS0029"): an operator on an open class
+        // Regression (the "operator-return CS0029" family seen in real-world graphics and date libraries): an operator on an open class
         // returning a Swift class takes the DIRECT-call branch — a class pointer comes back in x0,
         // not via indirect result — so the P/Invoke yields a raw IntPtr. The result MUST be wrapped
         // in SwiftMarshal.MarshalFromSwift<T> or the operator (which declares the projected class)

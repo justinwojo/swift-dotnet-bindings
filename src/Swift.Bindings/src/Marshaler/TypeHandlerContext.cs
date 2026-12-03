@@ -31,7 +31,7 @@ namespace BindingsGeneration
     /// <para>
     /// <see cref="EnumPropertyRenames"/> is a <b>property-only</b> rename channel, deliberately
     /// separate from <see cref="PropertyRenames"/>. An enum whose computed property shares a Swift
-    /// identifier with one of its associated-value cases (e.g. Facebook's
+    /// identifier with one of its associated-value cases (e.g. a social-sharing SDK's
     /// <c>SharePhoto.Source.image</c> property + <c>.image</c> case) projects both to the same C#
     /// name; the property side is disambiguated with a <c>Value</c> suffix
     /// (<c>Image</c> → <c>ImageValue</c>). This must NOT ride on <see cref="PropertyRenames"/>,

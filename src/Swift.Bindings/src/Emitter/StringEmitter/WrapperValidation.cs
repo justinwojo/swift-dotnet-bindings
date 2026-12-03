@@ -2300,7 +2300,7 @@ public static class WrapperValidation
         // All struct constructors need @_cdecl wrappers because:
         // 1. Frozen structs: Larger ones use SwiftIndirectResult to return the constructed value,
         //    and Mono JIT can't handle CallConvSwift + SwiftIndirectResult → jit-info.c:918
-        //    assertion (e.g., URLEncoding(destination:arrayEncoding:boolEncoding:)).
+        //    assertion (e.g., a three-parameter struct init taking two enums and a destination).
         //    Even smaller frozen struct constructors with MarshalAs parameters (bool, enum)
         //    crash on Mono with CallConvSwift.
         // 2. Non-frozen structs: Also use SwiftIndirectResult (always passed indirectly),

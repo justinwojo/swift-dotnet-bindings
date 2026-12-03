@@ -679,7 +679,7 @@ namespace BindingsGeneration
                 decl.DependencyProtocols = dependencyProtocols;
                 // Thread the bound module's swiftinterface path so EmitSwiftImports can
                 // intersect DependencyModuleNames with the real textual imports — without
-                // this, the wrapper emits `import absl/grpc/...` for every sibling passed
+                // this, the wrapper emits an `import` of every C++-only sibling passed
                 // via --framework-dependency, even when the bound source never uses them.
                 if (!string.IsNullOrWhiteSpace(swiftInterfacePath) && File.Exists(swiftInterfacePath))
                     decl.SwiftInterfacePath = swiftInterfacePath;
@@ -762,9 +762,9 @@ namespace BindingsGeneration
 
                 // Detect dep-module/type name collisions: a --framework-dependency whose
                 // module name is also the name of a public type or @interface that the
-                // dependency exports (e.g., GTMSessionFetcher.xcframework's GTMSessionFetcher
-                // ObjC class collides with module GTMSessionFetcher when GTMAppAuth's
-                // swiftinterface writes `GTMSessionFetcher.GTMSessionFetcherServiceProtocol`).
+                // dependency exports (e.g., SessionFetcher.xcframework's SessionFetcher
+                // ObjC class collides with module SessionFetcher when AuthKit's
+                // swiftinterface writes `SessionFetcher.SessionFetcherServiceProtocol`).
                 // The detection result feeds SwiftWrapperCompiler.PrecompileCollidingModule
                 // via the caller, which patches the bound interface to strip the
                 // `<DepModule>.` qualifier and compiles a shadow binary swiftmodule.
@@ -2251,7 +2251,7 @@ namespace BindingsGeneration
             // --framework-dependency, so DepModuleCollisionDetector cannot run there and
             // wrapper-context.json carries empty lists. Re-run detection here using the
             // resolvedDeps available in wrapper-only mode so dep-module/type collisions
-            // (e.g., GTMSessionFetcher class colliding with module GTMSessionFetcher) are
+            // (e.g., SessionFetcher class colliding with module SessionFetcher) are
             // patched before swiftc imports them. A reused output directory may carry a
             // stale wrapper-context.json from a prior generation with different deps; drop
             // any stored entries that don't match a currently resolved dep module.

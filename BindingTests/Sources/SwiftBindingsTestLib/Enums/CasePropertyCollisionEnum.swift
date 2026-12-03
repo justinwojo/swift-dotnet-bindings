@@ -6,7 +6,7 @@ import Foundation
 // MARK: - Enum case / computed-property name collision (FB-1 regression coverage)
 
 /// A Swift enum may legally declare an associated-value case *and* a computed property that
-/// share the same identifier. This is exactly the shape of Facebook's `SharePhoto.Source`
+/// share the same identifier. This is exactly the shape of a social-sharing SDK's `SharePhoto.Source`
 /// (`.image`/`.url`/`.asset` cases alongside `image`/`url`/`asset` accessors): both the case
 /// constructor and the property project to the same C# name, and the property used to be dropped
 /// entirely as a `DuplicateSignature`.

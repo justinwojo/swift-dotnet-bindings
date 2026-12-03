@@ -369,12 +369,12 @@ namespace BindingsGeneration
 
                 // Pre-compile colliding module(s) for simulator slice. The shadow .swiftmodule
                 // is keyed on bound module + target triple, so EVERY collision (bound-module
-                // EC-1, dep-module collisions like GTMAppAuth→GTMSessionFetcher, and XCTest)
+                // EC-1, dep-module collisions like AuthKit→SessionFetcher, and XCTest)
                 // must be patched in a SINGLE call — separate calls would overwrite each
                 // other's binary and silently drop all but the last collision's regex.
                 // The precompile also needs the SAME -F dependency search paths that the
                 // final swiftc invocation gets: the patched .swiftinterface still references
-                // sibling modules (e.g. GTMSessionFetcher imports GTMAppAuth), and without
+                // sibling modules (e.g. SessionFetcher imports AuthKit), and without
                 // their framework paths swift-frontend bails with "no such module …",
                 // returns null, and the final wrapper compile re-hits the collision.
                 var simEffectiveSearchPaths = primaryAdditionalSearchPaths != null
@@ -3271,7 +3271,7 @@ namespace BindingsGeneration
         /// interface from the shadow so swiftc binds against the binary.</item>
         /// <item><b>Private interface sanitization:</b> when the source swiftmodule dir contains
         /// a <c>*.private.swiftinterface</c>, swiftc parses BOTH public and private interfaces
-        /// during module materialization. A malformed private interface (e.g., GTMAppAuth's,
+        /// during module materialization. A malformed private interface (e.g., an auth library's,
         /// which references a class-shadowed module name) kills the load even though the
         /// wrapper never uses <c>@_spi import</c>. We copy only the public interface into the
         /// shadow so swiftc never sees the private one.</item>

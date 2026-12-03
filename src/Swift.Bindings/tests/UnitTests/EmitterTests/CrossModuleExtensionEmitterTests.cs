@@ -1090,7 +1090,7 @@ public class CrossModuleExtensionEmitterTests
     #region Emit / EmitStruct: absent-Apple surface ingress withdrawal
 
     // A cross-module extension whose signature references an Apple-framework type absent from the
-    // .NET binding surface (e.g. SwiftDate's `Date.dateAtStartOf(_: Calendar.Component)`, whose
+    // .NET binding surface (e.g. a date library's `Date.dateAtStartOf(_: Calendar.Component)`, whose
     // Foundation.Calendar.Component flattens to a phantom Foundation.CalendarComponent). The coarse
     // ClassifyParameterType classifier treats any Foundation type as a marshalable ObjC-class
     // pointer, so pre-fix the emitter printed a `Foundation.CalendarComponent` parameter reference
@@ -2952,7 +2952,7 @@ public class CrossModuleExtensionEmitterTests
     }
 
     // An instance method returning void with a single parameter typed as the absent Apple type.
-    // Mirrors the shape of SwiftDate's Date.dateAtStartOf(_: Calendar.Component) extension.
+    // Mirrors the shape of a date library's Date.dateAtStartOf(_: Calendar.Component) extension.
     private static MethodDecl CreateMethodWithAbsentAppleParam(string name, string ownerModule, TypeDecl parentDecl)
     {
         var ownerModuleDecl = EmitterTestHelpers.CreateEmptyModule(ownerModule);
