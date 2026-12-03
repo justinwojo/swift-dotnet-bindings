@@ -1,5 +1,5 @@
 {
-  "git_sha": "da79060b5",
+  "git_sha": "f71a3f25b",
   "entries": [
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
@@ -18,6 +18,36 @@
       "marker": "ObsoleteSB0001",
       "reason": "No @_cdecl wrapper or native thunk available (the method declares its own generic parameters, which have no C-callable ABI). P/Invoke calling convention may not match Swift ABI",
       "count": 20
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027AliasedCodableBox.encode\u0027 \u2014 synthesized Codable member pruned by design (Synthesized Codable member (Encoder/Decoder are unresolvable existential protocols).)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027AliasedCodableBox.init\u0027 \u2014 synthesized Codable member pruned by design (Synthesized Codable member (Encoder/Decoder are unresolvable existential protocols).)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027AliasedConditionalBox.encode\u0027 \u2014 synthesized Codable member pruned by design (Synthesized Codable member (Encoder/Decoder are unresolvable existential protocols).)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027AliasedStoredBox.encode\u0027 \u2014 synthesized Codable member pruned by design (Synthesized Codable member (Encoder/Decoder are unresolvable existential protocols).)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027AliasedStoredBox.init\u0027 \u2014 synthesized Codable member pruned by design (Synthesized Codable member (Encoder/Decoder are unresolvable existential protocols).)",
+      "count": 1
     },
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
@@ -238,6 +268,18 @@
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
+      "reason": "method \u0027CodingTrackedValue.encode\u0027 \u2014 synthesized Codable member pruned by design (Synthesized Codable member (Encoder/Decoder are unresolvable existential protocols).)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027CodingTrackedValue.init\u0027 \u2014 synthesized Codable member pruned by design (Synthesized Codable member (Encoder/Decoder are unresolvable existential protocols).)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
       "reason": "method \u0027CompletionOrdinaryShapes.report\u0027 \u2014 closure signature not yet supported (Closure parameter passes \u0027any Swift.Error\u0027 by value in registers, a lowering the direct callback does not model.)",
       "count": 1
     },
@@ -245,6 +287,18 @@
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
       "reason": "method \u0027CompletionOrdinaryShapes.reportThrowing\u0027 \u2014 closure signature not yet supported (Closure parameter passes \u0027any Swift.Error\u0027 by value in registers, a lowering the direct callback does not model.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027ConditionalBox.encode\u0027 \u2014 synthesized Codable member pruned by design (Synthesized Codable member (Encoder/Decoder are unresolvable existential protocols).)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027ConditionalBox.init\u0027 \u2014 synthesized Codable member pruned by design (Synthesized Codable member (Encoder/Decoder are unresolvable existential protocols).)",
       "count": 1
     },
     {
@@ -682,6 +736,12 @@
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
+      "reason": "method \u0027PinnedCellReader.read\u0027 \u2014 C# signature collides with another member",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
       "reason": "method \u0027PinnedTransition.init\u0027 \u2014 NonBlittableCallConvSwift (generic-type constructor inadmissible for open dispatch (CSM emits concrete forms))",
       "count": 1
     },
@@ -695,6 +755,12 @@
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
       "reason": "method \u0027PlainPinnedQuery.tripled\u0027 \u2014 parameter or return type not yet supported (Constrained-extension method \u0027tripled\u0027 on generic type \u0027PlainPinnedQuery\u0027 is out of scope for ConstrainedExtensionEmitter (initial scope: zero-argument sync non-throwing public methods). Method has parameters, async/throws, or non-public visibility.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027PrimitivePinLabeledBox.labeledTwice\u0027 \u2014 generic constraint could not be satisfied (Constrained-extension method \u0027labeledTwice\u0027 is withheld on PrimitivePinLabeledBox\u003CInt\u003E: nint does not satisfy the constraints of the parent\u0027s generic parameter, so no closed-generic extension method can take it.)",
       "count": 1
     },
     {
@@ -953,6 +1019,30 @@
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
       "reason": "method \u0027TypeFactory.init\u0027 \u2014 parameter or return type not yet supported (unsupported placeholder type in constructor)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027UnconditionalBox.encode\u0027 \u2014 synthesized Codable member pruned by design (Synthesized Codable member (Encoder/Decoder are unresolvable existential protocols).)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027UnconditionalBox.init\u0027 \u2014 synthesized Codable member pruned by design (Synthesized Codable member (Encoder/Decoder are unresolvable existential protocols).)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027UnconditionalTally.encode\u0027 \u2014 synthesized Codable member pruned by design (Synthesized Codable member (Encoder/Decoder are unresolvable existential protocols).)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "method \u0027UnconditionalTally.init\u0027 \u2014 synthesized Codable member pruned by design (Synthesized Codable member (Encoder/Decoder are unresolvable existential protocols).)",
       "count": 1
     },
     {
@@ -1546,6 +1636,30 @@
     {
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
+      "reason": "property \u0027InternalSingletonBridgeTheme.shared\u0027 \u2014 ModuleInternal (Internal property suppressed from bindings.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "property \u0027KeywordShelf.init\u0027 \u2014 type not exported in the module\u0027s public ABI (Single-specialization constrained-extension property \u0027init\u0027 on generic type \u0027KeywordShelf\u0027 is suppressed at the open-generic class level; emitted as a closed-generic extension method via ConstrainedExtensionEmitter.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "property \u0027KeywordShelf.item\u0027 \u2014 parameter or return type not yet supported (on KeywordShelf\u003CKeywordShelfItem\u003E: unsupported return type)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "property \u0027KeywordShelf.repeat\u0027 \u2014 type not exported in the module\u0027s public ABI (Single-specialization constrained-extension property \u0027repeat\u0027 on generic type \u0027KeywordShelf\u0027 is suppressed at the open-generic class level; emitted as a closed-generic extension method via ConstrainedExtensionEmitter.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
       "reason": "property \u0027LabelOnlyFrozenToken.tracked\u0027 \u2014 ModuleInternal (Internal property suppressed from bindings.)",
       "count": 1
     },
@@ -1553,6 +1667,12 @@
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
       "reason": "property \u0027LibraryResponse.items\u0027 \u2014 type could not be resolved to a concrete projection (Property type resolved to AnyType (SwiftBindingsTestLib.TypedBag\u003CSwift.AnyType\u003E).)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "property \u0027MainActorBridgeTheme.hiddenAccent\u0027 \u2014 ModuleInternal (Internal property suppressed from bindings.)",
       "count": 1
     },
     {
@@ -1697,6 +1817,30 @@
       "source": "BindingTests/output/SwiftBindingsTestLib.cs",
       "marker": "Unsupported",
       "reason": "property \u0027PoptOptionsValue.onProgressDelegate\u0027 \u2014 generic constraint could not be satisfied (Bound generic contains type argument that cannot satisfy C# ISwiftObject constraint.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "property \u0027PrimitivePinBox.caption\u0027 \u2014 type not exported in the module\u0027s public ABI (Single-specialization constrained-extension property \u0027caption\u0027 on generic type \u0027PrimitivePinBox\u0027 is suppressed at the open-generic class level; emitted as a closed-generic extension method via ConstrainedExtensionEmitter.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "property \u0027PrimitivePinBox.tripled\u0027 \u2014 type not exported in the module\u0027s public ABI (Single-specialization constrained-extension property \u0027tripled\u0027 on generic type \u0027PrimitivePinBox\u0027 is suppressed at the open-generic class level; emitted as a closed-generic extension method via ConstrainedExtensionEmitter.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "property \u0027PrimitivePinEquatableBox.doubledRaw\u0027 \u2014 type not exported in the module\u0027s public ABI (Single-specialization constrained-extension property \u0027doubledRaw\u0027 on generic type \u0027PrimitivePinEquatableBox\u0027 is suppressed at the open-generic class level; emitted as a closed-generic extension method via ConstrainedExtensionEmitter.)",
+      "count": 1
+    },
+    {
+      "source": "BindingTests/output/SwiftBindingsTestLib.cs",
+      "marker": "Unsupported",
+      "reason": "property \u0027PrimitivePinLabeledBox.labeledRaw\u0027 \u2014 generic constraint could not be satisfied (Constrained-extension property \u0027labeledRaw\u0027 is withheld on PrimitivePinLabeledBox\u003CInt\u003E: nint does not satisfy the constraints of the parent\u0027s generic parameter, so no closed-generic extension method can take it.)",
       "count": 1
     },
     {

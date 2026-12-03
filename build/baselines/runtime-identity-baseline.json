@@ -1,8 +1,8 @@
 {
-  "git_sha": "22dc6780e",
+  "git_sha": "f71a3f25b",
   "platforms": {
     "simulator": {
-      "pass_count": 4684,
+      "pass_count": 4779,
       "skips": [
         {
           "class": "AsyncClosureTests",
