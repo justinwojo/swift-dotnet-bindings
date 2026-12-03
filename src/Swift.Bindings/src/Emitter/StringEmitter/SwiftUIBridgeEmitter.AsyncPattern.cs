@@ -1170,7 +1170,7 @@ public static partial class SwiftUIBridgeEmitter
         sb.AppendLine($"    public sealed class {info.Identifier}Session : IDisposable");
         sb.AppendLine("    {");
         sb.AppendLine("        private IntPtr _handle;");
-        sb.AppendLine("        private bool _disposed;");
+        EmitSessionDisposeState(sb);
         sb.AppendLine("        private GCHandle _stateHandle;");
         sb.AppendLine();
         sb.AppendLine($"        internal {info.Identifier}Session(IntPtr handle) => _handle = handle;");
@@ -1326,8 +1326,7 @@ public static partial class SwiftUIBridgeEmitter
         sb.AppendLine();
         sb.AppendLine("        private unsafe void Dispose(bool disposing)");
         sb.AppendLine("        {");
-        sb.AppendLine("            if (_disposed) return;");
-        sb.AppendLine("            _disposed = true;");
+        sb.AppendLine($"            {SessionDisposeClaim}");
         sb.AppendLine();
         sb.AppendLine("            // Transfer GCHandle disposal to Swift: pack the state handle (if any) into");
         sb.AppendLine("            // a native buffer and let the Swift _Free wrapper invoke our post-release");

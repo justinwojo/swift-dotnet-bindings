@@ -14,9 +14,9 @@ namespace RuntimeTestsApp.Protocols;
 /// <item>Subclass case — refined return is a subclass of the base return.
 /// Generator emits a real cast forwarder; calling through the base interface
 /// dispatches to the refined method and returns the up-cast instance.</item>
-/// <item>Sibling case — refined and base returns are unrelated classes.
-/// Generator emits a throwing <c>NotSupportedException</c> stub; calling through
-/// the base interface throws.</item>
+/// <item>Sibling case — refined and base returns are unrelated classes, so no cast
+/// exists. The base slot reaches the base protocol's own witness through the base
+/// protocol's proxy over the same value (it used to throw NotSupportedException).</item>
 /// </list>
 /// </summary>
 public class RefinedReturnProtocolTests : TestBase
@@ -50,7 +50,7 @@ public class RefinedReturnProtocolTests : TestBase
 
     #endregion
 
-    #region Sibling case — throwing NotSupportedException stub
+    #region Sibling case — the base slot reaches the base witness
 
     public void TestSiblingCase_RefinedSlot_ReturnsSiblingInstance()
     {
@@ -60,16 +60,16 @@ public class RefinedReturnProtocolTests : TestBase
         AssertEqual("prop-1", refined.PropertyName.ToString(), "refined.PropertyName");
     }
 
-    public void TestSiblingCase_BaseSlot_ThrowsNotSupportedException()
+    public void TestSiblingCase_BaseSlot_ReachesTheBaseWitness()
     {
         var existential = TestLibFunctions.GetCrtMakePropertyExistential();
         ICRTColumnProvider baseRef = existential;
-        // Base slot is satisfied by the throwing-stub forwarder:
-        //   CRTColumnLike ICRTColumnProvider.MakeColumn() => throw new NotSupportedException(
-        //       "Refined return type ('CRTPropertyLike') is not assignable to 'CRTColumnLike'. Use ICRTPropertyProvider (the refined protocol) instead.");
-        AssertThrows<NotSupportedException>(
-            () => baseRef.MakeColumn(),
-            "base slot throws NotSupportedException for sibling-class refinement");
+        // CRTPropertyImpl implements both overloads; the base slot must run the one that returns
+        // CRTColumnLike, through CRTColumnProvider's witness table.
+        var column = baseRef.MakeColumn();
+        AssertNotNull(column, "base slot returns the base witness's instance");
+        AssertEqual("col-via-base", column.ColumnName.ToString(), "base slot ran the base overload");
+        (existential as IDisposable)?.Dispose();
     }
 
     #endregion

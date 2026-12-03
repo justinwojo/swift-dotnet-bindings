@@ -189,6 +189,57 @@ public static class SwiftProtocolRegistry
     }
 
     /// <summary>
+    /// Returns the single-protocol <c>any <typeparamref name="TProtocol"/></c> view of one member of
+    /// a protocol composition (<c>any A &amp; B &amp; …</c>): the composition's value, unchanged and still
+    /// owned by the composition's container, beside <typeparamref name="TProtocol"/>'s witness table
+    /// for the value's dynamic type. Generated composition proxies answer each member through the
+    /// member protocol's proxy over this view.
+    /// </summary>
+    /// <remarks>
+    /// The witness table is looked up from the dynamic type with <c>swift_conformsToProtocol</c>
+    /// rather than read from the composition's table words, whose order is Swift's canonical
+    /// protocol order and not the order of the C# interface's bases. Only the opaque layout is
+    /// supported: a composition with a class-bound member is a class existential, which no
+    /// <see cref="IExistentialContainer"/> of this runtime describes.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">
+    /// <typeparamref name="TProtocol"/> has no registered descriptor, is class-bound or Objective-C,
+    /// the container holds no value, or the value's dynamic type does not conform to it.
+    /// </exception>
+    public static ExistentialContainer1 CompositionMember<TProtocol, TContainer>(TContainer composition)
+        where TProtocol : class
+        where TContainer : struct, IExistentialContainer
+    {
+        var target = typeof(TProtocol);
+        if (!TryLookup(s_byInterface, target, out var destination))
+            throw CompositionRefusal(target, "the binding registered no protocol descriptor for it");
+        if (destination.IsObjC || destination.IsClassBound)
+            throw CompositionRefusal(target, "it is class-bound, and the composition holds its value in the opaque layout");
+        var descriptor = destination.Descriptor.Value;
+        if (descriptor is null)
+            throw CompositionRefusal(target, "its protocol descriptor could not be loaded");
+        var dynamicType = composition.ObjectMetadata;
+        if (!dynamicType.IsValid)
+            throw CompositionRefusal(target, "the composition holds no value");
+        if (!SwiftConformance.TryGetWitnessTable(dynamicType, descriptor.Value, out var witnessTable) || witnessTable is null)
+            throw CompositionRefusal(target, "the value's dynamic type does not conform to it");
+
+        var member = new ExistentialContainer1
+        {
+            Payload0 = composition.Payload0,
+            Payload1 = composition.Payload1,
+            Payload2 = composition.Payload2,
+            ObjectMetadata = dynamicType,
+        };
+        member[0] = witnessTable.Value.Handle;
+        return member;
+    }
+
+    private static InvalidOperationException CompositionRefusal(Type target, string reason) =>
+        new($"A Swift protocol composition cannot answer {target.FullName}'s members: {reason}, " +
+            $"so its witness table for {target.Name} is unknown.");
+
+    /// <summary>
     /// Whether <paramref name="proxyType"/> is the registered proxy of a class-bound or
     /// Objective-C protocol, whose container holds the instance in <c>Payload0</c>.
     /// </summary>

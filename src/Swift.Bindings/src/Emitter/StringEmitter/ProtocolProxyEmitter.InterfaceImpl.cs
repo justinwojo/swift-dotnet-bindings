@@ -281,6 +281,8 @@ public partial class ProtocolProxyEmitter
     private const string InheritedStubMessage =
         "This inherited protocol member must be dispatched through the parent protocol proxy; it always throws on this type.";
 
+    private const string InheritedStubThrowText = "Inherited protocol member — dispatch via parent protocol proxy.";
+
     private static void EmitAlwaysThrowingStubDiagnostics(CSharpWriter writer, string message)
     {
         writer.WriteLine($"[Obsolete(\"{UnsupportedSwiftTypeSupport.EscapeStringLiteral(message)}\")]");
@@ -484,6 +486,27 @@ public partial class ProtocolProxyEmitter
         writer.WriteLine();
         writer.WriteLine("// Inherited protocol interface implementations (forwarded through the declaring protocol's proxy)");
 
+        EmitAncestorMemberImplementations(writer, inheritedProtocolDecls, moduleDecl, protocolDecl,
+            (ancestor, index) => TryEmitInheritedView(writer, protocolDecl, ancestor, index),
+            emittedMembers, emittedCSharpKeys, emittedCSharpPropertyNames);
+    }
+
+    /// <summary>
+    /// Emits the members of <paramref name="directParents"/> and of every protocol they inherit,
+    /// each forwarded through the view <paramref name="tryEmitView"/> emits for its declaring
+    /// protocol, or a throwing stub when it emits none. Shared by a child proxy (whose C# interface
+    /// inherits its parents') and a composition proxy (whose interface inherits every member's).
+    /// <paramref name="proxiedProto"/> is the protocol the class proxies, or null for a composition,
+    /// whose forwarders take the declaring protocol's availability.
+    /// </summary>
+    private void EmitAncestorMemberImplementations(
+        CSharpWriter writer, IReadOnlyList<ProtocolDecl> directParents, ModuleDecl moduleDecl, ProtocolDecl? proxiedProto,
+        Func<ProtocolDecl, int, InheritedView?> tryEmitView,
+        HashSet<string> emittedMembers, Dictionary<string, MethodDecl> emittedCSharpKeys,
+        HashSet<string> emittedCSharpPropertyNames,
+        string stubMessage = InheritedStubMessage, string stubThrowText = InheritedStubThrowText)
+    {
+
         // Tracks already-emitted explicit-interface impls so the covariant-return forwarder
         // doesn't double-write the same `Interface.Method(params)` line. Multiple inheritance
         // paths from the proxy class to the same base interface (common in WCDB's overlapping
@@ -495,7 +518,7 @@ public partial class ProtocolProxyEmitter
         // Recursively collect inherited protocols (walk the chain)
         var allInherited = new List<ProtocolDecl>();
         var visited = new HashSet<string>();
-        var queue = new Queue<ProtocolDecl>(inheritedProtocolDecls);
+        var queue = new Queue<ProtocolDecl>(directParents);
         while (queue.Count > 0)
         {
             var current = queue.Dequeue();
@@ -543,13 +566,17 @@ public partial class ProtocolProxyEmitter
         // still get stubs here.
         var inheritedGateEvaluator = new MemberGateEvaluator(_typeDatabase);
         var inheritedViewIndex = 0;
+        // The ancestor whose member first claimed each projected key in this walk. A key the walk
+        // finds already claimed but not here is one of the proxied protocol's own members.
+        var keyOwners = new Dictionary<string, ProtocolDecl>(StringComparer.Ordinal);
 
         foreach (var inheritedProto in allInherited)
         {
             // The ancestor's own proxy answers its members; null keeps the throwing stubs.
-            var view = TryEmitInheritedView(writer, protocolDecl, inheritedProto, inheritedViewIndex);
+            var view = tryEmitView(inheritedProto, inheritedViewIndex);
             if (view != null)
                 inheritedViewIndex++;
+            var forwardingProto = proxiedProto ?? inheritedProto;
 
             // Emit inherited property stubs
             foreach (var property in inheritedProto.Properties)
@@ -561,9 +588,9 @@ public partial class ProtocolProxyEmitter
                 if (!emittedMembers.Add($"property:{property.Name}"))
                     continue;
                 if (view != null)
-                    EmitInheritedPropertyForwarder(writer, property, protocolDecl, view);
+                    EmitInheritedPropertyForwarder(writer, property, forwardingProto, view);
                 else
-                    EmitInheritedPropertyStub(writer, property);
+                    EmitInheritedPropertyStub(writer, property, stubMessage, stubThrowText);
                 // Track inherited property names so inherited methods with the same name
                 // get renamed (e.g., RichText property + RichText(range) method collision).
                 emittedCSharpPropertyNames.Add(NameProvider.GetPropertyName(property));
@@ -585,13 +612,33 @@ public partial class ProtocolProxyEmitter
                     .Where(p => !inheritedGateEvaluator.EvaluateProperty(p, inheritedProto.ModuleDecl, inheritedProto).IsSkipped)
                     .Select(p => NameProvider.GetPropertyName(p)));
 
+            // The signature keys this ancestor's own interface reserved, in declaration order. Its
+            // interface keeps the first requirement of each raw signature (return left out) and of
+            // each projected C# signature, and drops every later one as a duplicate, so a later
+            // requirement overloaded by return alone (`metric() -> Int32` beside `metric()`) has no
+            // slot here, whatever C# name it would project to. A forwarder for it would call a
+            // member the interface never declared.
+            var interfaceRawKeys = new HashSet<string>(StringComparer.Ordinal);
+            var interfaceProjectedKeys = new HashSet<string>(StringComparer.Ordinal);
+
             // Emit inherited method stubs
             foreach (var method in inheritedProto.Methods)
             {
-                if (method.IsConstructor || method.MethodType == MethodType.Static)
+                if (method.IsConstructor)
+                    continue;
+                if (method.MethodType == MethodType.Static)
+                {
+                    // A static requirement reserves its keys in the interface like any other.
+                    interfaceRawKeys.Add(ProtocolSignatureHelper.GetMethodSignatureKey(method, _typeDatabase, inheritedProto));
+                    interfaceProjectedKeys.Add(ProtocolSignatureHelper.GetProjectedCSharpMethodKey(method, _typeDatabase, inheritedProto));
+                    continue;
+                }
+                if (!interfaceRawKeys.Add(ProtocolMethodDisambiguator.EffectiveRawKey(method, inheritedProto, _typeDatabase))
+                    || !interfaceProjectedKeys.Add(ProtocolMethodDisambiguator.EffectiveProjectedKey(method, inheritedProto, _typeDatabase, propertyNames: null)))
                     continue;
                 // Same membership mirror as the property loop above: a hard-gate-skipped method
-                // never made the ancestor's interface, so it must not be stubbed here.
+                // never made the ancestor's interface, so it must not be stubbed here. The interface
+                // reserves the method's keys before it applies the gate, and so does this walk.
                 if (inheritedGateEvaluator.EvaluateMethod(method, inheritedProto.ModuleDecl, inheritedProto).IsSkipped)
                     continue;
 
@@ -609,21 +656,72 @@ public partial class ProtocolProxyEmitter
                         && EveryProtocolEmitter.GetMethodKey(existingMethod) != EveryProtocolEmitter.GetMethodKey(method))
                     {
                         if (emittedExplicitImplSignatures.Add($"{view.InterfaceType}.{projectedKey}"))
-                            EmitInheritedMethodStub(writer, method, inheritedProto, inheritedOwnPropertyNames, protocolDecl, view, explicitInterface: true);
+                            EmitInheritedMethodStub(writer, method, inheritedProto, inheritedOwnPropertyNames, forwardingProto, view, explicitInterface: true);
                         continue;
                     }
-                    // Same C# overload key already emitted. If the inherited base method's
-                    // projected return type differs from the already-emitted (refined) one,
-                    // this is a covariant-return shadowing case (CS0738). Emit an explicit
-                    // interface implementation forwarder so the base interface contract is
-                    // satisfied. Equal return projections are legitimate dedup — skip silently.
-                    TryEmitCovariantReturnForwarder(writer, inheritedProto, method, existingMethod, emittedExplicitImplSignatures, emittedCSharpPropertyNames);
+                    // The same requirement shape with another return type, declared by another
+                    // protocol (a refinement that redeclares it, or an independent parent or
+                    // composition member that declares it too): this ancestor's slot needs its own
+                    // member. When a refinement of this ancestor redeclares it with a return that
+                    // up-casts to this one, the cast forwarder below answers it through the refined
+                    // member. Otherwise it used to throw; the view reaches this requirement through
+                    // this ancestor's own witness table, which has exactly one entry for it whatever
+                    // the other protocol declares. Between independent protocols the cast would run
+                    // the other protocol's witness, which a conformer may implement apart from this
+                    // one, so the view answers even when the returns up-cast.
+                    var returnsDiffer = ProjectedReturnTypeName(existingMethod) != ProjectedReturnTypeName(method);
+                    var claimedByRefinement = returnsDiffer
+                        && (keyOwners.TryGetValue(projectedKey, out var keyOwner)
+                            ? ProtocolRefines(keyOwner, inheritedProto, moduleDecl)
+                            : proxiedProto != null);
+                    if (view != null && returnsDiffer
+                        && !(claimedByRefinement && CovariantReturnCasts(method, existingMethod)))
+                    {
+                        if (emittedExplicitImplSignatures.Add($"{view.InterfaceType}.{projectedKey}"))
+                            EmitInheritedMethodStub(writer, method, inheritedProto, inheritedOwnPropertyNames, forwardingProto, view, explicitInterface: true);
+                        continue;
+                    }
+                    // Same C# overload key already emitted. If the inherited base method's projected
+                    // return type differs from the already-emitted (refined) one, this is a
+                    // covariant-return shadowing case (CS0738). Emit an explicit interface
+                    // implementation forwarder so the base interface contract is satisfied: a cast
+                    // through a refinement's member, or a stub. Equal return projections are
+                    // legitimate dedup — skip silently.
+                    TryEmitCovariantReturnForwarder(writer, inheritedProto, method, existingMethod, emittedExplicitImplSignatures, emittedCSharpPropertyNames,
+                        castThroughRefinement: !returnsDiffer || claimedByRefinement);
                     continue;
                 }
                 emittedCSharpKeys[projectedKey] = method;
-                EmitInheritedMethodStub(writer, method, inheritedProto, emittedCSharpPropertyNames, protocolDecl, view);
+                keyOwners[projectedKey] = inheritedProto;
+                EmitInheritedMethodStub(writer, method, inheritedProto, emittedCSharpPropertyNames, forwardingProto, view,
+                    stubMessage: stubMessage, stubThrowText: stubThrowText);
             }
         }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="refined"/> inherits <paramref name="ancestor"/>, directly or through
+    /// its own parents.
+    /// </summary>
+    private static bool ProtocolRefines(ProtocolDecl refined, ProtocolDecl ancestor, ModuleDecl moduleDecl)
+    {
+        static string KeyOf(ProtocolDecl p) => p.SwiftTypeName?.ModuleQualifiedName ?? p.Name;
+        var target = KeyOf(ancestor);
+        var visited = new HashSet<string>(StringComparer.Ordinal) { KeyOf(refined) };
+        var queue = new Queue<ProtocolDecl>();
+        queue.Enqueue(refined);
+        while (queue.Count > 0)
+        {
+            foreach (var inherited in queue.Dequeue().InheritedProtocols)
+            {
+                if (ResolveInheritedProtocolDecl(inherited, moduleDecl) is not { } parent || !visited.Add(KeyOf(parent)))
+                    continue;
+                if (KeyOf(parent) == target)
+                    return true;
+                queue.Enqueue(parent);
+            }
+        }
+        return false;
     }
 
     /// <summary>
@@ -656,6 +754,13 @@ public partial class ProtocolProxyEmitter
     /// interface.
     /// </summary>
     private sealed record InheritedView(string ViewMethod, string? MutableViewMethod, string? WriteBackMethod, string InterfaceType);
+
+    /// <summary>
+    /// Takes a view back out of the ambient <c>SwiftDisposeScope</c> its constructor registered it
+    /// with. A view lives for one member call (a mutable view's write-back disposes it), so a scope
+    /// holding it would only grow by one dead proxy per call until the scope exits.
+    /// </summary>
+    private const string DetachViewLine = "global::Swift.Runtime.SwiftDisposeScope.Detach(view);";
 
     /// <summary>
     /// Emits the members a child proxy uses to forward an ancestor protocol's members, or returns
@@ -715,7 +820,9 @@ public partial class ProtocolProxyEmitter
                 var impl = _csharpImpl;
                 if (impl != null)
                     return impl;
-                return new {{proxyClassName}}(global::Swift.Runtime.SwiftProtocolRegistry.Retarget<{{interfaceType}}>(this, _swiftContainer));
+                var view = new {{proxyClassName}}(global::Swift.Runtime.SwiftProtocolRegistry.Retarget<{{interfaceType}}>(this, _swiftContainer));
+                {{DetachViewLine}}
+                return view;
             }
             """);
         if (mutableViewMethod == null || writeBackMethod == null)
@@ -737,7 +844,9 @@ public partial class ProtocolProxyEmitter
                 ExistentialContainer1 owned = default;
                 global::Swift.Runtime.InteropServices.SwiftMarshal.CopyWireBufferRetains((IntPtr)(&owned), (IntPtr)(&borrowed),
                     global::Swift.Runtime.TypeMetadata.GetExistentialTypeMetadata(1));
-                return new {{proxyClassName}}(owned, ownsContainer: true);
+                var view = new {{proxyClassName}}(owned, ownsContainer: true);
+                {{DetachViewLine}}
+                return view;
             }
             private void {{writeBackMethod}}({{interfaceType}} view)
             {
@@ -917,21 +1026,23 @@ public partial class ProtocolProxyEmitter
     /// <summary>
     /// Emits a NotSupportedException stub for an inherited protocol property.
     /// </summary>
-    private void EmitInheritedPropertyStub(CSharpWriter writer, PropertyDecl property)
+    private void EmitInheritedPropertyStub(CSharpWriter writer, PropertyDecl property,
+        string stubMessage = InheritedStubMessage, string stubThrowText = InheritedStubThrowText)
     {
         var csharpTypeName = GetInterfaceCompatiblePropertyTypeName(property);
         var propertyName = NameProvider.GetPropertyName(property);
         var hasGetter = property.Accessors.OfType<GetAccessorDecl>().Any();
         var hasSetter = property.Accessors.OfType<SetAccessorDecl>().Any();
+        var throwText = UnsupportedSwiftTypeSupport.EscapeStringLiteral(stubThrowText);
 
-        EmitAlwaysThrowingStubDiagnostics(writer, InheritedStubMessage);
+        EmitAlwaysThrowingStubDiagnostics(writer, stubMessage);
         writer.WriteLine($"public {csharpTypeName} {propertyName}");
         writer.WriteLine("{");
         writer.Indent++;
         if (hasGetter)
-            writer.WriteLine("get => throw new NotSupportedException(\"Inherited protocol member — dispatch via parent protocol proxy.\");");
+            writer.WriteLine($"get => throw new NotSupportedException(\"{throwText}\");");
         if (hasSetter)
-            writer.WriteLine("set => throw new NotSupportedException(\"Inherited protocol member — dispatch via parent protocol proxy.\");");
+            writer.WriteLine($"set => throw new NotSupportedException(\"{throwText}\");");
         writer.Indent--;
         writer.WriteLine("}");
     }
@@ -941,7 +1052,8 @@ public partial class ProtocolProxyEmitter
     /// </summary>
     private void EmitInheritedMethodStub(CSharpWriter writer, MethodDecl method,
         ProtocolDecl declaringProto, IReadOnlySet<string>? propertyNames = null,
-        ProtocolDecl? proxiedProto = null, InheritedView? view = null, bool explicitInterface = false)
+        ProtocolDecl? proxiedProto = null, InheritedView? view = null, bool explicitInterface = false,
+        string stubMessage = InheritedStubMessage, string stubThrowText = InheritedStubThrowText)
     {
         var returnType = method.CSSignature.FirstOrDefault()?.SwiftTypeSpec;
         var hasReturn = returnType != null && !returnType.IsEmptyTuple;
@@ -991,8 +1103,22 @@ public partial class ProtocolProxyEmitter
             return;
         }
 
-        EmitAlwaysThrowingStubDiagnostics(writer, InheritedStubMessage);
-        writer.WriteLine($"public {returnTypeName} {methodName}({string.Join(", ", parameters)}) => throw new NotSupportedException(\"Inherited protocol member — dispatch via parent protocol proxy.\");");
+        EmitAlwaysThrowingStubDiagnostics(writer, stubMessage);
+        writer.WriteLine($"public {returnTypeName} {methodName}({string.Join(", ", parameters)}) => throw new NotSupportedException(\"{UnsupportedSwiftTypeSupport.EscapeStringLiteral(stubThrowText)}\");");
+    }
+
+    /// <summary>
+    /// Whether <see cref="TryEmitCovariantReturnForwarder"/> answers <paramref name="inheritedMethod"/>'s
+    /// slot through <paramref name="refinedMethod"/> with a static up-cast (both synchronous, both
+    /// returning, the refined return a subclass of the inherited one), rather than with a stub.
+    /// </summary>
+    private bool CovariantReturnCasts(MethodDecl inheritedMethod, MethodDecl refinedMethod)
+    {
+        var inheritedReturnSpec = inheritedMethod.CSSignature.FirstOrDefault()?.SwiftTypeSpec;
+        var refinedReturnSpec = refinedMethod.CSSignature.FirstOrDefault()?.SwiftTypeSpec;
+        return inheritedReturnSpec is { IsEmptyTuple: false } && refinedReturnSpec is { IsEmptyTuple: false }
+            && !inheritedMethod.IsAsync && !refinedMethod.IsAsync
+            && IsSwiftClassAssignableTo(refinedReturnSpec, inheritedReturnSpec);
     }
 
     /// <summary>
@@ -1034,7 +1160,8 @@ public partial class ProtocolProxyEmitter
         MethodDecl inheritedMethod,
         MethodDecl refinedMethod,
         HashSet<string> emittedExplicitImplSignatures,
-        IReadOnlySet<string> propertyNames)
+        IReadOnlySet<string> propertyNames,
+        bool castThroughRefinement)
     {
         // No covariant return when method projections agree — silent dedup.
         var inheritedReturnSpec = inheritedMethod.CSSignature.FirstOrDefault()?.SwiftTypeSpec;
@@ -1134,7 +1261,9 @@ public partial class ProtocolProxyEmitter
         // Async covariant cases also fall through to the stub: Task<T> is invariant in C#
         // so no synchronous cast forwarder exists, and emitting an async cast wrapper would
         // change the public method's signature in ways the existing pipeline doesn't support.
-        if (!isAsyncCovariant && IsSwiftClassAssignableTo(refinedReturnSpec!, inheritedReturnSpec!))
+        // Only a refinement of the inherited protocol answers its slot through its own member: an
+        // independent protocol's witness is a different requirement a conformer may implement apart.
+        if (castThroughRefinement && !isAsyncCovariant && IsSwiftClassAssignableTo(refinedReturnSpec!, inheritedReturnSpec!))
         {
             var refinedIsSelfReturning = MethodEnvironment.IsSelfReturningMethod(refinedMethod);
             var refinedParameterCount = refinedMethod.CSSignature.Skip(1)
@@ -1160,18 +1289,23 @@ public partial class ProtocolProxyEmitter
         var redirectHint = string.IsNullOrEmpty(refinedInterfaceName)
             ? "Use the refined protocol's dispatch path."
             : $"Use {refinedInterfaceName} (the refined protocol) instead.";
+        var stubMessage = castThroughRefinement
+            ? $"Refined return type ('{refinedReturnCs}') is not assignable to '{inheritedReturnCs}'. {redirectHint}"
+            : $"{inheritedInterfaceName}'s own witness for this member is not reachable on this proxy, and '{refinedReturnCs}' is another protocol's.";
         writer.WriteLine(
             $"{inheritedReturnCs} {inheritedInterfaceName}.{inheritedMethodName}({paramsString}) => " +
-            $"throw new NotSupportedException(\"Refined return type ('{refinedReturnCs}') is not " +
-            $"assignable to '{inheritedReturnCs}'. {redirectHint}\");");
+            $"throw new NotSupportedException(\"{stubMessage}\");");
         var stubReason = isAsyncCovariant
             ? $"async covariant return '{refinedReturnCs}' is not Task<>-castable to base '{inheritedReturnCs}' "
-            : $"refined return '{refinedReturnCs}' is not assignable to base '{inheritedReturnCs}' ";
+            : !castThroughRefinement
+                ? $"'{refinedReturnCs}' is the return of another protocol's requirement, which does not refine {inheritedProto.Name}, so a cast would run that protocol's witness instead of this one's "
+                : $"refined return '{refinedReturnCs}' is not assignable to base '{inheritedReturnCs}' ";
         ReportCollector.RecordMemberSkipped(
             inheritedMethod,
             SkipReason.CovariantReturnNotRepresentable,
             stubReason +
-            $"(inherited from {inheritedProto.Name}); emitted explicit-interface stub that throws " +
+            $"(inherited from {inheritedProto.Name}), and {inheritedProto.Name} has no proxy to forward " +
+            $"the call to its own witness; emitted explicit-interface stub that throws " +
             $"NotSupportedException to satisfy CS0738");
     }
 

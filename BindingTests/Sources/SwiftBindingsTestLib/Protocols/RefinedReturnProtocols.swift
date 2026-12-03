@@ -15,12 +15,13 @@ import Foundation
 //
 //   2. Sibling case: refined return type and base return type are unrelated classes
 //      (both inherit from a common ancestor but neither is the other's superclass).
-//      No safe static cast exists, so the generator emits a throwing
-//      `NotSupportedException` stub. Calling through the base interface throws.
+//      No safe static cast exists, so the base slot forwards to the base protocol's
+//      own witness through that protocol's proxy over the same value. It used to
+//      throw NotSupportedException.
 //
-// WCDB's PropertyConvertible/ColumnConvertible pair is the real-world driver for
-// the sibling case (Property and Column are siblings despite the protocol-level
-// refinement). The subclass case is the more common, well-behaved shape.
+// A real-world property/column protocol pair is the driver for the sibling case
+// (the two return classes are siblings despite the protocol-level refinement). The
+// subclass case is the more common, well-behaved shape.
 
 // MARK: - Subclass case shapes
 
@@ -93,7 +94,7 @@ public protocol CRTColumnProvider {
 }
 
 /// Refined protocol — refines the return type to the SIBLING `CRTPropertyLike`.
-/// Throwing-stub path: `CRTColumnLike ICRTColumnProvider.MakeColumn() => throw new NotSupportedException(...)`
+/// The base slot `CRTColumnLike ICRTColumnProvider.MakeColumn()` runs the base witness.
 public protocol CRTPropertyProvider: CRTColumnProvider {
     func makeColumn() -> CRTPropertyLike
 }

@@ -355,6 +355,33 @@ public class SwiftDisposeScopeTests
     }
 
     [Fact]
+    public void DetachOfTheNewestRegistration_LeavesTheOthersInOrder()
+    {
+        // A generated member makes a short-lived view and detaches it at once; the objects
+        // registered before it stay tracked and are still disposed newest first.
+        var disposed = new List<int>();
+        var kept = Enumerable.Range(0, 3).Select(i => new OrderedDisposable(i, disposed)).ToArray();
+        using (new SwiftDisposeScope())
+        {
+            foreach (var obj in kept)
+                SwiftDisposeScope.TryRegister(obj);
+            for (var i = 0; i < 1000; i++)
+            {
+                var view = new MockSwiftObject();
+                SwiftDisposeScope.TryRegister(view);
+                Assert.True(SwiftDisposeScope.Detach(view));
+            }
+        }
+
+        Assert.Equal(new[] { 2, 1, 0 }, disposed);
+    }
+
+    private sealed class OrderedDisposable(int id, List<int> log) : IDisposable
+    {
+        public void Dispose() => log.Add(id);
+    }
+
+    [Fact]
     public void ExtensionMethods_ReturnSameObjectForFluentChaining()
     {
         var obj = new MockSwiftObject();

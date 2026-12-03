@@ -77,6 +77,55 @@ public class ObservableBindingTests : TestBase
         // If we get here, no crash occurred
         TestLogger.Info("Dispose + VM changes no crash: passed");
     }
+
+    /// <summary>
+    /// Dispose unbinds the view model, which runs its PropertyChanged remove accessor; this one
+    /// disposes the session again from inside it. The session used to mark itself disposed only
+    /// after unbinding, so the re-entered Dispose unbound a second time and freed the session, and
+    /// the outer Dispose then freed it again. Now the first Dispose claims the release before it
+    /// unbinds, and the re-entered one returns at once.
+    /// </summary>
+    public void TestDispose_ReenteredFromUnbind_UnbindsAndFreesOnce()
+    {
+        var session = SwiftBindingsTestLib.UpdatableCounterViewSession.Create(count: 0, label: "test");
+        var vm = new ReentrantDisposeViewModel();
+        session.BindTo(vm);
+        vm.OnRemove = () => session.Dispose();
+
+        session.Dispose();
+
+        AssertEqual(1, vm.Subscribes, "BindTo subscribed once");
+        AssertEqual(1, vm.Unsubscribes, "the re-entered Dispose did not unbind again");
+        AssertThrows<ObjectDisposedException>(() => _ = session.Handle, "the session is disposed");
+        session.Dispose();
+        AssertEqual(1, vm.Unsubscribes, "a later Dispose does nothing");
+    }
+}
+
+/// <summary>A view model whose PropertyChanged remove accessor runs a callback, once.</summary>
+public class ReentrantDisposeViewModel : INotifyPropertyChanged
+{
+    private PropertyChangedEventHandler? _handlers;
+
+    public int Subscribes { get; private set; }
+    public int Unsubscribes { get; private set; }
+    public Action? OnRemove { get; set; }
+
+    public int Count { get; set; }
+    public string Label { get; set; } = "";
+
+    public event PropertyChangedEventHandler? PropertyChanged
+    {
+        add { Subscribes++; _handlers += value; }
+        remove
+        {
+            Unsubscribes++;
+            _handlers -= value;
+            var callback = OnRemove;
+            OnRemove = null;
+            callback?.Invoke();
+        }
+    }
 }
 
 /// <summary>

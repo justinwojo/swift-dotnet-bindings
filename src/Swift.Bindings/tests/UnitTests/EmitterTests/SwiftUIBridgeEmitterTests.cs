@@ -241,7 +241,7 @@ public class SwiftUIBridgeEmitterTests : IDisposable
 
         Assert.Contains("TestViewSession : IDisposable", csContent);
         Assert.Contains("public void Dispose()", csContent);
-        Assert.Contains("_disposed = true", csContent);
+        Assert.Contains(SwiftUIBridgeEmitter.SessionDisposeClaim, csContent);
         Assert.Contains("IntPtr.Zero", csContent);
 
         Assert.Contains("ObjectDisposedException", csContent);
@@ -8285,6 +8285,51 @@ public class SwiftUIBridgeEmitterTests : IDisposable
         Assert.Contains("Already bound to a view model", csContent);
 
         Assert.Contains("ObjectDisposedException.ThrowIf(_disposed, this)", csContent);
+    }
+
+    [Fact]
+    public void ObservableBinding_DisposeClaimsTheReleaseBeforeUnbinding()
+    {
+        // Unbind runs the view model's PropertyChanged remove accessor, which is user code. A
+        // Dispose re-entered from there used to pass the plain `if (_disposed) return;` (the flag
+        // was set only after Unbind), unbind again and free the session twice. The claim is one
+        // atomic exchange ahead of Unbind, and nothing else writes the disposed state.
+        var views = new List<TypeDecl> { CreateViewWithPrimitiveAndStringInit("TestView", "count", "Swift.Int32", "label") };
+
+        SwiftUIBridgeEmitter.EmitBridgeFiles(_tempDir, "TestModule", "TestModule", views,
+            NullLogger.Instance);
+
+        var csContent = File.ReadAllText(Path.Combine(_tempDir, "TestModule.SwiftUIBridge.cs"));
+        var dispose = csContent[csContent.IndexOf("private unsafe void Dispose(bool disposing)", StringComparison.Ordinal)..];
+        var claimAt = dispose.IndexOf(SwiftUIBridgeEmitter.SessionDisposeClaim, StringComparison.Ordinal);
+        var unbindAt = dispose.IndexOf("try { Unbind(); }", StringComparison.Ordinal);
+        var freeAt = dispose.IndexOf("TestViewBridgeNativeMethods.Free(", StringComparison.Ordinal);
+        Assert.True(claimAt >= 0 && unbindAt > claimAt && freeAt > unbindAt, dispose);
+        // A remove accessor that throws must not strand the session: the claim is taken, so no
+        // later Dispose or finalizer would release it.
+        Assert.Contains("finally { ReleaseSession(); }", dispose);
+        Assert.True(dispose.IndexOf("private unsafe void ReleaseSession()", StringComparison.Ordinal) < freeAt, dispose);
+        Assert.Contains("private int _disposeState;", csContent);
+        Assert.Contains("private bool _disposed => global::System.Threading.Volatile.Read(ref _disposeState) != 0;", csContent);
+        Assert.DoesNotContain("_disposed = ", csContent);
+        Assert.DoesNotContain("private bool _disposed;", csContent);
+    }
+
+    [Fact]
+    public void EmitAsyncCSharpBridge_DisposeClaimsTheReleaseAtomically()
+    {
+        // Two Disposes on different threads, or a Dispose and the finalizer, both passed the plain
+        // check before either set the flag, and both freed the session.
+        var pattern = BuildPayloadPattern("PayloadView", ClassPayload, boolDefault: false);
+        var csharp = new System.Text.StringBuilder();
+        SwiftUIBridgeEmitter.EmitAsyncCSharpBridge(csharp, "TestModule", BuildPayloadViewInfo("PayloadView"), pattern, null);
+
+        var csContent = csharp.ToString();
+        var dispose = csContent[csContent.IndexOf("private unsafe void Dispose(bool disposing)", StringComparison.Ordinal)..];
+        var claimAt = dispose.IndexOf(SwiftUIBridgeEmitter.SessionDisposeClaim, StringComparison.Ordinal);
+        Assert.True(claimAt >= 0 && claimAt < dispose.IndexOf("BridgeNativeMethods.Free(", StringComparison.Ordinal), dispose);
+        Assert.Contains("private int _disposeState;", csContent);
+        Assert.DoesNotContain("_disposed = ", csContent);
     }
 
     #endregion

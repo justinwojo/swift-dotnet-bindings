@@ -3043,6 +3043,398 @@ public class ProtocolProxyEmitterTests
     }
 
     [Fact]
+    public void EmitProxyClass_IndependentParentsWithOneRequirementAndDifferentReturns_EachReachTheirOwnWitness()
+    {
+        // `Left.get(value:) -> Int` and `Right.get(value:) -> String`: same name, labels and
+        // parameters, different returns. Right's slot used to fall to the covariant-return path,
+        // whose types are unrelated, so it threw. Right's own witness table has exactly one entry
+        // for its requirement, so Right's slot forwards through Right's proxy.
+        RegisterSwiftIntType();
+        RegisterSwiftString();
+        RegisterProtocolWithFlags("Left", TypeRecordFlags.None);
+        RegisterProtocolWithFlags("Right", TypeRecordFlags.None);
+        RegisterProtocolWithFlags("Both", TypeRecordFlags.None);
+        var module = new ModuleDecl
+        {
+            Name = "TestModule", Properties = new List<PropertyDecl>(), Methods = new List<MethodDecl>(),
+            Types = new List<TypeDecl>(), Dependencies = new List<string>(), Protocols = new List<ProtocolDecl>(),
+            ParentDecl = null, ModuleDecl = null
+        };
+        foreach (var (name, returnsString) in new[] { ("Left", false), ("Right", true) })
+        {
+            var protocol = CreateSimpleProtocol(name);
+            protocol.ModuleDecl = module;
+            var get = CreateMethodDecl("get");
+            get.CSSignature[0] = get.CSSignature[0] with { SwiftTypeSpec = new NamedTypeSpec(returnsString ? "Swift.String" : "Swift.Int") };
+            get.CSSignature.Add(new ArgumentDecl
+            {
+                Name = "value", PrivateName = "value", SwiftTypeSpec = new NamedTypeSpec("Swift.Int"),
+                IsInOut = false, IsGeneric = false, ParentDecl = null, ModuleDecl = null
+            });
+            protocol.Methods.Add(get);
+            module.Protocols.Add(protocol);
+        }
+        var child = CreateProtocolWithMethod("Both", "own");
+        child.ModuleDecl = module;
+        child.InheritedProtocols.Add(new NamedTypeSpec("TestModule.Left"));
+        child.InheritedProtocols.Add(new NamedTypeSpec("TestModule.Right"));
+        module.Protocols.Add(child);
+
+        var output = EmitProxyClass(child);
+
+        Assert.Contains("__SwiftInheritedView0()", ExtractMethodBody(output, "public nint Get(nint value)"));
+        var right = ExtractMethodBody(output, "string IRight.Get(nint value)");
+        Assert.Contains("__SwiftInheritedView1()", right);
+        Assert.DoesNotContain("NotSupportedException", right);
+        Assert.DoesNotContain("is not assignable", output);
+    }
+
+    [Fact]
+    public void EmitProxyClass_OneParentOverloadedOnlyByReturn_ImplementsTheSlotTheInterfaceDeclares()
+    {
+        // `Left.get(value:) -> Int` and `Left.get(value:) -> String`: one protocol overloads a
+        // requirement by return alone. Its C# interface declares only the first, so the proxy must
+        // not emit an explicit implementation of a second slot ILeft does not have (CS0539).
+        RegisterSwiftIntType();
+        RegisterSwiftString();
+        RegisterProtocolWithFlags("Left", TypeRecordFlags.None);
+        RegisterProtocolWithFlags("Both", TypeRecordFlags.None);
+        var module = new ModuleDecl
+        {
+            Name = "TestModule", Properties = new List<PropertyDecl>(), Methods = new List<MethodDecl>(),
+            Types = new List<TypeDecl>(), Dependencies = new List<string>(), Protocols = new List<ProtocolDecl>(),
+            ParentDecl = null, ModuleDecl = null
+        };
+        var left = CreateSimpleProtocol("Left");
+        left.ModuleDecl = module;
+        foreach (var returnsString in new[] { false, true })
+        {
+            var get = CreateMethodDecl("get");
+            get.CSSignature[0] = get.CSSignature[0] with { SwiftTypeSpec = new NamedTypeSpec(returnsString ? "Swift.String" : "Swift.Int") };
+            get.CSSignature.Add(new ArgumentDecl
+            {
+                Name = "value", PrivateName = "value", SwiftTypeSpec = new NamedTypeSpec("Swift.Int"),
+                IsInOut = false, IsGeneric = false, ParentDecl = null, ModuleDecl = null
+            });
+            left.Methods.Add(get);
+        }
+        module.Protocols.Add(left);
+        var child = CreateProtocolWithMethod("Both", "own");
+        child.ModuleDecl = module;
+        child.InheritedProtocols.Add(new NamedTypeSpec("TestModule.Left"));
+        module.Protocols.Add(child);
+
+        var output = EmitProxyClass(child);
+
+        Assert.Contains("__SwiftInheritedView0()", ExtractMethodBody(output, "public nint Get(nint value)"));
+        Assert.DoesNotContain("ILeft.Get(", output);
+    }
+
+    [Fact]
+    public void EmitProxyClass_AParentOverloadedOnlyByReturn_AfterAnotherParentClaimedTheKey_ImplementsOnlyItsDeclaredSlot()
+    {
+        // Left declares `get(value:) -> Int`; Right declares the same requirement, then an overload
+        // returning String. IRight keeps only its first `Get(nint)`, so the proxy must not implement
+        // a `string IRight.Get(nint)` slot that interface does not have (CS0539).
+        RegisterSwiftIntType();
+        RegisterSwiftString();
+        RegisterProtocolWithFlags("Left", TypeRecordFlags.None);
+        RegisterProtocolWithFlags("Right", TypeRecordFlags.None);
+        RegisterProtocolWithFlags("Both", TypeRecordFlags.None);
+        var module = new ModuleDecl
+        {
+            Name = "TestModule", Properties = new List<PropertyDecl>(), Methods = new List<MethodDecl>(),
+            Types = new List<TypeDecl>(), Dependencies = new List<string>(), Protocols = new List<ProtocolDecl>(),
+            ParentDecl = null, ModuleDecl = null
+        };
+        foreach (var (name, returns) in new[] { ("Left", new[] { "Swift.Int" }), ("Right", new[] { "Swift.Int", "Swift.String" }) })
+        {
+            var protocol = CreateSimpleProtocol(name);
+            protocol.ModuleDecl = module;
+            foreach (var returnType in returns)
+                protocol.Methods.Add(CreateGetMethod(returnType));
+            module.Protocols.Add(protocol);
+        }
+        var child = CreateProtocolWithMethod("Both", "own");
+        child.ModuleDecl = module;
+        child.InheritedProtocols.Add(new NamedTypeSpec("TestModule.Left"));
+        child.InheritedProtocols.Add(new NamedTypeSpec("TestModule.Right"));
+        module.Protocols.Add(child);
+
+        var output = EmitProxyClass(child);
+
+        Assert.Contains("__SwiftInheritedView0()", ExtractMethodBody(output, "public nint Get(nint value)"));
+        Assert.DoesNotContain("IRight.Get(", output);
+    }
+
+    [Fact]
+    public void EmitProxyClass_UpCastingReturns_CastOnlyThroughARefinement()
+    {
+        // `make() -> Derived` and `make() -> Base`, where Derived is a subclass of Base. A refinement
+        // that redeclares the requirement answers its parent's slot by casting its own result. Two
+        // independent parents each have their own witness, which a conformer may implement apart, so
+        // the second parent's slot reaches its own witness rather than the other parent's.
+        RegisterShapeClasses();
+        RegisterProtocolWithFlags("Maker", TypeRecordFlags.None);
+        RegisterProtocolWithFlags("DerivedMaker", TypeRecordFlags.None);
+        RegisterProtocolWithFlags("Both", TypeRecordFlags.None);
+        RegisterProtocolWithFlags("Refined", TypeRecordFlags.None);
+        var module = new ModuleDecl
+        {
+            Name = "TestModule", Properties = new List<PropertyDecl>(), Methods = new List<MethodDecl>(),
+            Types = new List<TypeDecl>(), Dependencies = new List<string>(), Protocols = new List<ProtocolDecl>(),
+            ParentDecl = null, ModuleDecl = null
+        };
+        ProtocolDecl Declare(string name, string returnType, params string[] parents)
+        {
+            var protocol = CreateSimpleProtocol(name);
+            protocol.ModuleDecl = module;
+            var make = CreateMethodDecl("make");
+            make.CSSignature[0] = make.CSSignature[0] with { SwiftTypeSpec = new NamedTypeSpec(returnType) };
+            protocol.Methods.Add(make);
+            foreach (var parent in parents)
+                protocol.InheritedProtocols.Add(new NamedTypeSpec($"TestModule.{parent}"));
+            module.Protocols.Add(protocol);
+            return protocol;
+        }
+        Declare("Maker", "TestModule.Base");
+        Declare("DerivedMaker", "TestModule.Derived");
+        var both = CreateProtocolWithMethod("Both", "own");
+        both.ModuleDecl = module;
+        both.InheritedProtocols.Add(new NamedTypeSpec("TestModule.DerivedMaker"));
+        both.InheritedProtocols.Add(new NamedTypeSpec("TestModule.Maker"));
+        module.Protocols.Add(both);
+        var refined = Declare("Refined", "TestModule.Derived", "Maker");
+
+        var independent = EmitProxyClass(both);
+        var independentSlot = ExtractMethodBody(independent, "TestModule.Base IMaker.Make()");
+        Assert.Contains("__SwiftInheritedView1()", independentSlot);
+        Assert.DoesNotContain("(TestModule.Base)", independentSlot);
+
+        var refinement = EmitProxyClass(refined);
+        Assert.Contains("(TestModule.Base)this.Make()", refinement.Replace("global::", ""));
+    }
+
+    [Fact]
+    public void EmitCompositionMembers_AnOverloadByReturnAloneWithAnotherCSharpName_HasNoSlot()
+    {
+        // `metric() -> Int` and `metric()` project to different C# names (`GetMetric` and `Metric`),
+        // but their raw signatures (return left out) are one, so IMeter declares only the first. A
+        // forwarder for the second would call a member IMeter never declared.
+        var (module, _, _) = CreateCompositionMembers();
+        RegisterProtocolWithFlags("Meter", TypeRecordFlags.None);
+        var meter = CreateSimpleProtocol("Meter");
+        meter.ModuleDecl = module;
+        var valued = CreateMethodDecl("metric");
+        valued.CSSignature[0] = valued.CSSignature[0] with { SwiftTypeSpec = new NamedTypeSpec("Swift.Int") };
+        meter.Methods.Add(valued);
+        meter.Methods.Add(CreateMethodDecl("metric"));
+        module.Protocols.Add(meter);
+
+        var output = EmitCompositionMembers(module, "IForwardBase", "IMeter");
+
+        Assert.Contains("__view.GetMetric()", output);
+        Assert.DoesNotContain("__view.Metric()", output);
+    }
+
+    [Fact]
+    public void EmitCompositionMembers_UpCastingReturnsWithoutViews_StubRatherThanCastAnotherProtocolsWitness()
+    {
+        // `DerivedMaker.make() -> Derived` and `Maker.make() -> Base` in a composition whose
+        // members cannot be forwarded (one is class-bound). Maker's slot has no view to reach its
+        // own witness; casting DerivedMaker's result would run a different requirement, so it keeps
+        // a stub with a report row.
+        var (module, _, _) = CreateCompositionMembers(plainClassBound: true);
+        RegisterShapeClasses();
+        foreach (var (name, returnType) in new[] { ("DerivedMaker", "TestModule.Derived"), ("Maker", "TestModule.Base") })
+        {
+            RegisterProtocolWithFlags(name, TypeRecordFlags.None);
+            var protocol = CreateSimpleProtocol(name);
+            protocol.ModuleDecl = module;
+            var make = CreateMethodDecl("make");
+            make.CSSignature[0] = make.CSSignature[0] with { SwiftTypeSpec = new NamedTypeSpec(returnType) };
+            protocol.Methods.Add(make);
+            module.Protocols.Add(protocol);
+        }
+
+        var output = EmitCompositionMembers(module, "IDerivedMaker", "IMaker", "IGreeter").Replace("global::", "");
+
+        var slot = output[output.IndexOf("TestModule.Base IMaker.Make()", StringComparison.Ordinal)..];
+        slot = slot[..slot.IndexOf('\n')];
+        Assert.Contains("throw new NotSupportedException(", slot);
+        Assert.DoesNotContain("(TestModule.Base)this.Make()", output);
+    }
+
+    private void RegisterShapeClasses()
+    {
+        _typeDatabase.AddOutOfModuleTypes(new[]
+        {
+            (SwiftTypeName.FromModuleQualifiedName("TestModule.Base"), new TypeRecord
+            {
+                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "Base"),
+                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Base"),
+                MetadataAccessor = "", Flags = TypeRecordFlags.None, Kind = TypeRecordKind.Class,
+            }),
+            (SwiftTypeName.FromModuleQualifiedName("TestModule.Derived"), new TypeRecord
+            {
+                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "Derived"),
+                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Derived"),
+                MetadataAccessor = "", Flags = TypeRecordFlags.None, Kind = TypeRecordKind.Class,
+                SuperclassTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Base"),
+            })
+        });
+    }
+
+    private MethodDecl CreateGetMethod(string returnType)
+    {
+        var get = CreateMethodDecl("get");
+        get.CSSignature[0] = get.CSSignature[0] with { SwiftTypeSpec = new NamedTypeSpec(returnType) };
+        get.CSSignature.Add(new ArgumentDecl
+        {
+            Name = "value", PrivateName = "value", SwiftTypeSpec = new NamedTypeSpec("Swift.Int"),
+            IsInOut = false, IsGeneric = false, ParentDecl = null, ModuleDecl = null
+        });
+        return get;
+    }
+
+    [Fact]
+    public void EmitProxyClass_InheritedViews_LeaveTheDisposeScope()
+    {
+        // A view lives for one member call, but its constructor registers it with the ambient
+        // SwiftDisposeScope, which held every view until the scope exited: one dead proxy per
+        // inherited call in a loop. Each view leaves the scope as soon as it is made.
+        var (_, child) = CreateInheritingPair(classBound: false);
+
+        var output = EmitProxyClass(child);
+
+        foreach (var signature in new[] { "private IForwardBase __SwiftInheritedView0()", "private IForwardBase __SwiftInheritedMutableView0()" })
+        {
+            var body = ExtractMethodBody(output, signature);
+            var madeAt = body.IndexOf("var view = new ForwardBaseProxy(", StringComparison.Ordinal);
+            var detachedAt = body.IndexOf("global::Swift.Runtime.SwiftDisposeScope.Detach(view);", StringComparison.Ordinal);
+            Assert.True(madeAt >= 0 && detachedAt > madeAt && body.IndexOf("return view;", StringComparison.Ordinal) > detachedAt, body);
+        }
+    }
+
+    // ---- Composition proxies forward each member protocol's members ----
+    //
+    // A Swift-vended `any A & B` holds one value and a witness table per member protocol. Each
+    // member protocol's members are answered by that protocol's proxy over a view of the value
+    // beside its witness table, which the runtime looks up from the value's dynamic type.
+
+    private (ModuleDecl Module, ProtocolDecl Mutable, ProtocolDecl Plain) CreateCompositionMembers(bool plainClassBound = false)
+    {
+        var (parent, _) = CreateInheritingPair(classBound: false);
+        RegisterProtocolWithFlags("Greeter", plainClassBound ? TypeRecordFlags.ClassBound : TypeRecordFlags.None);
+        var plain = CreateProtocolWithMethod("Greeter", "hello");
+        plain.IsClassBound = plainClassBound;
+        plain.ModuleDecl = parent.ModuleDecl;
+        parent.ModuleDecl!.Protocols.Add(plain);
+        return (parent.ModuleDecl, parent, plain);
+    }
+
+    private string EmitCompositionMembers(ModuleDecl module, params string[] interfaces)
+    {
+        var stringWriter = new StringWriter();
+        var writer = new CSharpWriter(stringWriter);
+        _emitter.EmitCompositionMemberImplementations(writer, interfaces, module, "Swift.Runtime.ExistentialContainer2");
+        return stringWriter.ToString();
+    }
+
+    [Fact]
+    public void EmitCompositionMembers_ForwardThroughEachMemberProtocolsProxy()
+    {
+        var (module, _, _) = CreateCompositionMembers();
+
+        var output = EmitCompositionMembers(module, "IForwardBase", "IGreeter");
+
+        Assert.DoesNotContain("NotSupportedException", output);
+        var view = ExtractMethodBody(output, "private IForwardBase __SwiftMemberView0()");
+        Assert.Contains("new ForwardBaseProxy(global::Swift.Runtime.SwiftProtocolRegistry.CompositionMember<IForwardBase, Swift.Runtime.ExistentialContainer2>(_swiftContainer))", view);
+        Assert.True(view.IndexOf("if (_disposed) throw", StringComparison.Ordinal) < view.IndexOf("new ForwardBaseProxy(", StringComparison.Ordinal), view);
+        Assert.Contains("global::Swift.Runtime.SwiftDisposeScope.Detach(view);", view);
+        Assert.Contains("new GreeterProxy(global::Swift.Runtime.SwiftProtocolRegistry.CompositionMember<IGreeter, Swift.Runtime.ExistentialContainer2>(_swiftContainer))",
+            ExtractMethodBody(output, "private IGreeter __SwiftMemberView1()"));
+        // Greeter has nothing that mutates: no owned view, no write-back.
+        Assert.DoesNotContain("__SwiftMemberMutableView1", output);
+
+        var counterDeclaration = System.Text.RegularExpressions.Regex.Match(output, @"public [\w.:]+ Counter\r?\n");
+        Assert.True(counterDeclaration.Success, output);
+        var counter = ExtractMethodBody(output, counterDeclaration.Value);
+        Assert.Contains("get { var __view = this.__SwiftMemberView0(); try { return __view.Counter; }", counter);
+        Assert.Contains("set { var __view = this.__SwiftMemberMutableView0(); try { __view.Counter = value; }", counter);
+        Assert.Contains("this.__SwiftMemberWriteBack0(__view)", counter);
+
+        var bump = ExtractMethodBody(output, "public void Bump()");
+        Assert.Contains("var __view = this.__SwiftMemberMutableView0();", bump);
+        Assert.Contains("this.__SwiftMemberWriteBack0(__view)", bump);
+        Assert.DoesNotContain("WriteBack", ExtractMethodBody(output, "public void Ping()"));
+        Assert.Contains("__view.Hello();", ExtractMethodBody(output, "public void Hello()"));
+        Assert.Contains("return __view.DelayedAsync(cancellationToken);", output);
+    }
+
+    [Fact]
+    public void EmitCompositionMembers_AMutationRunsOnAnOwnedCopyAndInstallsItBeforeReleasingTheOld()
+    {
+        // Swift never stores into the composition's own container: the setter or mutating method
+        // runs on the member view's owned copy, and the result is copied back. The new value is
+        // installed before the old one is released, since that release can run a deinit that
+        // disposes this proxy, which must then release the new value, once.
+        var (module, _, _) = CreateCompositionMembers();
+
+        var output = EmitCompositionMembers(module, "IForwardBase", "IGreeter");
+
+        var mutableView = ExtractMethodBody(output, "private IForwardBase __SwiftMemberMutableView0()");
+        Assert.Contains("CopyWireBufferRetains((IntPtr)(&owned), (IntPtr)(&borrowed)", mutableView);
+        Assert.Contains("new ForwardBaseProxy(owned, ownsContainer: true)", mutableView);
+        Assert.Contains("global::Swift.Runtime.SwiftDisposeScope.Detach(view);", mutableView);
+
+        var writeBack = ExtractMethodBody(output, "private void __SwiftMemberWriteBack0(IForwardBase view)");
+        var disposedAt = writeBack.IndexOf("if (_disposed)", StringComparison.Ordinal);
+        var copyAt = writeBack.IndexOf("CopyWireBufferRetains((IntPtr)(&owned), (IntPtr)(&updated)", StringComparison.Ordinal);
+        var savedAt = writeBack.IndexOf("var previous = _swiftContainer;", StringComparison.Ordinal);
+        var installedAt = writeBack.IndexOf("_swiftContainer.Payload2 = owned.Payload2;", StringComparison.Ordinal);
+        var releaseAt = writeBack.IndexOf("DestroyWireBufferRetains((IntPtr)(&previous)", StringComparison.Ordinal);
+        Assert.True(disposedAt >= 0 && copyAt > disposedAt && savedAt > copyAt && installedAt > savedAt && releaseAt > installedAt, writeBack);
+        Assert.True(releaseAt > writeBack.IndexOf("GC.ReRegisterForFinalize(this);", StringComparison.Ordinal), writeBack);
+        Assert.Contains("proxy.Dispose();", writeBack[writeBack.IndexOf("finally", StringComparison.Ordinal)..]);
+        Assert.DoesNotContain("&_swiftContainer", writeBack);
+    }
+
+    [Fact]
+    public void EmitCompositionMembers_WithAClassBoundMember_KeepTheStubs()
+    {
+        // `any A & B` with a class-bound member is a class existential in Swift, which the opaque
+        // ExistentialContainerN does not describe, so no view of it is sound.
+        var (module, _, _) = CreateCompositionMembers(plainClassBound: true);
+
+        var output = EmitCompositionMembers(module, "IForwardBase", "IGreeter");
+
+        Assert.DoesNotContain("__SwiftMemberView", output);
+        Assert.Contains("Cannot access member on Swift-backed composition existential.", output);
+        Assert.Contains("public void Bump()", output);
+        Assert.Contains("public void Hello()", output);
+    }
+
+    [Fact]
+    public void EmitCompositionMembers_WithAMemberWithoutAProxy_StubsOnlyThatMembersMembers()
+    {
+        var (module, _, _) = CreateCompositionMembers();
+        var ctx = new ModuleEmissionContext();
+        ctx.RecordSuppressedProxy("GreeterProxy");
+        var emitter = new ProtocolProxyEmitter(_typeDatabase, NullLogger.Instance, "TestModule", ctx);
+        var stringWriter = new StringWriter();
+        emitter.EmitCompositionMemberImplementations(new CSharpWriter(stringWriter), new[] { "IForwardBase", "IGreeter" }, module,
+            "Swift.Runtime.ExistentialContainer2");
+        var output = stringWriter.ToString();
+
+        Assert.Contains("__SwiftMemberMutableView0()", ExtractMethodBody(output, "public void Bump()"));
+        Assert.Contains("Cannot access member on Swift-backed composition existential.",
+            output.Split('\n').Single(l => l.Contains("public void Hello()")));
+        Assert.DoesNotContain("GreeterProxy(", output);
+    }
+
+    [Fact]
     public void EmitProxyClass_InheritedMembersOfAClassBoundChild_WriteNothingBack()
     {
         // A class-bound ancestor has no mutating requirement: the ancestor's proxy mutates the instance itself.

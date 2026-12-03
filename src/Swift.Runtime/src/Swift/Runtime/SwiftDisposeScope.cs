@@ -48,13 +48,22 @@ public sealed class SwiftDisposeScope : IDisposable
     /// Walks the entire scope chain to find the scope that owns this object,
     /// so it works correctly even when called from a nested inner scope.
     /// </summary>
+    /// <remarks>
+    /// Each scope is searched from its newest registration, so detaching an object right after its
+    /// constructor registered it (a short-lived view a generated member makes and drops) costs one
+    /// comparison however many objects the scope holds.
+    /// </remarks>
     public static bool Detach(IDisposable obj)
     {
         var scope = s_current.Value;
         while (scope != null)
         {
-            if (scope._tracked.Remove(obj))
+            var index = scope._tracked.LastIndexOf(obj);
+            if (index >= 0)
+            {
+                scope._tracked.RemoveAt(index);
                 return true;
+            }
             scope = scope._parent;
         }
         return false;

@@ -2107,6 +2107,24 @@ public static partial class SwiftUIBridgeEmitter
     }
 
     /// <summary>
+    /// The first statement of a session's <c>Dispose(bool)</c>: one atomic exchange claims the
+    /// release, so of a Dispose re-entered during the release, two Disposes on different threads,
+    /// or a Dispose and the finalizer, exactly one unbinds and frees the session.
+    /// </summary>
+    internal const string SessionDisposeClaim =
+        "if (global::System.Threading.Interlocked.Exchange(ref _disposeState, 1) != 0) return;";
+
+    /// <summary>
+    /// Emits a session's disposed state: the field <see cref="SessionDisposeClaim"/> exchanges and
+    /// the <c>_disposed</c> view every member checks.
+    /// </summary>
+    internal static void EmitSessionDisposeState(StringBuilder sb)
+    {
+        sb.AppendLine("        private int _disposeState;");
+        sb.AppendLine("        private bool _disposed => global::System.Threading.Volatile.Read(ref _disposeState) != 0;");
+    }
+
+    /// <summary>
     /// Emits C# BindTo/Unbind/OnBoundPropertyChanged methods for INotifyPropertyChanged binding.
     /// Only emitted for views with updatable parameters.
     /// </summary>
@@ -2823,7 +2841,7 @@ public static partial class SwiftUIBridgeEmitter
         sb.AppendLine($"    public sealed class {info.Identifier}Session : IDisposable");
         sb.AppendLine("    {");
         sb.AppendLine("        private IntPtr _handle;");
-        sb.AppendLine("        private bool _disposed;");
+        EmitSessionDisposeState(sb);
         if (hasClosures)
         {
             sb.AppendLine("        private GCHandle[] _closureHandles = Array.Empty<GCHandle>();");
@@ -2932,15 +2950,28 @@ public static partial class SwiftUIBridgeEmitter
         // alive until Unmanaged.release runs.
         sb.AppendLine("        private unsafe void Dispose(bool disposing)");
         sb.AppendLine("        {");
-        sb.AppendLine("            if (_disposed) return;");
+        // Claim the release before anything that can run user code: Unbind() runs the view
+        // model's PropertyChanged remove accessor, and a Dispose re-entered from there (or one
+        // on another thread) must find the session already claimed, not unbind and free it again.
+        sb.AppendLine($"            {SessionDisposeClaim}");
         if (hasUpdatableParams)
         {
             // Unbind() touches managed INotifyPropertyChanged subscriptions — only safe on
-            // the disposing path. On finalize, the publisher may already be unreachable.
-            sb.AppendLine("            if (disposing) Unbind();");
+            // the disposing path. On finalize, the publisher may already be unreachable. It runs
+            // the view model's remove accessor, which can throw; the claim is already taken, so
+            // no later Dispose or finalizer would release the session, and the release runs anyway.
+            sb.AppendLine("            if (disposing)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                try { Unbind(); }");
+            sb.AppendLine("                finally { ReleaseSession(); }");
+            sb.AppendLine("                return;");
+            sb.AppendLine("            }");
         }
-        sb.AppendLine("            _disposed = true;");
+        sb.AppendLine("            ReleaseSession();");
+        sb.AppendLine("        }");
         sb.AppendLine();
+        sb.AppendLine("        private unsafe void ReleaseSession()");
+        sb.AppendLine("        {");
         sb.AppendLine("            int totalHandles = 0;");
         if (hasClosures)
         {

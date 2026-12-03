@@ -367,14 +367,11 @@ public class ClassBoundExistentialArrayTests : TestBase
         var person = vendor.CompositionFrom("Ada", x => x + 1);
         AssertNotNull(person, "CompositionFrom resolved the (any A & B).self wrapper symbol and materialised a proxy");
 
-        // Dispatching a member on a Swift-backed protocol-COMPOSITION existential proxy is a separate,
-        // by-design limitation: the generator emits composition-proxy accessors that throw because there
-        // is no single witness table to route `.Name`/`.Age` through (ModuleHandler). That is orthogonal
-        // to the metatype-rendering fix under test here; assert the boundary explicitly so the test
-        // documents it rather than silently omitting member access.
-        AssertThrows<NotSupportedException>(
-            () => { _ = person!.Name; },
-            "Member access on a Swift-backed composition existential is not supported");
+        // Each member of the composition proxy is answered by its member protocol's proxy over the
+        // same value, so the vended Person's fields read back from Swift.
+        AssertEqual("Ada", person!.Name.ToString(), "Name reaches Swift through the composition proxy");
+        AssertEqual(8, (int)person.Age, "Age reaches Swift through the composition proxy (ageOf(7))");
+        (person as IDisposable)?.Dispose();
         TestLogger.Info("Closure-param composition existential return resolved its (any A & B).self wrapper symbol");
     }
 

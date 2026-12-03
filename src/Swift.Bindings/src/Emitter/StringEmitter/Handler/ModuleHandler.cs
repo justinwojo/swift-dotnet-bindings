@@ -519,7 +519,7 @@ namespace BindingsGeneration
                 // Emit wrap-only proxy classes for each composition interface
                 foreach (var (compositionName, parentInterfaces) in conductor.CompositionInterfaces)
                 {
-                    EmitCompositionProxy(csWriter, compositionName, parentInterfaces, moduleDecl, env.TypeDatabase);
+                    EmitCompositionProxy(csWriter, compositionName, parentInterfaces, moduleDecl, env.TypeDatabase, context.GetEmissionContext());
                 }
             }
 
@@ -2920,8 +2920,9 @@ namespace BindingsGeneration
         }
 
         /// <summary>
-        /// Emits a wrap-only proxy class for a composition interface.
-        /// The proxy wraps a Swift existential container; member access throws NotSupportedException.
+        /// Emits the proxy class for a composition interface: it holds a Swift-vended
+        /// <c>any A &amp; B &amp; …</c> container and answers each member through the member protocol's
+        /// proxy over the same value (<see cref="ProtocolProxyEmitter.EmitCompositionMemberImplementations"/>).
         /// </summary>
         /// <remarks>
         /// Only reached for PURE-PROTOCOL compositions, whose ABI is the opaque
@@ -2934,7 +2935,7 @@ namespace BindingsGeneration
         /// split) — out of scope until that path is supported.
         /// </remarks>
         private void EmitCompositionProxy(CSharpWriter csWriter, string compositionName, List<string> parentInterfaces,
-            ModuleDecl moduleDecl, ITypeDatabase typeDatabase)
+            ModuleDecl moduleDecl, ITypeDatabase typeDatabase, ModuleEmissionContext emissionContext)
         {
             var proxyClassName = compositionName.Substring(1) + "Proxy"; // Strip leading "I", add "Proxy"
             var protocolCount = parentInterfaces.Count;
@@ -2942,8 +2943,8 @@ namespace BindingsGeneration
 
             csWriter.WriteLine();
             csWriter.WriteLine($"/// <summary>");
-            csWriter.WriteLine($"/// Wrap-only proxy for the {compositionName} composition existential.");
-            csWriter.WriteLine($"/// Wraps a Swift existential container; member access is not supported.");
+            csWriter.WriteLine($"/// Proxy for a Swift-vended {compositionName} composition existential.");
+            csWriter.WriteLine($"/// Each member is answered by its protocol's proxy over the same value.");
             csWriter.WriteLine($"/// </summary>");
             csWriter.WriteLine("[global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]");
             csWriter.WriteLine($"public unsafe class {proxyClassName} : {compositionName}, ISwiftObject, IDisposable, Swift.Runtime.ISwiftExistentialConvertible<{containerType}>");
@@ -2951,7 +2952,8 @@ namespace BindingsGeneration
             csWriter.Indent++;
 
             // Fields
-            csWriter.WriteLine($"private readonly {containerType} _swiftContainer;");
+            // Not readonly: a mutation's write-back installs the mutated value's payload words.
+            csWriter.WriteLine($"private {containerType} _swiftContainer;");
             // Dispose and the finalizer claim the release with one atomic exchange, so exactly one
             // of them releases an owned container, as in the single-protocol (EC1) proxy.
             csWriter.WriteLine("private int _disposeState;");
@@ -2963,8 +2965,9 @@ namespace BindingsGeneration
             // `ownsContainer: true`). Such a proxy owns the container's value-witness retains
             // and must release them on Dispose/finalize. False for every other construction —
             // borrowed parameter wraps and payload-pointer reads (NewFromPayload) do NOT own a
-            // +1, so destroying their (borrowed) container would be a use-after-free.
-            csWriter.WriteLine("private readonly bool _ownsContainer;");
+            // +1, so destroying their (borrowed) container would be a use-after-free. A borrowed
+            // proxy comes to own a container when a mutation's write-back hands it its own copy.
+            csWriter.WriteLine("private bool _ownsContainer;");
             csWriter.WriteLine();
 
             // Constructor from container. `ownsContainer` mirrors the single-protocol (EC1) proxy:
@@ -3094,164 +3097,12 @@ namespace BindingsGeneration
                 """);
             csWriter.WriteLine();
 
-            // Emit stub implementations for all interface members
-            EmitCompositionMemberStubs(csWriter, parentInterfaces, moduleDecl, typeDatabase);
+            // Every composed protocol's members, forwarded to Swift through each protocol's proxy.
+            new ProtocolProxyEmitter(typeDatabase, _logger, moduleDecl.Name, emissionContext)
+                .EmitCompositionMemberImplementations(csWriter, parentInterfaces, moduleDecl, containerType);
 
             csWriter.Indent--;
             csWriter.WriteLine("}");
         }
-
-        /// <summary>
-        /// Emits NotSupportedException stub implementations for all inherited interface members.
-        /// </summary>
-        private void EmitCompositionMemberStubs(CSharpWriter csWriter, List<string> parentInterfaces,
-            ModuleDecl moduleDecl, ITypeDatabase typeDatabase)
-        {
-            var emittedProperties = new HashSet<string>();
-            var emittedMethods = new HashSet<string>();
-
-            foreach (var interfaceName in parentInterfaces)
-            {
-                // Resolve interface name (e.g., "ICryptor") → protocol name (e.g., "Cryptor")
-                var protocolName = interfaceName.StartsWith("I") ? interfaceName.Substring(1) : interfaceName;
-                var protocolDecl = moduleDecl.Protocols?.FirstOrDefault(p => p.Name == protocolName);
-                if (protocolDecl == null)
-                    continue;
-
-                // Properties
-                foreach (var property in protocolDecl.Properties)
-                {
-                    if (property.IsStatic)
-                        continue;
-                    if (!emittedProperties.Add(property.Name))
-                        continue;
-
-                    // The interface narrows a Swift Int to int (ProtocolHandler.EmitInterfaceProperty);
-                    // a stub declaring nint implements nothing (CS0738).
-                    var csharpType = NativeIntOverloadEmitter.NarrowNativeIntType(ResolvePropertyType(property, typeDatabase, moduleDecl.Name));
-                    var propertyName = NameProvider.GetPropertyName(property);
-                    var hasGetter = property.Accessors.OfType<GetAccessorDecl>().Any();
-                    var hasSetter = property.Accessors.OfType<SetAccessorDecl>().Any();
-
-                    csWriter.WriteLine($"public {csharpType} {propertyName}");
-                    csWriter.WriteLine("{");
-                    csWriter.Indent++;
-                    if (hasGetter)
-                        csWriter.WriteLine($"get => throw new NotSupportedException(\"Cannot access member on Swift-backed composition existential.\");");
-                    if (hasSetter)
-                        csWriter.WriteLine($"set => throw new NotSupportedException(\"Cannot access member on Swift-backed composition existential.\");");
-                    csWriter.Indent--;
-                    csWriter.WriteLine("}");
-                    csWriter.WriteLine();
-                }
-
-                // Methods
-                foreach (var method in protocolDecl.Methods)
-                {
-                    if (method.IsConstructor || method.MethodType == MethodType.Static)
-                        continue;
-
-                    // Effective* keeps these NotSupported stubs in lockstep with the disambiguated
-                    // interface: a label-only-overload pair emits two distinct stubs under their
-                    // label-derived names instead of collapsing onto one (which would leave the
-                    // sibling interface member unimplemented → CS0535).
-                    var methodKey = ProtocolMethodDisambiguator.EffectiveRawKey(method, protocolDecl, typeDatabase);
-                    if (!emittedMethods.Add(methodKey))
-                        continue;
-
-                    var returnType = ResolveMethodReturnType(method, typeDatabase, moduleDecl.Name);
-                    var parameters = ResolveMethodParameters(method, typeDatabase, moduleDecl.Name);
-                    bool hasReturnValue = method.CSSignature.Count > 0 && !method.CSSignature.First().SwiftTypeSpec.IsEmptyTuple;
-                    var methodName = NameProvider.GetPublicMethodName(ProtocolMethodDisambiguator.EffectiveNameInput(method, protocolDecl, typeDatabase), method.IsAsync, hasReturnValue,
-                        parameterCount: method.CSSignature.Skip(1).Count(a => !DefaultParameterOverloadEmitter.IsDebugParameter(a) && !a.SwiftTypeSpec.IsEmptyTuple),
-                        isMutating: method.IsMutating);
-
-                    if (method.IsAsync)
-                    {
-                        returnType = returnType == "void" ? "Task" : $"Task<{returnType}>";
-                    }
-
-                    csWriter.WriteLine($"public {returnType} {methodName}({string.Join(", ", parameters)})");
-                    csWriter.Indent++;
-                    csWriter.WriteLine($"=> throw new NotSupportedException(\"Cannot call method on Swift-backed composition existential.\");");
-                    csWriter.Indent--;
-                    csWriter.WriteLine();
-                }
-            }
-        }
-
-        /// <summary>
-        /// Resolves a property's C# type using the same chain as ProtocolHandler.EmitInterfaceProperty.
-        /// </summary>
-        private static string ResolvePropertyType(PropertyDecl property, ITypeDatabase typeDatabase, string? currentModuleName)
-        {
-            return ResolveCSharpTypeName(property.SwiftTypeSpec, typeDatabase, currentModuleName, isParameter: false);
-        }
-
-        /// <summary>
-        /// Resolves a method's return type using the same chain as ProtocolHandler.EmitInterfaceMethod.
-        /// </summary>
-        private static string ResolveMethodReturnType(MethodDecl method, ITypeDatabase typeDatabase, string? currentModuleName)
-        {
-            if (method.CSSignature.Count == 0) return "void";
-            var returnArg = method.CSSignature[0];
-            if (returnArg.SwiftTypeSpec is TupleTypeSpec tuple && tuple.IsEmptyTuple) return "void";
-            return ResolveCSharpTypeName(returnArg.SwiftTypeSpec, typeDatabase, currentModuleName, isParameter: false);
-        }
-
-        /// <summary>
-        /// Resolves method parameters to C# parameter declarations.
-        /// </summary>
-        private static List<string> ResolveMethodParameters(MethodDecl method, ITypeDatabase typeDatabase, string? currentModuleName)
-        {
-            var parameters = new List<string>();
-            for (int i = 1; i < method.CSSignature.Count; i++)
-            {
-                var arg = method.CSSignature[i];
-                // Skip debug params and empty tuple () params (zero-sized Void)
-                if (DefaultParameterOverloadEmitter.IsDebugParameter(arg))
-                    continue;
-                if (arg.SwiftTypeSpec.IsEmptyTuple)
-                    continue;
-                var paramTypeName = ResolveCSharpTypeName(arg.SwiftTypeSpec, typeDatabase, currentModuleName);
-                var paramName = NameProvider.GetCSharpParameterName(arg);
-                parameters.Add($"{paramTypeName} {paramName}");
-            }
-            return parameters;
-        }
-
-        /// <summary>
-        /// Resolves a TypeSpec to its C# type name, handling closures, tuples, existentials, bound generics,
-        /// and standard types. Mirrors ProtocolHandler.GetCSharpTypeName() for composition proxy stubs.
-        /// </summary>
-        private static string ResolveCSharpTypeName(TypeSpec typeSpec, ITypeDatabase typeDatabase, string? currentModuleName, bool isParameter = true)
-        {
-            // Factory-first with GenericContext: handles all types including bound generics.
-            // The module being emitted has to travel with the projection: an existential owned by
-            // a sibling module must name that module here, because the generated file emits no
-            // using for the sibling's namespace and a bare interface name resolves to nothing.
-            var factory = new TypeProjectionFactory();
-            var projection = factory.Project(typeSpec, new ProjectionContext
-            {
-                TypeDatabase = typeDatabase,
-                IsParameter = isParameter,
-                GenericContext = GenericContext.Empty,
-                CurrentModuleName = currentModuleName
-            });
-            if (projection != null)
-                return projection.PublicType;
-
-            // Bound generic fallback: produce raw ABI type name with generic args
-            if (typeSpec is NamedTypeSpec boundGeneric && boundGeneric.ContainsGenericParameters)
-            {
-                var bgh = new BoundGenericsHandler(typeDatabase, conformanceGraph: null,
-                    currentModuleName: currentModuleName);
-                return bgh.TranslateBoundGenericTypeToCSharp(typeSpec, GenericContext.Empty);
-            }
-
-            // Standard type lookup
-            return typeDatabase.GetTypeRecordOrAnyType(typeSpec).CSharpTypeName.FullyQualifiedName;
-        }
-
     }
 }
