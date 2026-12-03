@@ -1596,8 +1596,10 @@ public static partial class CrossModuleExtensionEmitter
 
         // The callback receives a +1 error box from Unmanaged.passRetained. These helpers read
         // it without consuming and provide the release delegate stored on SwiftException, making
-        // the exception the sole owner on typed, untyped, and typed-conversion-fallback paths.
-        if (isThrowing && !pinvokeDecls.Any(d => d.MethodName == "SBW_GetErrorDescription"))
+        // the exception the sole owner on typed, untyped, and typed-conversion-fallback paths. The
+        // callback's error branch is written for every async member too, throwing or not, so the
+        // helpers it names are declared for those as well.
+        if ((isThrowing || isAsync) && !pinvokeDecls.Any(d => d.MethodName == "SBW_GetErrorDescription"))
         {
             pinvokeDecls.Add(new ClassTrampolinePInvokeInfo(
                 EntryPoint: ErrorDescriptionEmitter.GetDescriptionSymbolName(currentModule),
@@ -1713,15 +1715,14 @@ public static partial class CrossModuleExtensionEmitter
         }
 
         // Build call arg list (in-Swift call to method)
-        var callArgs = new List<string>();
+        var callArgs = new List<(string Label, string Value)>();
         for (int i = 0; i < parameters.Count; i++)
         {
             var p = parameters[i];
             var converted = ConvertAsyncTrampolineCdeclArg(p);
             // p.ArgLabel is already the canonical pre-rendered label (empty when unlabeled).
-            callArgs.Add(string.IsNullOrEmpty(p.ArgLabel) ? converted : $"{p.ArgLabel}: {converted}");
+            callArgs.Add((string.IsNullOrEmpty(p.ArgLabel) ? "" : $"{p.ArgLabel}: ", converted));
         }
-        var callArgsString = string.Join(", ", callArgs);
 
         // Build the success/failure marshalling for completionFn args. The third arg is the
         // isCancellation flag (0 = normal completion, 1 = CancellationError swallowed here).
@@ -1755,9 +1756,12 @@ public static partial class CrossModuleExtensionEmitter
         // async/throwing extension-default property getter (if one is ever synthesized) is
         // still READ, not called.
         var asyncMethodSwiftName = NameProvider.EscapeSwiftKeyword(method.GetSwiftName());
+        // A member lifted to async by its isolation is awaited by its full name where it can be, so
+        // a same-named async sibling (this module's, or one the receiver's own module declares)
+        // cannot take the call (SwiftOverloadCallPinning).
         var callExpr = method.IsExtensionPropertyGetter
             ? $"__self.{asyncMethodSwiftName}"
-            : $"__self.{asyncMethodSwiftName}({callArgsString})";
+            : SwiftOverloadCallPinning.SpellAwaitedCall(method, $"__self.{asyncMethodSwiftName}", callArgs);
 
         if (isAsync && isThrowing)
         {

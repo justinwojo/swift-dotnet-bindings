@@ -127,9 +127,13 @@ public partial class EveryProtocolEmitter
         var returnSpec = method.CSSignature.FirstOrDefault()?.SwiftTypeSpec;
         var hasReturn = returnSpec != null && !returnSpec.IsEmptyTuple;
         var returnDecl = hasReturn ? $" -> {GetSwiftTypeNameForDeclaration(returnSpec)}" : "";
-        var asyncDecl = method.IsAsync ? " async" : "";
+        // A requirement lifted to async by the protocol's actor is synchronous as Swift declares it,
+        // and the forwarding type shares that actor: declaring the witness async would not witness
+        // it, and awaiting the call would let a same-named async extension member take it.
+        var isAsync = SwiftOverloadCallPinning.IsDeclaredAsync(method);
+        var asyncDecl = isAsync ? " async" : "";
         var throwsDecl = RenderThrowsClause(method, method.Throws);
-        var effects = (method.Throws ? "try " : "") + (method.IsAsync ? "await " : "");
+        var effects = (method.Throws ? "try " : "") + (isAsync ? "await " : "");
         var name = NameProvider.ParserNameToSwift(method);
         writer.WriteLine($"func {name}({string.Join(", ", parameters)}){asyncDecl}{throwsDecl}{returnDecl} {{");
         writer.WriteLine($"    {effects}_sbInner.{BuildForwardedCall(method, internalNames)}");

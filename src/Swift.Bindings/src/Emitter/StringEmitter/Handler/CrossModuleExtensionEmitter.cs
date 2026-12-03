@@ -224,6 +224,18 @@ public static partial class CrossModuleExtensionEmitter
                 if (TryWithdrawAbsentAppleMethod(csWriter, method, classDecl, typeDatabase, context?.GetEmissionContext()))
                     continue;
 
+                // A member lifted to async by its isolation is awaited, and from that async body Swift
+                // would bind a same-named declared-async sibling that accepts the call in its place,
+                // one the receiver's own module declares included (IHandler's twin of this refusal).
+                if (SwiftOverloadCallPinning.LiftedCallWinner(method, typeDatabase) is { } liftedCallWinner)
+                {
+                    RecordDecline(method, classDecl, SkipReason.AmbiguousSwiftOverloadCall,
+                        SwiftOverloadCallPinning.LiftedCallSkipDetail(method, liftedCallWinner), context?.GetEmissionContext());
+                    UnsupportedCommentEmitter.EmitMemberSkipped(csWriter, method.Name, BindingItemKind.Method,
+                        SkipReason.AmbiguousSwiftOverloadCall, containingDecl: classDecl);
+                    continue;
+                }
+
                 if (TryEmitAsyncOrThrowsExtensionTrampoline(
                         csWriter, swiftWriter, method, classDecl, origCSharpType, origSwiftTypeQualified,
                         wrapperLibPath, currentModule, typeDatabase, emittedSignatures, trampolinePinvokes, context, logger))

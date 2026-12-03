@@ -190,6 +190,13 @@
       ]
     },
     {
+      "protocol": "SwiftBindingsTestLib.IsolatedPinShape",
+      "conformers": [
+        { "swiftType": "SwiftBindingsTestLib.IsolatedPinSquare", "csharpType": "IsolatedPinSquare" },
+        { "swiftType": "SwiftBindingsTestLib.IsolatedPinLine", "csharpType": "IsolatedPinLine" }
+      ]
+    },
+    {
       "protocol": "SwiftBindingsTestLib.ProtocolBag_Filterable",
       "conformers": [
         {

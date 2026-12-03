@@ -24,8 +24,7 @@ public class AsyncCallbackSignatureTests
     {
         MangledName = "$sTest",
         ModuleName = "Test",
-        MethodName = "testMethod",
-        OriginalCallExpression = "testMethod()"
+        MethodName = "testMethod"
     };
 
     #region Success Callback — Void Return

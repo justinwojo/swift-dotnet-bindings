@@ -1003,6 +1003,285 @@ public class SwiftOverloadCallPinningTests
         Assert.False(SwiftOverloadCallPinning.CallsByFullName(reduced));
     }
 
+    // ── Siblings another declaration adds ────────────────────────────────
+    //
+    // The awaited call sees the members every module the wrapper imports declares on the receiver,
+    // and a conformed protocol's extension members, not only those the type's own declaration lists.
+
+    [Fact]
+    public void LiftedExtensionMember_AsyncSiblingADependencyDeclaresOnTheReceiver_TakesTheBaseNameCall()
+    {
+        // TestLib extends Dep.Target with an isolated ping(); Dep declares ping(extra: = 100) async on
+        // Target itself. `await target.ping()` runs Dep's member.
+        var (target, dependency) = CrossModuleReceiver(
+            DeclaredAsync(Method("ping", disfavored: false, Arg("extra", "Swift.Int32", "100"))));
+        var ping = Lifted(Method("ping", disfavored: false));
+        AddExtensionMember(target, ping);
+        var types = new TypeDatabase();
+        types.AddDependencyModuleDecl(dependency);
+
+        Assert.Equal("ping(extra:) async", SwiftOverloadCallPinning.LiftedCallWinner(ping, types));
+        // Without the dependency's declarations the sibling is not seen, but the call is still refused.
+        Assert.True(SwiftOverloadCallPinning.IsUnseenRival(SwiftOverloadCallPinning.LiftedCallWinner(ping, typeDatabase: null)!));
+    }
+
+    [Fact]
+    public void LiftedExtensionMember_DependencyNotParsed_BaseNameCallIsRefusedAndFullNameCallIsNot()
+    {
+        // With Dep read from its database alone nothing says Dep declares no async ping(extra:), so a
+        // call by base name is withheld; a call by full name reaches only a twin under that full name.
+        var (target, _) = CrossModuleReceiver();
+        var ping = Lifted(Method("ping", disfavored: false));
+        var bump = Lifted(Method("bump", disfavored: false, Arg("", "Swift.Int32")));
+        AddExtensionMember(target, ping);
+        AddExtensionMember(target, bump);
+
+        var rival = SwiftOverloadCallPinning.LiftedCallWinner(ping, new TypeDatabase());
+        Assert.NotNull(rival);
+        Assert.True(SwiftOverloadCallPinning.IsUnseenRival(rival!));
+        Assert.Contains("module 'Dep'", SwiftOverloadCallPinning.LiftedCallSkipDetail(ping, rival!));
+        Assert.Null(SwiftOverloadCallPinning.LiftedCallWinner(bump, new TypeDatabase()));
+    }
+
+    [Fact]
+    public void LiftedExtensionMember_DependencyAsyncSiblingUnderOtherLabels_DoesNotTakeTheFullNameCall()
+    {
+        // Dep's bump(_:extra: = 100) async would take `await target.bump(x)`, but the wrapper calls
+        // bump(_:)(x), which names only the extension member.
+        var (target, dependency) = CrossModuleReceiver(
+            DeclaredAsync(Method("bump", disfavored: false, Arg("", "Swift.Int32"), Arg("extra", "Swift.Int32", "100"))));
+        var bump = Lifted(Method("bump", disfavored: false, Arg("", "Swift.Int32")));
+        AddExtensionMember(target, bump);
+        var types = new TypeDatabase();
+        types.AddDependencyModuleDecl(dependency);
+
+        Assert.True(SwiftOverloadCallPinning.CallsByFullName(bump));
+        Assert.Null(SwiftOverloadCallPinning.LiftedCallWinner(bump, types));
+    }
+
+    [Fact]
+    public void LiftedRequirementWitness_ProtocolExtensionAsyncSibling_TakesTheBaseNameCall()
+    {
+        // Counter: P, where P (isolated) declares ping() and its extension ping(extra: = 100) async.
+        // From an async body `await counter.ping()` runs the extension member, on the conformer and
+        // on the protocol's existential alike.
+        var extensionPing = DeclaredAsync(Method("ping", disfavored: false, Arg("extra", "Swift.Int32", "100")));
+        extensionPing.IsProtocolExtensionMethod = true;
+        var requirement = Lifted(Method("ping", disfavored: false));
+        var protocol = TestDecls.Protocol("Pinger", "TestLib", requirement);
+        protocol.ExtensionMembers.Add(extensionPing);
+        var witness = Lifted(Method("ping", disfavored: false));
+        var counter = Host(witness);
+        counter.Conformances.Add(new TypeConformance(counter.SwiftTypeName, protocol.SwiftTypeName, ""));
+        var module = Module("TestLib", counter, protocol);
+        witness.ModuleDecl = module;
+        requirement.ModuleDecl = module;
+        requirement.ParentDecl = protocol;
+
+        Assert.Equal("ping(extra:) async", SwiftOverloadCallPinning.LiftedCallWinner(witness, typeDatabase: null));
+        Assert.Equal("ping(extra:) async", SwiftOverloadCallPinning.LiftedCallWinner(requirement, typeDatabase: null));
+    }
+
+    [Fact]
+    public void LiftedMember_InheritedProtocolExtensionAsyncSibling_TakesTheBaseNameCall()
+    {
+        // The extension member sits on a protocol the conformed one refines.
+        var extensionPing = DeclaredAsync(Method("ping", disfavored: false, Arg("extra", "Swift.Int32", "100")));
+        extensionPing.IsProtocolExtensionMethod = true;
+        var root = TestDecls.Protocol("Root", "TestLib");
+        root.ExtensionMembers.Add(extensionPing);
+        var refined = TestDecls.Protocol("Refined", "TestLib");
+        refined.InheritedProtocols.Add(new NamedTypeSpec("Root"));
+        var witness = Lifted(Method("ping", disfavored: false));
+        var counter = Host(witness);
+        counter.Conformances.Add(new TypeConformance(counter.SwiftTypeName, refined.SwiftTypeName, ""));
+        witness.ModuleDecl = Module("TestLib", counter, root, refined);
+
+        Assert.Equal("ping(extra:) async", SwiftOverloadCallPinning.LiftedCallWinner(witness, typeDatabase: null));
+    }
+
+    [Fact]
+    public void LiftedMember_AsyncSiblingOnADependencySuperclass_TakesTheBaseNameCall()
+    {
+        // Child (TestLib) inherits Dep.Base, which declares ping(extra: = 100) async.
+        var (baseClass, dependency) = CrossModuleReceiver(
+            DeclaredAsync(Method("ping", disfavored: false, Arg("extra", "Swift.Int32", "100"))));
+        var ping = Lifted(Method("ping", disfavored: false));
+        var child = Host(ping);
+        child.SuperclassNames = [baseClass.SwiftTypeName.ModuleQualifiedName];
+        ping.ModuleDecl = Module("TestLib", child);
+        var types = new TypeDatabase();
+        types.AddDependencyModuleDecl(dependency);
+
+        Assert.Equal("ping(extra:) async", SwiftOverloadCallPinning.LiftedCallWinner(ping, types));
+        // An unparsed superclass may declare one too.
+        Assert.True(SwiftOverloadCallPinning.IsUnseenRival(SwiftOverloadCallPinning.LiftedCallWinner(ping, new TypeDatabase())!));
+    }
+
+    [Fact]
+    public void LiftedExtensionMember_AsyncSiblingAThirdModuleDeclaresOnTheReceiver_TakesTheBaseNameCall()
+    {
+        // TestLib and Dep2 both extend Dep.Target; the wrapper imports both, so Dep2's
+        // ping(extra: = 100) async takes `await target.ping()` from TestLib's isolated ping().
+        var (target, dependency) = CrossModuleReceiver();
+        var ping = Lifted(Method("ping", disfavored: false));
+        AddExtensionMember(target, ping);
+        var dep2Ping = DeclaredAsync(Method("ping", disfavored: false, Arg("extra", "Swift.Int32", "100")));
+        dep2Ping.IsExtensionMethod = true;
+        var extended = Host(dep2Ping);
+        extended.SwiftTypeName = target.SwiftTypeName;
+        extended.Name = "Target";
+        dep2Ping.ModuleDecl = Module("Dep2", extended);
+        var types = new TypeDatabase();
+        types.AddDependencyModuleDecl(dependency);
+        types.AddDependencyModuleDecl(dep2Ping.ModuleDecl);
+
+        Assert.Equal("ping(extra:) async", SwiftOverloadCallPinning.LiftedCallWinner(ping, types));
+    }
+
+    [Fact]
+    public void LiftedWitness_ConformedProtocolOfAnUnparsedModule_BaseNameCallIsRefused()
+    {
+        // Counter conforms to Other.Pinger, which this generation did not parse: an extension of it
+        // may declare an async ping(extra: = 100), so `await counter.ping()` is withheld.
+        var witness = Lifted(Method("ping", disfavored: false));
+        var counter = Host(witness);
+        counter.Conformances.Add(new TypeConformance(counter.SwiftTypeName, SwiftTypeName.FromModuleQualifiedName("Other.Pinger"), ""));
+        witness.ModuleDecl = Module("TestLib", counter);
+
+        var rival = SwiftOverloadCallPinning.LiftedCallWinner(witness, new TypeDatabase());
+        Assert.NotNull(rival);
+        Assert.True(SwiftOverloadCallPinning.IsUnseenRival(rival!));
+        Assert.Contains("Other.Pinger", SwiftOverloadCallPinning.LiftedCallSkipDetail(witness, rival!));
+
+        // The standard library's protocols are not looked at.
+        var plain = Lifted(Method("ping", disfavored: false));
+        var hashable = Host(plain);
+        hashable.Conformances.Add(new TypeConformance(hashable.SwiftTypeName, SwiftTypeName.FromModuleQualifiedName("Swift.Hashable"), ""));
+        plain.ModuleDecl = Module("TestLib", hashable);
+        Assert.Null(SwiftOverloadCallPinning.LiftedCallWinner(plain, new TypeDatabase()));
+    }
+
+    [Theory]
+    [InlineData("ping(extra:)", true, false, true)]
+    [InlineData("ping(extra:)", false, false, false)]
+    [InlineData("ping(_:)", true, true, true)]
+    [InlineData("ping(extra:)", null, false, true)]
+    public void LiftedWitness_UnboundExtensionMemberOnAForeignProtocol_TakesTheCall(
+        string printedName, bool? isAsync, bool twin, bool refusedByBaseName)
+    {
+        // Dep.Pinger is parsed, but TestLib's own `extension Dep.Pinger { func ping(extra: = 100) async }`
+        // is a protocol extension the parser keeps only as an unbound member, with no signature.
+        var protocol = TestDecls.Protocol("Pinger", "Dep");
+        var dependency = Module("Dep", protocol);
+        var witness = Lifted(Method("ping", disfavored: false));
+        var bump = Lifted(Method("ping", disfavored: false, Arg("", "Swift.Int32")));
+        var counter = Host(witness, bump);
+        counter.Conformances.Add(new TypeConformance(counter.SwiftTypeName, protocol.SwiftTypeName, ""));
+        var module = Module("TestLib", counter);
+        module.UnboundForeignReceiverMembers.Add(new UnboundForeignReceiverMember(
+            "Dep.Pinger", BindingItemKind.Method, "ping", "Not bound", PrintedName: printedName, IsStatic: false, IsAsync: isAsync));
+        witness.ModuleDecl = module;
+        bump.ModuleDecl = module;
+        var types = new TypeDatabase();
+        types.AddDependencyModuleDecl(dependency);
+
+        var rival = SwiftOverloadCallPinning.LiftedCallWinner(witness, types);
+        Assert.Equal(refusedByBaseName, rival != null);
+        if (rival != null)
+            Assert.Contains("TestLib", SwiftOverloadCallPinning.LiftedCallSkipDetail(witness, rival));
+        // A call by full name is taken only by a twin under that full name.
+        Assert.Equal(twin, SwiftOverloadCallPinning.LiftedCallWinner(bump, types) != null);
+    }
+
+    [Fact]
+    public void LiftedWitness_UnboundExtensionMember_IsMatchedUnderItsSwiftSpelling()
+    {
+        // The parser holds `checked` as `_checked` and records the ABI's `checked`; a label that is a
+        // keyword is backticked in a call (`inout`) and bare in the ABI's printed name.
+        var protocol = TestDecls.Protocol("Pinger", "Dep");
+        var dependency = Module("Dep", protocol);
+        var keyword = Lifted(Method("_checked", disfavored: false)) with { OriginalSwiftName = "checked" };
+        var labelled = Lifted(Method("ping", disfavored: false, Arg("inout", "Swift.Int32")));
+        var counter = Host(keyword, labelled);
+        counter.Conformances.Add(new TypeConformance(counter.SwiftTypeName, protocol.SwiftTypeName, ""));
+        var module = Module("TestLib", counter);
+        module.UnboundForeignReceiverMembers.Add(new UnboundForeignReceiverMember(
+            "Dep.Pinger", BindingItemKind.Method, "checked", "Not bound", PrintedName: "checked(extra:)", IsStatic: false, IsAsync: true));
+        module.UnboundForeignReceiverMembers.Add(new UnboundForeignReceiverMember(
+            "Dep.Pinger", BindingItemKind.Method, "ping", "Not bound", PrintedName: "ping(inout:)", IsStatic: false, IsAsync: true));
+        keyword.ModuleDecl = module;
+        labelled.ModuleDecl = module;
+        var types = new TypeDatabase();
+        types.AddDependencyModuleDecl(dependency);
+
+        Assert.NotNull(SwiftOverloadCallPinning.LiftedCallWinner(keyword, types));
+        Assert.True(SwiftOverloadCallPinning.CallsByFullName(labelled));
+        var twin = SwiftOverloadCallPinning.LiftedCallWinner(labelled, types);
+        Assert.NotNull(twin);
+        Assert.Contains("by its full name", SwiftOverloadCallPinning.LiftedCallSkipDetail(labelled, twin!));
+    }
+
+    [Fact]
+    public void LiftedTarget_TrimmedCall_ProtocolExtensionAsyncSiblingTakesIt()
+    {
+        // A trimmed variant of an isolated witness leaves `flag` to Swift and calls bump(x) by base
+        // name, which the conformed protocol's extension member bump(_:) async takes from it.
+        var extensionBump = DeclaredAsync(Method("bump", disfavored: false, Arg("", "Swift.Int32")));
+        extensionBump.IsProtocolExtensionMethod = true;
+        var protocol = TestDecls.Protocol("Bumper", "TestLib");
+        protocol.ExtensionMembers.Add(extensionBump);
+        var target = Lifted(Method("bump", disfavored: false, Arg("", "Swift.Int32"), Arg("flag", "Swift.Bool", "compute()")));
+        var counter = Host(target);
+        counter.Conformances.Add(new TypeConformance(counter.SwiftTypeName, protocol.SwiftTypeName, ""));
+        target.ModuleDecl = Module("TestLib", counter, protocol);
+
+        Assert.True(SwiftOverloadCallPinning.Plan(target, arg => arg.HasDefaultArg, typeDatabase: null).IsRefused);
+    }
+
+    /// <summary>
+    /// Dep.Target as the parser keeps it for TestLib (no members of its own), and Dep's own module
+    /// declaring it with <paramref name="dependencyMembers"/>, for a test to hand the generation or not.
+    /// </summary>
+    private static (ClassDecl Receiver, ModuleDecl Dependency) CrossModuleReceiver(
+        params MethodDecl[] dependencyMembers)
+    {
+        var receiver = Host();
+        receiver.SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("Dep.Target");
+        receiver.Name = "Target";
+        var declared = Host(dependencyMembers);
+        declared.SwiftTypeName = receiver.SwiftTypeName;
+        declared.Name = "Target";
+        var dependency = Module("Dep", declared);
+        foreach (var member in dependencyMembers)
+            member.ModuleDecl = dependency;
+        return (receiver, dependency);
+    }
+
+    private static void AddExtensionMember(ClassDecl receiver, MethodDecl member)
+    {
+        receiver.Methods.Add(member);
+        member.ParentDecl = receiver;
+        member.IsExtensionMethod = true;
+        member.ModuleDecl = Module("TestLib", receiver);
+    }
+
+    private static ModuleDecl Module(string name, params TypeDecl[] types)
+    {
+        var module = new ModuleDecl
+        {
+            Name = name,
+            ParentDecl = null,
+            ModuleDecl = null,
+            Properties = new List<PropertyDecl>(),
+            Methods = new List<MethodDecl>(),
+            Types = types.Where(t => t is not ProtocolDecl).ToList(),
+            Dependencies = new List<string>(),
+            Protocols = types.OfType<ProtocolDecl>().ToList(),
+        };
+        return module;
+    }
+
     [Fact]
     public void AutoclosureArgument_IsNotTakenByAFunctionParameter()
     {

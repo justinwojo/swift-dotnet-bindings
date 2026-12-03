@@ -716,6 +716,15 @@ namespace BindingsGeneration
         internal MethodDecl? DefaultArgumentsOmittedFrom { get; init; }
 
         /// <summary>
+        /// For a reduced-arity overload that leaves defaulted parameters to Swift
+        /// (<see cref="DefaultArgumentsOmittedFrom"/>), the indices of the parameters it leaves out,
+        /// in that declaration's list with the return excluded. A wrapper that calls the declaration
+        /// itself rather than through the shim replays the shim's call from these. Null for every
+        /// other decl.
+        /// </summary>
+        internal IReadOnlySet<int>? OmittedArgumentIndices { get; init; }
+
+        /// <summary>
         /// The Swift declaration this decl's C# name is shaped from: the full declaration for a
         /// reduced-arity overload (default-argument or gate-reduced), this decl otherwise. A name
         /// decision that reads the parameter list (the noun-getter <c>Get</c> prefix) reads it here,

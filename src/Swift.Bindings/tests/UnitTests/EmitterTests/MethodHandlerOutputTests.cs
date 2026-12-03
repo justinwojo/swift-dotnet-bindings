@@ -65,6 +65,57 @@ public class MethodHandlerOutputTests
     }
 
     /// <summary>
+    /// A C# callback's enum result crosses into Swift, which turns a raw value naming no case into a
+    /// trap (<c>init(rawValue:)!</c>). The result passes the enum's guard inside the callback's
+    /// envelope, so a value naming no case throws there: in a non-throwing callback the envelope
+    /// ends the process through <c>FailFastUnhandledClosureException</c>, whose message carries
+    /// the guard's, naming the enum and the value, instead of an unexplained Swift trap.
+    /// </summary>
+    [Fact]
+    public void Emit_CallbackReturningARawValueEnum_PassesItsGuardInsideTheFailFastEnvelope()
+    {
+        var typeDatabase = CreateTypeDatabase();
+        var testModule = new ModuleTypeDatabase("TestModule.Enums", "/tmp/TestModule.dylib");
+        testModule.RegisterType(
+            SwiftTypeName.FromModuleQualifiedName("TestModule.Level"),
+            new TypeRecord
+            {
+                CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "Level"),
+                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Level"),
+                MetadataAccessor = "$s10TestModule5LevelOMa",
+                Flags = TypeRecordFlags.SimpleEnum,
+                Kind = TypeRecordKind.Enum,
+                RawValueTypeName = "Swift.Int",
+                RawValueCrossesAsCaseTag = false,
+                HasCaseFloorGuard = true,
+            });
+        typeDatabase.AddModuleDatabase(testModule);
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var parentDecl = CreateClassDecl("Picker", moduleDecl);
+        var closureSpec = new ClosureTypeSpec(
+            arguments: new NamedTypeSpec("Swift.Int"),
+            returnType: new NamedTypeSpec("TestModule.Level"));
+        var method = CreateMethodDecl(
+            name: "pick",
+            parentDecl: parentDecl,
+            moduleDecl: moduleDecl,
+            returnType: new NamedTypeSpec("Swift.Int"),
+            isAsync: false,
+            throws: false,
+            methodType: MethodType.Static);
+        method.CSSignature.Add(CreateArgument("choose", closureSpec, moduleDecl));
+
+        var (csOutput, _) = EmitMethod(method, typeDatabase);
+
+        var guardAt = csOutput.IndexOf("global::TestModule.__LevelCaseFloors.Require(del(", StringComparison.Ordinal);
+        Assert.True(guardAt > 0, csOutput);
+        var tryAt = csOutput.LastIndexOf("try", guardAt, StringComparison.Ordinal);
+        var failFastAt = csOutput.IndexOf("FailFastUnhandledClosureException(", guardAt, StringComparison.Ordinal);
+        Assert.True(tryAt > 0 && failFastAt > guardAt, csOutput);
+        Assert.True(csOutput.IndexOf("catch", guardAt, StringComparison.Ordinal) < failFastAt, csOutput);
+    }
+
+    /// <summary>
     /// A <c>@_cdecl</c> wrapper takes an <c>inout</c> simple enum by address, so the C# side hands it
     /// an address, never the constant: the caller's own value when its bits are Swift's (an enum
     /// stored as its raw value), otherwise a buffer written and read back through the case codec.

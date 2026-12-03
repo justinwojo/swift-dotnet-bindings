@@ -497,6 +497,14 @@ namespace BindingsGeneration
         /// and never producing a negative literal a ulong-backed C# enum cannot hold. (Full
         /// unsigned-64-bit raw values are not yet supported end-to-end.)
         /// </summary>
+        /// <summary>
+        /// Whether each case's C# constant is its Swift raw value (<see cref="GetCaseMarshalScalar"/>
+        /// takes the raw-value path), rather than a name-keyed or declaration-order tag.
+        /// </summary>
+        public bool CaseConstantsAreRawValues =>
+            !HasNameKeyedCaseValues && IsIntegralRawRepresentable && !CrossesAsCaseTag
+            && IntegralRawValuesRepresentableAsInt64();
+
         public long GetCaseMarshalScalar(EnumCaseDecl target)
         {
             if (HasNameKeyedCaseValues)

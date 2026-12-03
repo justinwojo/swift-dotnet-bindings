@@ -57,6 +57,19 @@ public static partial class ConcreteProtocolSpecializationEmitter
                 out var cdeclSymbol, out var sigKey, out var naming, logger))
             return false;
 
+        // A specialization whose awaited call Swift would bind to a same-named declared-async sibling
+        // is withheld with a row naming that sibling.
+        if (LiftedSpecializationRival(synthesized, typeDatabase) is { } liftedCallWinner)
+        {
+            ReportCollector.RecordMemberSkipped(
+                surfaceOwner ?? DeclIdFactory.ForSpecialization(DeclIdFactory.ForMethod(originalMethod), SpecializationKey(pairing)),
+                parentTypeDecl,
+                SkipReason.AmbiguousSwiftOverloadCall,
+                $"The specialization for {string.Join(", ", pairing.Select(p => p.Conformer.SwiftQualifiedName))}: "
+                    + SwiftOverloadCallPinning.LiftedCallSkipDetail(originalMethod, liftedCallWinner));
+            return false;
+        }
+
         // A member no label or parameter type names apart from a sibling closing to the same C#
         // signature (ResolveCsmAsyncMethodNameInput) is withheld with a row naming the sibling.
         if (naming.RefusedFor is { } contested)
@@ -828,7 +841,8 @@ public static partial class ConcreteProtocolSpecializationEmitter
         if (!PassesAsyncMethodLevelGuards(method, parentTypeDecl, typeDatabase)
             || !IsEmittableAsyncPairing(method, parentTypeDecl, pairing, typeDatabase, moduleName, out var conformerTypeSpecs)
             || !TryBuildEmissionPlanCore(method, parentTypeDecl, pairing, conformerTypeSpecs, typeDatabase, moduleName,
-                out _, out _, out _, out var substitutedSignature))
+                out var synthesized, out _, out _, out var substitutedSignature)
+            || LiftedSpecializationRival(synthesized, typeDatabase) != null)
             return null;
         return BuildAsyncParameterTypesKey(method, pairing, substitutedSignature);
     }
@@ -924,6 +938,15 @@ public static partial class ConcreteProtocolSpecializationEmitter
     // ─── Shared guards ──────────────────────────────────────────────────
 
     /// <summary>
+    /// The declared-async sibling that would take the awaited call of a specialization lifted to async
+    /// by its isolation (<see cref="SwiftOverloadCallPinning.LiftedCallWinner"/>), or null. Asked of the
+    /// synthesized specialization, whose parameters are the conformer's types: a sibling that could
+    /// accept some argument of the open generic type may accept none of a given conformer's.
+    /// </summary>
+    private static string? LiftedSpecializationRival(MethodDecl synthesized, ITypeDatabase typeDatabase)
+        => SwiftOverloadCallPinning.LiftedCallWinner(synthesized, typeDatabase);
+
+    /// <summary>
     /// Method-level CSM-async guards that don't depend on a specific conformer pairing.
     /// Both <see cref="TryEmitConcreteOverloadAsync"/> and <see cref="IsCsmAsyncEligible"/>
     /// share this so the predicate can't be looser than the emitter.
@@ -967,11 +990,11 @@ public static partial class ConcreteProtocolSpecializationEmitter
                 method.Name);
             return false;
         }
-        // A member lifted to async whose awaited call Swift would resolve to a declared-async sibling,
-        // and an async member taking an inout parameter, are refused and reported as declarations
-        // (IHandler, MemberValidationPipeline); no specialization of them is emitted either.
-        if (SwiftOverloadCallPinning.LiftedCallWinner(method, typeDatabase) != null
-            || method.CSSignature.Skip(1).Any(a => a.IsInOut))
+        // An async member taking an inout parameter is refused and reported as a declaration
+        // (MemberValidationPipeline); no specialization of it is emitted either. Whether a member
+        // lifted to async by its isolation loses its awaited call to a declared-async sibling is
+        // asked of each specialization (LiftedSpecializationRival), once its types are concrete.
+        if (method.CSSignature.Skip(1).Any(a => a.IsInOut))
             return false;
         if (!WrapperValidation.IsXCFrameworkMode(typeDatabase)) return false;
         return true;
@@ -1167,10 +1190,16 @@ public static partial class ConcreteProtocolSpecializationEmitter
             if (!TryBuildEmissionPlan(
                     method, parentTypeDecl, pairing, conformerTypeSpecs,
                     typeDatabase, moduleName,
-                    out _, out _, out _, out var sigKey, out var naming))
+                    out var synthesized, out _, out _, out var sigKey, out var naming))
                 continue;
-            // A specialization no name separates from a sibling reserves nothing; the emitter
-            // withholds it with a row.
+            // A specialization no name separates from a sibling, or whose awaited call a declared-async
+            // sibling would take, reserves nothing; the emitter withholds it with a row. The method
+            // still routes here so that row names the sibling that takes that specialization's call.
+            if (LiftedSpecializationRival(synthesized, typeDatabase) != null)
+            {
+                routesWithdrawnSpecialization = true;
+                continue;
+            }
             if (naming.RefusedFor is not null)
                 continue;
             if (EmissionAttempt.TryGetFault(DeclIdFactory.ForSpecialization(methodId, SpecializationKey(pairing)), out _))

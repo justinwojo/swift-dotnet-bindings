@@ -716,6 +716,36 @@ public class ProtocolConformanceValidatorTests
         Assert.True(result);
     }
 
+    // A witness lifted to async by its isolation is withheld when the call its wrapper awaits would
+    // reach a same-named declared-async sibling (here provideValue(extra: = 100) async), so the class
+    // never declares the member; the conformance must drop with it, or the class fails CS0535.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CanFullyImplementProtocol_LiftedWitnessTheAwaitedCallPassesBy_DropsConformance(bool asyncSibling)
+    {
+        var typeDatabase = CreateTypeDatabase();
+        var moduleDecl = CreateModuleDecl("TestModule");
+        var protocolDecl = CreateAsyncIntProvider(moduleDecl);
+        protocolDecl.Methods[0] = protocolDecl.Methods[0] with { IsAsyncByIsolation = true, ParentDecl = protocolDecl };
+        moduleDecl.Protocols.Add(protocolDecl);
+
+        var concreteType = CreateClassDecl("IsolatedHolder", moduleDecl);
+        concreteType.Methods.Add(CreateAsyncIntMethod(
+            "provideValue", "$s10TestModule14IsolatedHolderC12provideValueSiyF", concreteType, moduleDecl) with { IsAsyncByIsolation = true });
+        var sibling = CreateAsyncIntMethod(
+            "provideValue", "$s10TestModule14IsolatedHolderC12provideValue5extraS2i_tYaF", concreteType, moduleDecl) with { IsAsync = asyncSibling };
+        var extra = CreateArgument("extra", new NamedTypeSpec("Swift.Int"), moduleDecl);
+        extra.HasDefaultArg = true;
+        extra.SwiftDefaultExpression = "100";
+        sibling.CSSignature.Add(extra);
+        concreteType.Methods.Add(sibling);
+
+        var validator = new ProtocolConformanceValidator(moduleDecl, typeDatabase);
+
+        Assert.Equal(!asyncSibling, validator.CanFullyImplementProtocol(concreteType, protocolDecl));
+    }
+
     // A Swift class's C# projection carries a `Payload` handle, so its witness `payload()` is emitted
     // as `PayloadMethod` and cannot implement the interface's `Payload()`. The prediction has to see
     // the generated member too, or it keeps a conformance the class never satisfies (CS0535).

@@ -628,6 +628,17 @@ public class ProtocolConformanceValidator
                 return Fail(BindingItemKind.Method, protoMethod.Name, "the conforming type's method takes an async closure with no Swift bridge adapter, and no default interface member covers it");
             }
 
+            // Handler-layer agreement for a witness lifted to async by its isolation: the class body
+            // withholds it when the call its wrapper awaits would reach a same-named declared-async
+            // sibling instead (BaseHandler.HandleBaseDecl), so the interface member would have no witness.
+            if (SwiftOverloadCallPinning.LiftedCallWinner(concreteMethod, _typeDatabase) is { } liftedRival)
+            {
+                if (_extensionDefaultsIndex != null &&
+                    _extensionDefaultsIndex.HasMethodDefault(qualifiedName, protoMethod))
+                    continue; // Satisfied by DIM in interface
+                return Fail(BindingItemKind.Method, protoMethod.Name, $"the conforming type's method is withheld because the call its wrapper awaits would reach '{SwiftOverloadCallPinning.DescribeRival(liftedRival)}' instead, and no default interface member covers it");
+            }
+
             // Check C# name parity: the concrete type's method is emitted via GetPublicMethodName
             // with the concrete type's property names. If a property collision causes a "Method"
             // suffix, the emitted name won't match the interface member name → CS0535.
@@ -823,6 +834,14 @@ public class ProtocolConformanceValidator
                     _extensionDefaultsIndex.HasMethodDefault(qualifiedName, protoMethod))
                     continue; // Satisfied by DIM in interface
                 return Fail(BindingItemKind.Method, protoMethod.Name, "the conforming type's static method takes an async closure with no Swift bridge adapter, and no default interface member covers it");
+            }
+
+            if (SwiftOverloadCallPinning.LiftedCallWinner(concreteMethod, _typeDatabase) is { } liftedStaticRival)
+            {
+                if (_extensionDefaultsIndex != null &&
+                    _extensionDefaultsIndex.HasMethodDefault(qualifiedName, protoMethod))
+                    continue; // Satisfied by DIM in interface
+                return Fail(BindingItemKind.Method, protoMethod.Name, $"the conforming type's static method is withheld because the call its wrapper awaits would reach '{SwiftOverloadCallPinning.DescribeRival(liftedStaticRival)}' instead, and no default interface member covers it");
             }
 
             // Check C# name parity (same logic as instance methods)

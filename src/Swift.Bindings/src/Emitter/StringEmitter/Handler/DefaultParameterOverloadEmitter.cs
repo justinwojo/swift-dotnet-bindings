@@ -1070,6 +1070,7 @@ public static class DefaultParameterOverloadEmitter
             UsesWrapperLibrary = true,
             CallsDefaultArgumentShim = true,
             DefaultArgumentsOmittedFrom = original,
+            OmittedArgumentIndices = dropIndices,
             AvailabilityAnnotations = original.AvailabilityAnnotations,
             // A shorter overload of a simulator-only member reaches the same missing device symbol,
             // so it is refused, and documented as refused, the same way.

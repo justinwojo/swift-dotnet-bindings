@@ -208,6 +208,15 @@ internal static class SwiftOverloadCallPinning
             return SwiftCallPinPlan.Unchanged;
 
         var siblings = VisibleSiblings(declaration);
+        // A member lifted to async by its isolation is awaited, so a declared-async sibling another
+        // declaration adds takes the shortened call too (LiftedCallWinner). Where such a declaration
+        // was not parsed, nothing says the call this base name writes reaches the member.
+        if (declaration.IsAsyncByIsolation)
+        {
+            siblings.AddRange(FurtherAsyncSiblings(declaration, typeDatabase, out var unseen, out _).Where(IsDeclaredAsync));
+            if (unseen != null)
+                return new SwiftCallPinPlan(NoPins, "async declaration " + unseen + " may hold");
+        }
         var bound = BoundTypeParameters(declaration, callTarget, concreteArgType);
         if (bound.Count > 0)
             siblings.RemoveAll(sibling => PinsAnotherSpecialization(sibling, declaration, bound));
@@ -362,18 +371,32 @@ internal static class SwiftOverloadCallPinning
     /// call over the synchronous member, favoring included. A call by full name
     /// (<see cref="CallsByFullName"/>) still reaches a sibling under the same full name (an async twin
     /// taking the same arguments), which no spelling of the call can tell apart; a call by base name
-    /// reaches any sibling that accepts it, defaulted parameters included. Such a member is withheld:
-    /// a sibling only a later module declares stays out of reach of this check, which is why the
-    /// full name is used wherever it can be.
+    /// reaches any sibling that accepts it, defaulted parameters included. Such a member is withheld.
+    ///
+    /// <para>The siblings are every same-named member the wrapper's call can see: the type's own and
+    /// inherited ones (<see cref="VisibleSiblings"/>), and those other declarations add
+    /// (<see cref="FurtherAsyncSiblings"/>): the members a dependency declares on a type this module
+    /// extends, a dependency superclass's, and the extension members of a protocol the type conforms
+    /// to. Where such a declaration was not parsed (a dependency read from its database alone, a
+    /// superclass from another framework), a call by base name is withheld too
+    /// (<see cref="IsUnseenRival"/>): nothing says no sibling there takes it. A call by full name
+    /// keeps its member, since only a twin under the same full name could take it.</para>
     /// </summary>
     public static string? LiftedCallWinner(MethodDecl method, ITypeDatabase? typeDatabase)
     {
         if (!method.IsAsyncByIsolation || method.AsyncPropertyName != null || method.IsAccessor)
             return null;
         var declaration = method.SpecializedFrom ?? method;
-        var siblings = VisibleSiblings(declaration).Where(IsDeclaredAsync).ToList();
+        var siblings = VisibleSiblings(declaration)
+            .Concat(FurtherAsyncSiblings(declaration, typeDatabase, out var unseen, out var unseenTwin))
+            .Where(IsDeclaredAsync)
+            .ToList();
+        // An unparsed declaration under the member's own full name takes even a call by full name.
+        if (unseenTwin != null)
+            return UnseenRivalPrefix + unseenTwin;
+        bool byFullName = CallsByFullName(method);
         if (siblings.Count == 0)
-            return null;
+            return byFullName || unseen == null ? null : UnseenRivalPrefix + unseen;
 
         var kinds = new NominalKinds(typeDatabase);
         var declared = DeclaredParameters(method, declaration);
@@ -389,7 +412,6 @@ internal static class SwiftOverloadCallPinning
                 : new CallArg(label, declared(arg), passed.ToString(), passed, null));
         }
 
-        bool byFullName = CallsByFullName(method);
         foreach (var sibling in siblings)
         {
             // A full name names only the declarations with exactly the member's argument labels.
@@ -399,16 +421,239 @@ internal static class SwiftOverloadCallPinning
                 continue;
             return Describe(sibling) + " async";
         }
-        return null;
+        return byFullName || unseen == null ? null : UnseenRivalPrefix + unseen;
     }
+
+    private const string UnseenRivalPrefix = "\u0001unseen:";
+
+    /// <summary>
+    /// Whether <paramref name="winningSibling"/>, from <see cref="LiftedCallWinner"/>, names
+    /// declarations this generation could not see rather than one sibling.
+    /// </summary>
+    internal static bool IsUnseenRival(string winningSibling) =>
+        winningSibling.StartsWith(UnseenRivalPrefix, StringComparison.Ordinal);
 
     /// <summary>
     /// The report detail of a member <see cref="LiftedCallWinner"/> refused for
     /// <paramref name="winningSibling"/>.
     /// </summary>
     public static string LiftedCallSkipDetail(MethodDecl method, string winningSibling) =>
-        $"'{Describe(method)}' is isolated to an actor, so its binding awaits it; from that async body Swift resolves " +
-        $"the call to the same-named '{winningSibling}', which it prefers over a synchronous declaration.";
+        IsUnseenRival(winningSibling) && CallsByFullName(method)
+            ? $"'{Describe(method)}' is isolated to an actor, so its binding awaits it by its full name; from that async body " +
+              $"Swift prefers an async declaration under the same full name over a synchronous one, and " +
+              $"{winningSibling[UnseenRivalPrefix.Length..]} may be one this generation cannot see."
+        : IsUnseenRival(winningSibling)
+            ? $"'{Describe(method)}' is isolated to an actor, so its binding awaits it by its base name; from that async body " +
+              $"Swift prefers a same-named async declaration that accepts the call over a synchronous one, and " +
+              $"{winningSibling[UnseenRivalPrefix.Length..]} may declare one this generation cannot see."
+            : $"'{Describe(method)}' is isolated to an actor, so its binding awaits it; from that async body Swift resolves " +
+              $"the call to the same-named '{winningSibling}', which it prefers over a synchronous declaration.";
+
+    /// <summary>
+    /// <see cref="LiftedCallWinner"/>'s rival for a log line: the sibling, or where an unseen one may be.
+    /// </summary>
+    public static string DescribeRival(string winningSibling) =>
+        IsUnseenRival(winningSibling) ? winningSibling[UnseenRivalPrefix.Length..] : winningSibling;
+
+    /// <summary>
+    /// Same-named members the awaited call to <paramref name="declaration"/> can see that
+    /// <see cref="VisibleSiblings"/> does not: declarations of another module, and protocol
+    /// extensions. <paramref name="unseen"/> names, for the report, declarations that may hold more
+    /// but were not parsed, or is null. A standard-library or platform protocol's extensions are not
+    /// looked at.
+    /// </summary>
+    private static List<MethodDecl> FurtherAsyncSiblings(
+        MethodDecl declaration, ITypeDatabase? typeDatabase, out string? unseen, out string? unseenTwin)
+    {
+        unseen = null;
+        unseenTwin = null;
+        var found = new List<MethodDecl>();
+        var dependencies = typeDatabase?.GetDependencyModuleDecls() ?? Array.Empty<ModuleDecl>();
+        var ownModule = declaration.ModuleDecl;
+        var modules = (ownModule != null ? new[] { ownModule } : Array.Empty<ModuleDecl>()).Concat(dependencies).ToList();
+
+        void AddSameNamed(IEnumerable<MethodDecl> members)
+        {
+            found.AddRange(members.Where(m =>
+                !ReferenceEquals(m, declaration) &&
+                string.Equals(m.Name, declaration.Name, StringComparison.Ordinal) &&
+                m.IsConstructor == declaration.IsConstructor &&
+                m.MethodType == declaration.MethodType &&
+                !m.IsAccessor && !m.IsModuleInternal && !m.IsSpiProtected &&
+                !IsSameDeclaration(m, declaration)));
+        }
+
+        if (declaration.ParentDecl is not TypeDecl typeDecl)
+        {
+            // A free function: the wrapper imports every dependency, whose free functions its
+            // unqualified call sees beside the module's own.
+            foreach (var dependency in dependencies.Where(d => d.Name != ownModule?.Name))
+                AddSameNamed(dependency.Methods);
+            return found;
+        }
+
+        // The type, then its superclasses. VisibleSiblings has already read the type's own members
+        // and the superclasses it reaches through ResolvedSuperclass; a type another module declares
+        // adds what that module gives it, and a superclass only a dependency declares is read here.
+        var protocols = new List<SwiftTypeName>();
+        var visited = new HashSet<TypeDecl>(ReferenceEqualityComparer.Instance);
+        TypeDecl? node = typeDecl;
+        bool covered = true;
+        while (node != null && visited.Add(node))
+        {
+            if (!covered)
+                AddSameNamed(node.Methods);
+            protocols.AddRange(ConformancesOf(node));
+            TypeDecl? declared = null;
+            if (ownModule != null && !string.Equals(node.SwiftTypeName.Module, ownModule.Name, StringComparison.Ordinal))
+            {
+                declared = dependencies.Where(d => d.Name == node.SwiftTypeName.Module)
+                    .Select(d => FindTypeDecl(d, node.SwiftTypeName)).FirstOrDefault(t => t != null);
+                if (declared == null)
+                {
+                    if (!IsTransparentForeignType(node.SwiftTypeName))
+                        unseen ??= $"the members module '{node.SwiftTypeName.Module}' declares on '{node.SwiftTypeName.ModuleQualifiedName}'";
+                }
+                else if (!ReferenceEquals(declared, node))
+                {
+                    AddSameNamed(declared.Methods);
+                    protocols.AddRange(ConformancesOf(declared));
+                }
+                // Another dependency extending the same type adds members the wrapper, which imports
+                // every dependency, sees beside it.
+                foreach (var extending in dependencies.Where(d => d.Name != node.SwiftTypeName.Module)
+                             .Select(d => FindTypeDecl(d, node.SwiftTypeName))
+                             .OfType<TypeDecl>()
+                             .Where(t => !ReferenceEquals(t, node) && !ReferenceEquals(t, declared)))
+                {
+                    AddSameNamed(extending.Methods);
+                    protocols.AddRange(ConformancesOf(extending));
+                }
+            }
+
+            var viaNode = node as ClassDecl;
+            var source = (declared as ClassDecl) ?? viaNode;
+            if (source == null)
+                break;
+            if (source.ResolvedSuperclass != null)
+            {
+                covered = covered && ReferenceEquals(source, viaNode);
+                node = source.ResolvedSuperclass;
+                continue;
+            }
+            if (source.DirectSuperclassName is not { } superName || superName == "NSObject")
+                break;
+            if (!SwiftTypeName.TryFromModuleQualifiedName(superName, out var superType))
+            {
+                unseen ??= $"its superclass '{superName}'";
+                break;
+            }
+            if (IsTransparentForeignType(superType))
+                break;
+            var superDecl = modules.Select(m => FindTypeDecl(m, superType)).FirstOrDefault(t => t != null);
+            if (superDecl == null)
+            {
+                unseen ??= $"its superclass '{superName}'";
+                break;
+            }
+            covered = false;
+            node = superDecl;
+        }
+
+        // The extension members of every protocol the type, or the protocol itself, conforms to.
+        if (typeDecl is ProtocolDecl ownProtocol)
+            protocols.Add(ownProtocol.SwiftTypeName);
+        var seenProtocols = new HashSet<string>(StringComparer.Ordinal);
+        var queue = new Queue<SwiftTypeName>(protocols);
+        while (queue.Count > 0)
+        {
+            var name = queue.Dequeue();
+            if (!seenProtocols.Add(name.ModuleQualifiedName))
+                continue;
+            // A parsed module's extension of a protocol another module declares is not kept as
+            // members (only class and struct receivers reach the cross-module path); the parser
+            // records each such member unbound, without a signature to rank. A same-named one that
+            // may be async may take the call: by base name always, by full name when it is a twin.
+            // The parser records the ABI's spelling: the Swift name (`checked`, where the declaration
+            // holds the C#-safe `_checked`) and labels without backticks.
+            var swiftName = Unescaped(declaration.GetSwiftName());
+            var labels = LabelsOf(Describe(declaration));
+            bool isStatic = declaration.MethodType != MethodType.Instance;
+            foreach (var (extendingModule, member) in modules
+                         .SelectMany(m => m.UnboundForeignReceiverMembers.Select(u => (m, u)))
+                         .Where(x => x.u.Kind == BindingItemKind.Method && x.u.IsPublic && x.u.IsAsync != false
+                             && string.Equals(x.u.ForeignTypeQualifiedName, name.ModuleQualifiedName, StringComparison.Ordinal)
+                             && string.Equals(Unescaped(x.u.Name), swiftName, StringComparison.Ordinal)
+                             && (x.u.IsStatic ?? false) == isStatic))
+            {
+                var where = $"the extension member '{member.PrintedName ?? member.Name}' module '{extendingModule.Name}' adds to protocol '{name.ModuleQualifiedName}'";
+                unseen ??= where;
+                if (member.PrintedName == null || string.Equals(LabelsOf(member.PrintedName), labels, StringComparison.Ordinal))
+                    unseenTwin ??= where;
+            }
+            var protocol = modules.SelectMany(m => m.Protocols)
+                .FirstOrDefault(p => p.SwiftTypeName.ModuleQualifiedName == name.ModuleQualifiedName)
+                ?? modules.Select(m => FindTypeDecl(m, name)).OfType<ProtocolDecl>().FirstOrDefault();
+            if (protocol == null)
+            {
+                // A protocol of a module this generation read only from its database can carry
+                // extension members it cannot see. One a parsed module does not declare publicly has
+                // no extension the wrapper can call, and the standard library's and the platform's
+                // are not looked at.
+                if (!string.IsNullOrEmpty(name.Module) && !modules.Any(m => m.Name == name.Module)
+                    && !AppleFrameworkRegistry.IsSwiftSystemModule(name.Module)
+                    && !AppleFrameworkRegistry.IsKnownModule(name.Module))
+                    unseen ??= $"the extensions of protocol '{name.ModuleQualifiedName}'";
+                continue;
+            }
+            AddSameNamed(protocol.ExtensionMembers.OfType<MethodDecl>());
+            if (!ReferenceEquals(protocol, typeDecl))
+                AddSameNamed(protocol.Methods);
+            foreach (var inherited in protocol.InheritedProtocols)
+            {
+                var inheritedModule = string.IsNullOrEmpty(inherited.Module) ? protocol.SwiftTypeName.Module : inherited.Module;
+                queue.Enqueue(SwiftTypeName.FromModuleQualifiedName($"{inheritedModule}.{inherited.NameWithoutModule}"));
+            }
+        }
+        return found;
+    }
+
+    private static string Unescaped(string name) => name.Replace("`", "", StringComparison.Ordinal);
+
+    /// <summary>The argument-label part of a full name (<c>(_:extra:)</c>), without backticks.</summary>
+    private static string LabelsOf(string fullName)
+    {
+        var open = fullName.IndexOf('(');
+        return open < 0 ? "()" : Unescaped(fullName[open..]);
+    }
+
+    private static IEnumerable<SwiftTypeName> ConformancesOf(TypeDecl typeDecl) => typeDecl switch
+    {
+        ClassDecl c => c.Conformances.Select(x => x.Protocol),
+        StructDecl s => s.Conformances.Select(x => x.Protocol),
+        EnumDecl e => e.Conformances.Select(x => x.Protocol),
+        _ => [],
+    };
+
+    /// <summary>A foreign type whose members hold no same-named async declaration a binding could lose a call to.</summary>
+    private static bool IsTransparentForeignType(SwiftTypeName typeName) =>
+        typeName.Name == "NSObject" && typeName.Module is "ObjectiveC" or "Foundation";
+
+    private static TypeDecl? FindTypeDecl(ModuleDecl module, SwiftTypeName typeName)
+    {
+        static TypeDecl? Search(IEnumerable<TypeDecl> types, SwiftTypeName name)
+        {
+            foreach (var type in types)
+            {
+                if (type.SwiftTypeName == name)
+                    return type;
+                if (Search(type.Types, name) is { } nested)
+                    return nested;
+            }
+            return null;
+        }
+        return Search(module.Types, typeName) ?? Search(module.Protocols, typeName);
+    }
 
     /// <summary>The parameters Swift declares, debug parameters emission removed included.</summary>
     private static IEnumerable<ArgumentDecl> SwiftParameters(MethodDecl method)

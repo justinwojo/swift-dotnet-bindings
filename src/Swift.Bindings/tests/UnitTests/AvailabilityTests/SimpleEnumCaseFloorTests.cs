@@ -260,6 +260,124 @@ public class SimpleEnumCaseFloorTests
     /// A downstream binding reads the enum's record from the module database, so the guard must
     /// survive the round trip or the downstream refuses nothing.
     /// </summary>
+    /// <summary>
+    /// An <c>@objc</c> enum crosses as its raw value, and the wrapper turns it back into a case with
+    /// <c>init(rawValue:)</c>, stopping the process when that finds none. Its guard passes the cases
+    /// the binding declares, asks Swift about any other value (a case a newer binary added is still a
+    /// case), and throws <see cref="ArgumentOutOfRangeException"/> naming the enum and the value
+    /// otherwise; the wrapper exports the question beside the enum's other members.
+    /// </summary>
+    [Fact]
+    public void ObjcEnum_GetsARequireThatAsksSwiftWhetherAnUndeclaredRawValueNamesACase()
+    {
+        var enumDecl = CreateEnum(("quiet", null), ("loud", null));
+        enumDecl.IsObjC = true;
+        enumDecl.RawValueTypeName = "Swift.Int";
+        enumDecl.Cases[0].RawValue = "1";
+        enumDecl.Cases[1].RawValue = "5";
+        enumDecl.Properties.Add(CreateInstanceIntProperty("weight", enumDecl));
+
+        Assert.True(SimpleEnumCaseFloors.NeedsGuard(enumDecl));
+        var (cs, swift) = EmitBoth(enumDecl);
+
+        var require = EqualityFloorEmissionTests.Body(cs, "public static global::TestModule.Status Require(global::TestModule.Status value)");
+        Assert.Contains("if (value is global::TestModule.Status.Quiet or global::TestModule.Status.Loud)", require);
+        var ask = require.IndexOf("NamesRawValue(", StringComparison.Ordinal);
+        var refusal = require.IndexOf("ArgumentOutOfRangeException", StringComparison.Ordinal);
+        Assert.True(ask > 0 && refusal > ask, require);
+        Assert.Contains("Status value {", require);
+        Assert.Contains("names no case of the Swift enum.", require);
+        Assert.DoesNotContain("PlatformNotSupportedException", require);
+        Assert.Contains("public static partial class __StatusCaseFloors", cs);
+        var symbol = SimpleEnumCaseFloors.NamesRawValueSymbol(enumDecl);
+        Assert.StartsWith("SBW_TestModule_Status_", symbol);
+        Assert.Contains($"EntryPoint = \"{symbol}\"", cs);
+        Assert.Contains("private static partial byte NamesRawValue(", cs);
+        // Every value the binding hands Swift passes the guard first.
+        Assert.Contains($"PInvoke_GetWeight((long){Guard}(self))", cs);
+
+        Assert.Contains($"@_cdecl(\"{symbol}\")", swift);
+        Assert.Contains("TestModule.Status.RawValue(exactly: rawValue)", swift);
+        Assert.Contains("TestModule.Status(rawValue: raw) == nil ? 0 : 1", swift);
+        AssertParses(cs);
+    }
+
+    /// <summary>
+    /// A case with no raw value the interface spells takes its constant from Swift's implicit
+    /// numbering, which a generation without the interface falls back to as well, so the constant is
+    /// not proof that Swift has that raw value: the guard asks Swift rather than passing it.
+    /// </summary>
+    [Fact]
+    public void ObjcEnum_CaseWithoutASpelledRawValue_IsAskedAboutNotTrusted()
+    {
+        var enumDecl = CreateEnum(("quiet", null), ("loud", null));
+        enumDecl.IsObjC = true;
+        enumDecl.RawValueTypeName = "Swift.Int";
+        enumDecl.Cases[0].RawValue = "1";
+        enumDecl.Properties.Add(CreateInstanceIntProperty("weight", enumDecl));
+
+        var (cs, _) = EmitBoth(enumDecl);
+        var require = EqualityFloorEmissionTests.Body(cs, "public static global::TestModule.Status Require(global::TestModule.Status value)");
+        Assert.Contains("if (value is global::TestModule.Status.Quiet)", require);
+        Assert.DoesNotContain("Status.Loud", require);
+        Assert.Contains("NamesRawValue(", require);
+        AssertParses(cs);
+    }
+
+    /// <summary>
+    /// A raw value above <see cref="long.MaxValue"/> makes every constant of the enum its declaration
+    /// order, so even a spelled raw value's constant is not the value Swift is handed: nothing passes
+    /// without asking Swift.
+    /// </summary>
+    [Fact]
+    public void ObjcEnum_ConstantsThatAreNotRawValues_AreAllAskedAbout()
+    {
+        var enumDecl = CreateEnum(("ordinary", null), ("huge", null));
+        enumDecl.IsObjC = true;
+        enumDecl.RawValueTypeName = "Swift.UInt64";
+        enumDecl.Cases[0].RawValue = "3";
+        enumDecl.Cases[1].RawValue = "9223372036854775808";
+        enumDecl.Properties.Add(CreateInstanceIntProperty("weight", enumDecl));
+
+        Assert.False(enumDecl.CaseConstantsAreRawValues);
+        var (cs, _) = EmitBoth(enumDecl);
+        var require = EqualityFloorEmissionTests.Body(cs, "public static global::TestModule.Status Require(global::TestModule.Status value)");
+        Assert.DoesNotContain("if (value is", require);
+        Assert.Contains("NamesRawValue(", require);
+    }
+
+    /// <summary>A top-level <c>Host_Mode</c> and a nested <c>Host.Mode</c> each get their own question.</summary>
+    [Fact]
+    public void NamesRawValueSymbol_KeepsNestedAndUnderscoredNamesApart()
+    {
+        var nested = CreateEnum(("a", null));
+        nested.SwiftTypeName = SwiftTypeName.FromModuleQualifiedName($"{Module}.Host.Mode");
+        var flat = CreateEnum(("a", null));
+        flat.SwiftTypeName = SwiftTypeName.FromModuleQualifiedName($"{Module}.Host_Mode");
+
+        Assert.NotEqual(SimpleEnumCaseFloors.NamesRawValueSymbol(nested), SimpleEnumCaseFloors.NamesRawValueSymbol(flat));
+        Assert.NotEqual(SimpleEnumCaseFloors.NamesRawValueSwiftFunction(nested), SimpleEnumCaseFloors.NamesRawValueSwiftFunction(flat));
+    }
+
+    /// <summary>
+    /// An enum whose values cross as a case tag, or as their raw value only through a case codec,
+    /// keeps the runtime's case check; only a raw-value crossing gets the Swift question.
+    /// </summary>
+    [Fact]
+    public void SwiftIntRawValueEnum_CrossesAsACaseTag_AndGetsNoRawValueQuestion()
+    {
+        var enumDecl = CreateEnum(("quiet", null), ("loud", null));
+        enumDecl.RawValueTypeName = "Swift.Int";
+        enumDecl.Cases[0].RawValue = "1";
+        enumDecl.Cases[1].RawValue = "5";
+
+        Assert.False(SimpleEnumCaseFloors.RefusesUnnamedRawValues(enumDecl));
+        Assert.False(SimpleEnumCaseFloors.NeedsGuard(enumDecl));
+        var (cs, swift) = EmitBoth(enumDecl);
+        Assert.DoesNotContain("NamesRawValue", cs);
+        Assert.DoesNotContain("NamesRawValue", swift);
+    }
+
     [Fact]
     public async Task CaseFloorGuard_RoundTripsThroughTheModuleDatabase()
     {

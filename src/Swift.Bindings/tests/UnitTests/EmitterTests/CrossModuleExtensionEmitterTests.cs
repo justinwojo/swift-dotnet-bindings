@@ -99,6 +99,12 @@ public class CrossModuleExtensionEmitterTests
         // trampoline path and surface as a Task-returning extension method.
         Assert.Contains("DoWorkAsync", result);
         Assert.Contains("System.Threading.Tasks.Task", result);
+        // The completion callback reads an error box on any async member, so the class declares the
+        // helpers it calls even when the member does not throw.
+        Assert.Contains("NativeMethods.SBW_GetErrorDescription(errorPtr)", result);
+        var nativeMethods = result[result.IndexOf("class NativeMethods", StringComparison.Ordinal)..];
+        Assert.Contains(" SBW_GetErrorDescription(", nativeMethods);
+        Assert.Contains(" SBW_ReleaseError(", nativeMethods);
     }
 
     [Fact]

@@ -222,9 +222,22 @@ namespace BindingsGeneration
             // A case floored above the enum is refused before its value reaches Swift, which cannot
             // represent it on an older OS and traps. Every site that hands this enum's value to native
             // code calls the guard the enum's type record names; it is written here, beside the enum.
+            // An enum crossing as its raw value also refuses there a value that is the raw value of no
+            // case, which the wrapper's init(rawValue:) would find no case for and trap on; Swift
+            // answers whether a value names a case through a function written beside the guard.
             if (CaseFloorGuardOf(enumDecl, typeDatabase) != null
                 && typeDatabase.TryGetTypeRecord(enumDecl.SwiftTypeName, out var enumRecord))
-                SimpleEnumCaseFloors.EmitGuard(csWriter, enumDecl, enumRecord.CSharpTypeName, caseNameMap);
+            {
+                RawValueCheck? rawValueCheck = null;
+                if (enumRecord.HasCaseFloorGuard && SimpleEnumCaseFloors.RefusesUnnamedRawValues(enumDecl))
+                {
+                    rawValueCheck = new RawValueCheck(
+                        GetCSharpEnumUnderlyingType(enumDecl.RawValueTypeName),
+                        typeDatabase.AsyncLibraryName ?? typeDatabase.GetLibraryPath(moduleDecl.Name));
+                    EmitNamesRawValueFunction(swiftWriter, enumDecl, rawValueCheck.UnderlyingType);
+                }
+                SimpleEnumCaseFloors.EmitGuard(csWriter, enumDecl, enumRecord.CSharpTypeName, caseNameMap, rawValueCheck);
+            }
 
             // Emit @_cdecl metadata wrapper for simple enums (needed for correct SwiftOptional<T> layout).
             // Simple enums can't implement ISwiftObject, so metadata is registered via module initializer.
@@ -772,6 +785,27 @@ namespace BindingsGeneration
             csWriter.Indent--;
             csWriter.WriteLine("}");
             csWriter.WriteLine();
+        }
+
+        /// <summary>
+        /// The wrapper function a raw-value enum's <c>Require</c> asks whether a raw value names a case
+        /// (<see cref="SimpleEnumCaseFloors.RefusesUnnamedRawValues"/>): 1 when <c>init(rawValue:)</c>
+        /// finds one, 0 otherwise, a value outside the raw type's range included.
+        /// </summary>
+        private static void EmitNamesRawValueFunction(SwiftWriter swiftWriter, EnumDecl enumDecl, string csUnderlyingType)
+        {
+            var swiftScalarType = GetSwiftScalarType(csUnderlyingType);
+            var enumQualifiedName = enumDecl.SwiftTypeName.ModuleQualifiedName;
+            swiftWriter.WriteLine($"// Whether a raw value names a case of {enumQualifiedName}, for the guard its C# values pass on their way here.");
+            WrapperEmitterHelpers.EmitSwiftAvailability(swiftWriter, WrapperEmitterHelpers.MergeAvailability(null, enumDecl));
+            swiftWriter.WriteLine($"@_cdecl(\"{SimpleEnumCaseFloors.NamesRawValueSymbol(enumDecl)}\")");
+            swiftWriter.WriteLine($"public func {SimpleEnumCaseFloors.NamesRawValueSwiftFunction(enumDecl)}(_ rawValue: {swiftScalarType}) -> Swift.UInt8 {{");
+            swiftWriter.Indent++;
+            swiftWriter.WriteLine($"guard let raw = {enumQualifiedName}.RawValue(exactly: rawValue) else {{ return 0 }}");
+            swiftWriter.WriteLine($"return {enumQualifiedName}(rawValue: raw) == nil ? 0 : 1");
+            swiftWriter.Indent--;
+            swiftWriter.WriteLine("}");
+            swiftWriter.WriteLine();
         }
 
         /// <summary>

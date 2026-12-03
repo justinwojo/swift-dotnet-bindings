@@ -1068,14 +1068,11 @@ public class ConcreteSpecializationEngineTests
 
     /// <summary>
     /// A specialization is emitted apart from its declaration, so the declaration's refusals must
-    /// hold for it too: a member lifted to async beside a declared-async twin (whose awaited call
-    /// Swift resolves to the twin) and an async member taking an inout parameter get no
-    /// specialization, as their declarations get no binding.
+    /// hold for it too: an async member taking an inout parameter gets no specialization, as its
+    /// declaration gets no binding.
     /// </summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void IsCsmAsyncEligible_RefusesWhatTheDeclarationRefuses(bool inout)
+    [Fact]
+    public void IsCsmAsyncEligible_InoutParameter_RefusesWhatTheDeclarationRefuses()
     {
         var (typeDecl, db, engine) = CreateHostWithJoinItemsOverloads(AsyncJoinItemsSignature(), AsyncJoinItemsSignature());
         db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.Int"), "System", "Int64");
@@ -1088,12 +1085,94 @@ public class ConcreteSpecializationEngineTests
         second.IsAsync = true;
         Assert.True(ConcreteProtocolSpecializationEmitter.IsCsmAsyncEligible(first, typeDecl, db, engine, new ModuleEmissionContext()));
 
-        if (inout)
-            first.CSSignature[^1].IsInOut = true;
-        else
-            first.IsAsyncByIsolation = true;
+        first.CSSignature[^1].IsInOut = true;
 
         Assert.False(ConcreteProtocolSpecializationEmitter.IsCsmAsyncEligible(first, typeDecl, db, engine, new ModuleEmissionContext()));
+    }
+
+    /// <summary>
+    /// A generic member lifted to async by its isolation is awaited from an async body, where Swift
+    /// takes a same-named declared-async sibling that accepts the call. Whether one does is a
+    /// question about each specialization's argument types, not the open generic's: a sibling
+    /// taking <c>Int</c> accepts no <c>ConcreteItem</c>, so that specialization binds, while a
+    /// sibling taking <c>ConcreteItem</c> takes its call, so it is withheld with a row naming that
+    /// sibling and the conformer. Either way the member routes to the specialization lane, which
+    /// owns the row; the declaration is not refused before its types are known. A sibling taking
+    /// <c>ConcreteItem</c> without the defaulted parameters takes no full-name call, but would take
+    /// the shortened overload's call, which therefore spells out an omitted default.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, true)]
+    public void EmitConcreteSpecializations_LiftedGeneric_IsRefusedOnlyForTheConformerADeclaredAsyncSiblingTakes(
+        bool siblingTakesTheConformer, bool siblingHasNoDefaults, bool specializationEmits)
+    {
+        var (typeDecl, db, engine) = CreateHostWithJoinItemsOverloads(AsyncJoinItemsSignature(), AsyncJoinItemsSignature());
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.Int"), "System", "Int64");
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.String"), "Swift", "SwiftString");
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.Array"), "Swift", "SwiftArray");
+        db.Register(SwiftTypeName.FromModuleQualifiedName("Swift.Set"), "Swift", "SwiftSet");
+        var lifted = typeDecl.Methods[0];
+        lifted.IsAsync = true;
+        lifted.IsAsyncByIsolation = true;
+        var sibling = typeDecl.Methods[1];
+        TypeSpec siblingItems = siblingTakesTheConformer
+            ? new NamedTypeSpec("Swift.Array", new NamedTypeSpec("Swift.String"))
+            : new NamedTypeSpec("Swift.Int");
+        typeDecl.Methods[1] = sibling with
+        {
+            GenericParameters = new List<GenericArgumentDecl>(),
+            CSSignature = sibling.CSSignature
+                .Where(a => !siblingHasNoDefaults || !a.HasDefaultArg)
+                .Select(a => a.Name == "items" ? a with { SwiftTypeSpec = siblingItems, IsGeneric = false } : a)
+                .ToList(),
+            IsAsync = true,
+        };
+
+        Assert.True(ConcreteProtocolSpecializationEmitter.IsCsmAsyncEligible(lifted, typeDecl, db, engine, new ModuleEmissionContext()));
+
+        ReportCollector.Reset();
+        ReportCollector.Start(typeDecl.ModuleDecl!);
+        try
+        {
+            var (cs, swift) = EmitSpecializations(typeDecl, db, engine);
+            var report = Assert.IsType<BindingReport>(ReportCollector.Complete());
+
+            Assert.Equal(specializationEmits,
+                cs.Contains("IEnumerable<string> items", StringComparison.Ordinal));
+            var rows = report.SkippedItems.Where(s => s.Reason == SkipReason.AmbiguousSwiftOverloadCall).ToList();
+            if (specializationEmits)
+            {
+                Assert.Empty(rows);
+                // The specialization awaits the lifted member by its full name. Its shortened
+                // overload's async wrapper awaits the member itself rather than through the shim, so
+                // beside a sibling taking exactly the shortened call it spells out the omitted
+                // default that keeps that sibling off the call, as the shim does.
+                Assert.Contains("joinItems(label:items:tags:tag:)(", swift, StringComparison.Ordinal);
+                var shortenedCall = @"await __self\.joinItems\(\s*label: labelValue, items: itemsVal\s*\)";
+                if (siblingHasNoDefaults)
+                {
+                    Assert.DoesNotMatch(shortenedCall, swift);
+                    Assert.Matches(@"await __self\.joinItems\(\s*label: labelValue, items: itemsVal, tags: \[\]\s*\)", swift);
+                }
+                else
+                {
+                    Assert.Matches(shortenedCall, swift);
+                }
+            }
+            else
+            {
+                var row = Assert.Single(rows);
+                Assert.Equal("joinItems", row.Name);
+                Assert.Contains("Swift.Array", row.Details, StringComparison.Ordinal);
+                Assert.Contains("async", row.Details, StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
     }
 
     /// <summary>The <c>process</c> call of each specialized primary's Swift wrapper.</summary>

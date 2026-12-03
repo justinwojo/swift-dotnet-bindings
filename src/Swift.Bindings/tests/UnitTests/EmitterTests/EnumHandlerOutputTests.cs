@@ -6767,12 +6767,16 @@ public class EnumHandlerOutputTests
             ModuleDecl = moduleDecl
         });
 
-        var (csOutput, _) = EmitEnum(enumDecl, typeDatabase);
+        var (csOutput, _, report) = EmitReported(enumDecl, typeDatabase);
 
         Assert.Contains("public enum Status : int", csOutput);
         Assert.Contains("GetPriority(this Status self)", csOutput);
-        // Setter should NOT be emitted as an extension method
+        // Setter should NOT be emitted as an extension method: an extension receives a copy of
+        // the enum value, so the case the setter leaves would be lost. It is reported instead.
         Assert.DoesNotContain("SetPriority", csOutput);
+        var row = Assert.Single(report!.SkippedItems, s => s.Name.Contains("priority", System.StringComparison.Ordinal));
+        Assert.Equal(SkipReason.UnsupportedType, row.Reason);
+        Assert.Contains("Setters on value-type enums", row.Details);
     }
 
     // ==================== ABI Correctness Tests ====================

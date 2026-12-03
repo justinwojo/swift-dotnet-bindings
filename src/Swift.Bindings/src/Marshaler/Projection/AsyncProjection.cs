@@ -105,10 +105,7 @@ public class AsyncProjection : ITypeProjection
         var tryKeyword = _throws ? "try " : "";
         var awaitExpr = $"{tryKeyword}await";
 
-        // Use OriginalCallExpression from context if provided, otherwise fall back to MethodName
-        var callExpression = !string.IsNullOrEmpty(context.OriginalCallExpression)
-            ? context.OriginalCallExpression
-            : $"{context.MethodName}()";
+        var callExpression = $"{context.MethodName}()";
 
         var sb = new System.Text.StringBuilder();
         sb.AppendLine($"@_silgen_name(\"{wrapperName}\")");

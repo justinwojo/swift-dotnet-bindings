@@ -62,7 +62,37 @@ internal static class SimpleEnumCaseFloors
     internal static bool NeedsGuard(EnumDecl enumDecl) =>
         !enumDecl.IsGeneric
         && !HasGenericEnclosingType(enumDecl)
-        && FlooredCases(enumDecl).Count > 0;
+        && (FlooredCases(enumDecl).Count > 0 || RefusesUnnamedRawValues(enumDecl));
+
+    /// <summary>
+    /// Whether the enum's <c>Require</c> refuses a value that is the raw value of none of its cases: an
+    /// enum crossing as its raw value (an <c>@objc</c> enum, <see cref="SimpleEnumCrossing.CrossesAsRawValue(EnumDecl)"/>),
+    /// whose wrapper turns the scalar into the case with <c>init(rawValue:)</c> and stops the process
+    /// when that finds none. Swift decides, through <see cref="NamesRawValueSymbol"/> in the module's
+    /// wrapper, so a case a newer binary added passes; the wrapper can spell only an enum no internal
+    /// type encloses.
+    /// </summary>
+    internal static bool RefusesUnnamedRawValues(EnumDecl enumDecl) =>
+        SimpleEnumCrossing.CrossesAsRawValue(enumDecl)
+        && !WrapperValidation.IsTypeOrEnclosingModuleInternal(enumDecl);
+
+    /// <summary>
+    /// The wrapper function that answers whether a raw value names a case of the enum. The flattened
+    /// path alone would give <c>Host_Mode</c> and <c>Host.Mode</c> one symbol, so it carries a hash of
+    /// the qualified name.
+    /// </summary>
+    internal static string NamesRawValueSymbol(EnumDecl enumDecl) =>
+        $"SBW_{NamesRawValueStem(enumDecl)}_NamesRawValue";
+
+    /// <summary>The Swift name of the function behind <see cref="NamesRawValueSymbol"/>.</summary>
+    internal static string NamesRawValueSwiftFunction(EnumDecl enumDecl) =>
+        $"_sbw_{NamesRawValueStem(enumDecl)}_namesRawValue";
+
+    private static string NamesRawValueStem(EnumDecl enumDecl)
+    {
+        var qualified = enumDecl.SwiftTypeName.ModuleQualifiedName;
+        return $"{qualified.Replace(".", "_")}_{EmitterUtility.DeterministicHash8(qualified)}";
+    }
 
     private static bool HasGenericEnclosingType(TypeDecl typeDecl)
     {
@@ -403,50 +433,96 @@ internal static class SimpleEnumCaseFloors
     /// case identity refuses one naming no case (<see cref="CaseIdentityGuard"/>).
     /// </summary>
     internal static void EmitGuard(CSharpWriter writer, EnumDecl enumDecl, CSharpTypeName enumCSharpTypeName,
-        EnumCaseNameMap? caseNameMap)
+        EnumCaseNameMap? caseNameMap, RawValueCheck? rawValueCheck = null)
     {
         var floored = FlooredCases(enumDecl);
-        if (floored.Count == 0)
+        if (floored.Count == 0 && rawValueCheck is null)
             return;
         var full = enumCSharpTypeName.FullyQualifiedName;
         var enumCSharpName = full.Substring(full.LastIndexOf('.') + 1);
         // Fully qualified: inside the class, a bare enum name equal to a member's (an enum named
         // Require) would name the member instead (CS0119).
         var qualifiedEnum = $"global::{full}";
-        writer.WriteLine($"/// <summary>Refuses a case of {XmlDocCommentEmitter.XmlEscape(enumDecl.Name)} the running OS is below the floor of before it reaches Swift, which cannot represent the case there and traps.</summary>");
+        var escapedName = XmlDocCommentEmitter.XmlEscape(enumDecl.Name);
+        writer.WriteLine(rawValueCheck is null
+            ? $"/// <summary>Refuses a case of {escapedName} the running OS is below the floor of before it reaches Swift, which cannot represent the case there and traps.</summary>"
+            : $"/// <summary>Refuses a value of {escapedName} that is the raw value of none of its cases, or a case the running OS is below the floor of, before it reaches Swift, which traps on either.</summary>");
         writer.WriteLine("[global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]");
-        writer.WriteLine($"public static class {GuardClassName(enumCSharpName)}");
+        writer.WriteLine($"public static {(rawValueCheck is null ? "" : "partial ")}class {GuardClassName(enumCSharpName)}");
         writer.WriteLine("{");
         writer.Indent++;
-        writer.WriteLine("/// <summary>Returns <paramref name=\"value\"/> when the running OS has that case; throws <see cref=\"global::System.PlatformNotSupportedException\"/> otherwise.</summary>");
+        writer.WriteLine(rawValueCheck is null
+            ? "/// <summary>Returns <paramref name=\"value\"/> when the running OS has that case; throws <see cref=\"global::System.PlatformNotSupportedException\"/> otherwise.</summary>"
+            : "/// <summary>Returns <paramref name=\"value\"/> when it is a case the running OS has; throws <see cref=\"global::System.ArgumentOutOfRangeException\"/> for a value that names no case and <see cref=\"global::System.PlatformNotSupportedException\"/> for a case the running OS is below the floor of.</summary>");
         // The case constants carry their floors; the switch names them only to refuse them.
         writer.WriteLine("#pragma warning disable CA1416");
         writer.WriteLine($"public static {qualifiedEnum} Require({qualifiedEnum} value)");
         writer.WriteLine("{");
         writer.Indent++;
-        writer.WriteLine("switch (value)");
-        writer.WriteLine("{");
-        writer.Indent++;
-        foreach (var (caseDecl, floor) in floored)
+        if (floored.Count > 0)
         {
-            var caseName = NameProvider.GetCaseName(caseDecl, caseNameMap);
-            writer.WriteLine($"case {qualifiedEnum}.{caseName}:");
+            writer.WriteLine("switch (value)");
+            writer.WriteLine("{");
             writer.Indent++;
-            AvailabilityAttributeEmitter.EmitRuntimeAvailabilityGuard(writer, floor, $"{enumDecl.Name}.{caseDecl.Name}");
-            writer.WriteLine("break;");
+            foreach (var (caseDecl, floor) in floored)
+            {
+                var caseName = NameProvider.GetCaseName(caseDecl, caseNameMap);
+                writer.WriteLine($"case {qualifiedEnum}.{caseName}:");
+                writer.Indent++;
+                AvailabilityAttributeEmitter.EmitRuntimeAvailabilityGuard(writer, floor, $"{enumDecl.Name}.{caseDecl.Name}");
+                writer.WriteLine("break;");
+                writer.Indent--;
+            }
             writer.Indent--;
+            writer.WriteLine("}");
+        }
+        if (rawValueCheck is { } check)
+        {
+            // A member whose raw value the interface spells is a case; any other value is one only if
+            // Swift says so (a case a newer binary added), since init(rawValue:) would otherwise find
+            // none and trap. A member with no spelled raw value takes its constant from Swift's implicit
+            // numbering, which a generation without the interface also falls back to, so its constant is
+            // not proof of a raw value and Swift is asked.
+            // Where the enum's constants are not its raw values (one does not fit a long, and every
+            // constant falls back to its declaration order), no constant is proof either.
+            var known = enumDecl.Cases.Where(c => c.IsNameable && c.RawValue != null && enumDecl.CaseConstantsAreRawValues)
+                .Select(c => $"{qualifiedEnum}.{NameProvider.GetCaseName(c, caseNameMap)}")
+                .ToList();
+            if (known.Count > 0)
+            {
+                writer.WriteLine($"if (value is {string.Join(" or ", known)})");
+                writer.WriteLine("    return value;");
+            }
+            writer.WriteLine($"if (NamesRawValue(({check.UnderlyingType})value) == 0)");
+            writer.WriteLine("    throw new global::System.ArgumentOutOfRangeException(nameof(value), value,");
+            writer.WriteLine($"        $\"{enumDecl.Name} value {{({check.UnderlyingType})value}} names no case of the Swift enum.\");");
+            writer.WriteLine("return value;");
+        }
+        else
+        {
+            // An enum crossing by case identity also refuses a value that names no case.
+            writer.WriteLine(SimpleEnumCrossing.HasCaseCodec(SimpleEnumCrossing.GetCaseMap(enumDecl))
+                ? $"return {CaseIdentityGuard}(value);"
+                : "return value;");
         }
         writer.Indent--;
         writer.WriteLine("}");
-        // An enum crossing by case identity also refuses a value that names no case.
-        writer.WriteLine(SimpleEnumCrossing.HasCaseCodec(SimpleEnumCrossing.GetCaseMap(enumDecl))
-            ? $"return {CaseIdentityGuard}(value);"
-            : "return value;");
-        writer.Indent--;
-        writer.WriteLine("}");
         writer.WriteLine("#pragma warning restore CA1416");
+        if (rawValueCheck is { } nativeCheck)
+        {
+            writer.WriteLine();
+            writer.WriteLine($"[global::System.Runtime.InteropServices.LibraryImport(\"{nativeCheck.LibraryName}\", EntryPoint = \"{NamesRawValueSymbol(enumDecl)}\")]");
+            writer.WriteLine($"private static partial byte NamesRawValue({nativeCheck.UnderlyingType} rawValue);");
+        }
         writer.Indent--;
         writer.WriteLine("}");
         writer.WriteLine();
     }
 }
+
+/// <summary>
+/// What a raw-value enum's <c>Require</c> needs to ask Swift whether a raw value names a case
+/// (<see cref="SimpleEnumCaseFloors.RefusesUnnamedRawValues"/>): the C# underlying type the value
+/// crosses as and the wrapper library holding <see cref="SimpleEnumCaseFloors.NamesRawValueSymbol"/>.
+/// </summary>
+internal sealed record RawValueCheck(string UnderlyingType, string LibraryName);

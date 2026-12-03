@@ -1153,6 +1153,7 @@ namespace BindingsGeneration
             // kept apart so a call by full name can move the labels into the callee.
             var methodCallArgs = _env.MethodDecl.CSSignature.Skip(1)
                 .Select(p => SwiftOverloadCallPinning.SplitCallArgLabel(p, BuildMethodCallArg(p))).ToList();
+            methodCallArgs = WithPinnedOmittedDefaults(_env.MethodDecl, methodCallArgs, _env.TypeDatabase);
             string BuildMethodCallArg(ArgumentDecl p)
             {
                 // In @_cdecl mode, the function parameter uses PrivateName (Swift internal name)
@@ -1763,5 +1764,39 @@ namespace BindingsGeneration
         /// </summary>
         private static bool IsSwiftPrimitive(string swiftTypeName)
             => ClosureEmitter.IsSwiftPrimitive(swiftTypeName);
+
+        /// <summary>
+        /// The call arguments of a reduced-arity overload's async wrapper, which awaits the full
+        /// declaration itself rather than through the overload's shim: the kept arguments in the
+        /// declaration's order, plus every omitted default the shim's call plan
+        /// (<see cref="SwiftOverloadCallPinning.Plan"/>) spells out so the call stays on that
+        /// declaration. Without them Swift may resolve the shortened call to a same-named sibling,
+        /// a declared-async one in particular when the declaration is lifted to async by its
+        /// isolation. Any other call is returned unchanged.
+        /// </summary>
+        internal static List<(string Label, string Value)> WithPinnedOmittedDefaults(
+            MethodDecl method, List<(string Label, string Value)> keptArguments, ITypeDatabase typeDatabase)
+        {
+            if (method.DefaultArgumentsOmittedFrom is not { } declaration || method.OmittedArgumentIndices is not { } omitted)
+                return keptArguments;
+            var declared = declaration.CSSignature.Skip(1).ToList();
+            if (declared.Count - omitted.Count != keptArguments.Count)
+                return keptArguments;
+            var omittedArgs = new HashSet<ArgumentDecl>(omitted.Where(i => i < declared.Count).Select(i => declared[i]),
+                ReferenceEqualityComparer.Instance);
+            var plan = SwiftOverloadCallPinning.Plan(declaration, omittedArgs.Contains, typeDatabase);
+            if (plan.IsRefused || plan.PinCount == 0)
+                return keptArguments;
+            var arguments = new List<(string Label, string Value)>(declared.Count);
+            int kept = 0;
+            foreach (var arg in declared)
+            {
+                if (!omittedArgs.Contains(arg))
+                    arguments.Add(keptArguments[kept++]);
+                else if (plan.PinFor(arg) is { } pin)
+                    arguments.Add(SwiftOverloadCallPinning.SplitCallArgLabel(arg, pin));
+            }
+            return arguments;
+        }
     }
 }

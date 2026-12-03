@@ -290,6 +290,28 @@ public partial class EveryProtocolEmitterTests
     }
 
     [Fact]
+    public void ForwardingType_RequirementLiftedByTheProtocolsActor_ForwardsItSynchronously()
+    {
+        // A requirement of a global-actor protocol is synchronous as Swift declares it, and the
+        // forwarding type shares the protocol's actor: an `async` witness would not witness it, and
+        // `await _sbInner.began(tag)` could run a same-named async extension member instead.
+        var protocol = DelegateProtocol("IsolatedBoxing");
+        var began = protocol.Methods[0];
+        began.IsAsync = true;
+        began.IsAsyncByIsolation = true;
+        var context = new ModuleEmissionContext { ExtensionDefaultsIndex = DelegateDefaults("IsolatedBoxing") };
+        var emitter = new EveryProtocolEmitter(_typeDatabase, NullLogger.Instance, "TestModule", context);
+
+        var output = Emit(emitter, protocol);
+
+        var forwarder = Slice(output, "class _SBDefault_TestModule_IsolatedBoxing_0", "class _SBDefault_TestModule_IsolatedBoxing_1");
+        var forwardedBegan = Slice(forwarder, "func began(", "}\n");
+        Assert.DoesNotContain("async", forwardedBegan);
+        Assert.DoesNotContain("await", forwardedBegan);
+        Assert.Contains("_sbInner.began(", forwardedBegan);
+    }
+
+    [Fact]
     public void Witness_UnreachableDefault_VoidReturnsWhenNotImplemented_ValueIsNotHandled()
     {
         var protocol = DelegateProtocol("Unreachable");

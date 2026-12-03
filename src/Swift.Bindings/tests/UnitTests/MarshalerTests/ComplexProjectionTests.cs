@@ -1247,8 +1247,7 @@ public class ComplexProjectionTests
         {
             MangledName = "$s10TestModule9fetchDatayys5Int64VYaKF",
             ModuleName = "TestModule",
-            MethodName = "fetchData",
-            OriginalCallExpression = "TestModule.fetchData()"
+            MethodName = "fetchData"
         });
         Assert.NotNull(code);
         Assert.Contains("@_silgen_name", code);
@@ -1258,7 +1257,7 @@ public class ComplexProjectionTests
         Assert.Contains("errorCallback", code);
         Assert.Contains("_SBWTaskEntry", code);
         Assert.Contains("defer {", code);
-        Assert.Contains("TestModule.fetchData()", code);
+        Assert.Contains("await fetchData()", code);
         Assert.Contains("CancellationError", code);
     }
 
@@ -1269,27 +1268,12 @@ public class ComplexProjectionTests
         var code = proj.GetSwiftWrapperCode(new SwiftWrapperContext
         {
             ModuleName = "TestModule",
-            MethodName = "fetchData",
-            OriginalCallExpression = "fetchData()"
+            MethodName = "fetchData"
         });
         Assert.NotNull(code);
         Assert.DoesNotContain("do {", code);
         Assert.DoesNotContain("catch", code);
         Assert.DoesNotContain("errorCallback", code);
-        Assert.Contains("await fetchData()", code);
-    }
-
-    [Fact]
-    public void Async_SwiftWrapper_UsesMethodNameFallback()
-    {
-        var proj = new AsyncProjection(new BlittableProjection("Int64"), throws: false, callbackPrefix: "test");
-        var code = proj.GetSwiftWrapperCode(new SwiftWrapperContext
-        {
-            ModuleName = "TestModule",
-            MethodName = "fetchData"
-        });
-        Assert.NotNull(code);
-        // Without OriginalCallExpression, falls back to MethodName()
         Assert.Contains("await fetchData()", code);
     }
 
@@ -1376,8 +1360,7 @@ public class ComplexProjectionTests
         {
             MangledName = "$sTest",
             ModuleName = "Test",
-            MethodName = "fetch",
-            OriginalCallExpression = "fetch()"
+            MethodName = "fetch"
         });
         Assert.NotNull(code);
         Assert.Contains("Swift.Int64, Swift.Int64", code); // return param + task param in callback
@@ -1393,7 +1376,6 @@ public class ComplexProjectionTests
             MangledName = "$sTest",
             ModuleName = "Test",
             MethodName = "getName",
-            OriginalCallExpression = "getName()",
             SwiftCallbackReturnType = "String"
         });
         Assert.NotNull(code);

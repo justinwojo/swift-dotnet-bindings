@@ -172,13 +172,12 @@ public class CompositeProjectionTests
         {
             MangledName = "$s10TestModule9fetchDatayySS_s5Int64VtYaKF",
             ModuleName = "TestModule",
-            MethodName = "fetchData",
-            OriginalCallExpression = "TestModule.fetchData()"
+            MethodName = "fetchData"
         });
         Assert.NotNull(code);
         Assert.Contains("@_silgen_name", code);
         Assert.Contains("Task {", code);
-        Assert.Contains("TestModule.fetchData()", code);
+        Assert.Contains("await fetchData()", code);
 
         // Callback declarations — success + error for throwing
         var callbacks = asyncProj.CallbackDeclarations;

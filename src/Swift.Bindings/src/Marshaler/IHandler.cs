@@ -1241,7 +1241,7 @@ namespace BindingsGeneration
             var target = SwiftOverloadCallPinning.Describe(methodDecl);
             _logger.LogInformation(
                 "Skipping '{Target}': its binding awaits it, and from an async body Swift resolves that call to the " +
-                "same-named '{Sibling}' instead.", target, winningSibling);
+                "same-named '{Sibling}' instead.", target, SwiftOverloadCallPinning.DescribeRival(winningSibling));
             ReportCollector.RecordMemberSkipped(methodDecl, SkipReason.AmbiguousSwiftOverloadCall,
                 SwiftOverloadCallPinning.LiftedCallSkipDetail(methodDecl, winningSibling));
         }
