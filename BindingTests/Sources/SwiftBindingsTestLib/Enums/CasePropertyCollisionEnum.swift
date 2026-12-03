@@ -42,3 +42,27 @@ public enum ShareSource {
         return -1
     }
 }
+
+// MARK: - Generic payload case beside an optional property of the same name
+
+/// A generic enum whose payload case `value(Value)` sits beside a computed `var value: Value?`.
+/// The case is read by `TryGetValue(out TValue)`; the property, an Optional of the enum's own
+/// generic parameter, would otherwise get a nil-capable reading companion of that very name, and
+/// the two used to collide (CS0111) and withdraw the enum's members. The case keeps the name and
+/// the property keeps its plain getter.
+public enum PayloadCaseResult<Value> {
+    case value(Value)
+    case failure(Int32)
+
+    /// The `.value` payload, or nil for a failure.
+    public var value: Value? {
+        if case let .value(v) = self { return v }
+        return nil
+    }
+}
+
+/// A `.value` case carrying `value`.
+public func makePayloadCaseResultValue(_ value: Int32) -> PayloadCaseResult<Int32> { .value(value) }
+
+/// A `.failure` case carrying `code`.
+public func makePayloadCaseResultFailure(_ code: Int32) -> PayloadCaseResult<Int32> { .failure(code) }

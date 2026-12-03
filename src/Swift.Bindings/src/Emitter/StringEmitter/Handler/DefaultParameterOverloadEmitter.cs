@@ -547,6 +547,18 @@ public static class DefaultParameterOverloadEmitter
                     return;
                 }
 
+                // An optional closure no closure lane carries is what the optional-closure bypass
+                // leaves to Swift; a member it refuses comes here for the trims that leave it to
+                // Swift too. A trim that keeps it would declare the closure's delegate publicly while
+                // its P/Invoke can only spell the closure as an unmarshallable placeholder type.
+                if (overloadDecl.CSSignature.Skip(1).Any(a => overloadEnv.ClosureHandler.IsOptionalClosure(a.SwiftTypeSpec)
+                    && overloadEnv.ClosureHandler.GetClosureTypeSpec(a) is { } keptClosure
+                    && !overloadEnv.ClosureHandler.IsSupportedClosure(keptClosure)))
+                {
+                    logger.LogDebug("DefaultParameterOverload: skipping overload (trim {Trim}) for {Name} — it keeps an optional closure no closure lane carries", trim, methodDecl.Name);
+                    return;
+                }
+
                 // The shim calls the original by name without the dropped arguments. Plan that call
                 // so it still reaches this declaration rather than a same-named sibling, spelling out
                 // a dropped default where that is what keeps it here.
@@ -1458,7 +1470,7 @@ public static class DefaultParameterOverloadEmitter
             var swiftModuleQualifiedName = parentTypeDecl!.SwiftTypeName.ModuleQualifiedName;
             bool isStatic = originalMethodDecl.MethodType == MethodType.Static;
             var staticKeyword = isStatic ? "static " : "";
-            var selfPrefix = isStatic ? "Self" : "self";
+            var selfPrefix = isStatic ? WrapperEmitterHelpers.StaticShimReceiver(originalMethodDecl, parentTypeDecl) : "self";
             // Mutating methods on value types (struct/enum) require the `mutating` keyword on
             // the @_silgen_name shim — otherwise `self.{originalMethod}(...)` inside the
             // wrapper body fails to compile against an immutable `self`, the wrapper is

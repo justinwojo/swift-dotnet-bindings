@@ -7304,12 +7304,15 @@ public partial class EveryProtocolEmitter
     /// <summary>
     /// The ` throws` effect of a witness or stub declaration, spelled `throws(E)` for a typed-throws
     /// requirement: an untyped `throws` witness is a wider function type than the requirement and
-    /// fails the conformance.
+    /// fails the conformance. A <c>rethrows</c> requirement takes a <c>rethrows</c> witness for the
+    /// same reason: a <c>throws</c> one does not satisfy it.
     /// </summary>
     internal static string RenderThrowsClause(MethodDecl method, bool throws)
     {
         if (!throws)
             return "";
+        if (method.IsRethrows)
+            return " rethrows";
         return method.ThrownErrorType is { } errorType
             ? $" throws({SwiftTypeNameHelper.GetSwiftTypeName(errorType)})"
             : " throws";

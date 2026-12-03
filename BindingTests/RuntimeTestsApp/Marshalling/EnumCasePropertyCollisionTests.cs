@@ -64,4 +64,24 @@ public class EnumCasePropertyCollisionTests : TestBase
         AssertTrue(src.TryGetImage(out var value), "TryGetImage returns true for an .image case");
         AssertEqual(123, value, "TryGetImage yields the associated value");
     }
+
+    /// <summary>
+    /// A generic enum's payload case <c>value(Value)</c> beside a <c>var value: Value?</c>: the
+    /// case keeps its reader <c>TryGetValue</c>, the property keeps its getter, and the property
+    /// gets no nil-capable companion of the case reader's name (the two used to collide and withdraw
+    /// the enum's members).
+    /// </summary>
+    public void TestGenericPayloadCaseBesideOptionalPropertyOfTheSameName()
+    {
+        using var value = TestLibFunctions.MakePayloadCaseResultValue(42);
+        AssertTrue(value.TryGetValue(out var payload), "TryGetValue reads a .value case");
+        AssertEqual(42, payload, "TryGetValue yields the payload");
+        AssertEqual(42, value.Value, "the property reads the payload");
+        AssertFalse(value.TryGetFailure(out _), "a .value case is not a failure");
+
+        using var failure = TestLibFunctions.MakePayloadCaseResultFailure(7);
+        AssertFalse(failure.TryGetValue(out _), "TryGetValue refuses a .failure case");
+        AssertTrue(failure.TryGetFailure(out var code), "TryGetFailure reads a .failure case");
+        AssertEqual(7, code, "TryGetFailure yields the code");
+    }
 }

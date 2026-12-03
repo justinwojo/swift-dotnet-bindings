@@ -1034,11 +1034,11 @@ namespace BindingsGeneration
         }
 
         /// <summary>
-        /// Reads accessor-level introduced-version fields from an ABI JSON accessor node
-        /// and returns them as AvailabilityAnnotation entries. Returns null when the accessor
-        /// has no tighter version than its parent property.
+        /// Reads the introduced-version fields of an ABI JSON node (an accessor, or a method the
+        /// interface facts have no record for) and returns them as AvailabilityAnnotation entries.
+        /// Returns null when the node states no introduced version.
         /// </summary>
-        private static List<AvailabilityAnnotation>? ExtractAccessorAvailability(Node accessorNode)
+        private static List<AvailabilityAnnotation>? ExtractDescriptorAvailability(Node descriptorNode)
         {
             List<AvailabilityAnnotation>? result = null;
             // Each platform takes its named record, else the `anyAppleOS` umbrella (see
@@ -1055,14 +1055,14 @@ namespace BindingsGeneration
             }
             void AddResolved(string platform, AbiApplePlatform abiPlatform)
                 => Add(platform,
-                    AbiIntroducedAvailability.Named(accessorNode, abiPlatform)
-                    ?? AbiIntroducedAvailability.FromAnyAppleOS(accessorNode, abiPlatform));
+                    AbiIntroducedAvailability.Named(descriptorNode, abiPlatform)
+                    ?? AbiIntroducedAvailability.FromAnyAppleOS(descriptorNode, abiPlatform));
             AddResolved("iOS", AbiApplePlatform.iOS);
             AddResolved("macOS", AbiApplePlatform.macOS);
             AddResolved("tvOS", AbiApplePlatform.tvOS);
             AddResolved("watchOS", AbiApplePlatform.watchOS);
             AddResolved("visionOS", AbiApplePlatform.visionOS);
-            Add("macCatalyst", AbiIntroducedAvailability.Named(accessorNode, AbiApplePlatform.macCatalyst));
+            Add("macCatalyst", AbiIntroducedAvailability.Named(descriptorNode, AbiApplePlatform.macCatalyst));
             return result;
         }
 
@@ -3832,6 +3832,7 @@ namespace BindingsGeneration
                 IsSpiProtected = IsNodeSpiProtected(node),
                 IsObjCOptional = node.DeclAttributes?.Contains("Optional") == true,
                 IsDisfavoredOverload = node.DeclAttributes?.Contains("DisfavoredOverload") == true,
+                IsRethrows = node.DeclAttributes?.Contains("Rethrows") == true,
                 IsExtensionMethod = node.isFromExtension == true,
                 IsProtocolRequirement = node.protocolReq == true,
             };
@@ -4209,6 +4210,17 @@ namespace BindingsGeneration
                 {
                     methodDecl.AvailabilityAnnotations = freeFuncAnnotations;
                 }
+            }
+
+            // The interface keys each overload of a shared name by its parameter types, and an
+            // opaque parameter whose constraint names an associated type (`some Collection<some P>`)
+            // cannot be spelled back from the ABI's generic signature, so such an overload finds
+            // no record. Its floor is still in the descriptor's own `intro_*` keys; without it a
+            // wrapper calls the member with no `@available` and the wrapper compile fails.
+            if (methodDecl.AvailabilityAnnotations is not { Count: > 0 }
+                && ExtractDescriptorAvailability(node) is { } descriptorFloor)
+            {
+                methodDecl.AvailabilityAnnotations = descriptorFloor;
             }
 
             return (signature, qualifiedSignature);
@@ -4717,7 +4729,7 @@ namespace BindingsGeneration
             var setterAccessorNode = node.Accessors.FirstOrDefault(a => a.AccessorKind == "set");
             if (setterAccessorNode != null)
             {
-                var setterSpecific = ExtractAccessorAvailability(setterAccessorNode);
+                var setterSpecific = ExtractDescriptorAvailability(setterAccessorNode);
                 if (setterSpecific is { Count: > 0 })
                 {
                     var mergedSetter = MergeAccessorAvailability(

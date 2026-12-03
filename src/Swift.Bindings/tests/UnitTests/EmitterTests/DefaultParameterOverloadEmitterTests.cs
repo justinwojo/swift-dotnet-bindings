@@ -799,6 +799,137 @@ public class DefaultParameterOverloadEmitterTests
         Assert.Contains("_dbw_process_", swiftOutput);
     }
 
+    private static (TypeDecl Parent, MethodDecl Method) CreateStaticWithDefault(ModuleDecl moduleDecl, bool protocolExtension, bool? finalClass = null)
+    {
+        TypeDecl parentDecl = finalClass is { } isFinal
+            ? new ClassDecl
+            {
+                Name = "Processor",
+                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Processor"),
+                MangledName = "$s10TestModule9ProcessorCN",
+                IsFinal = isFinal,
+                Properties = new List<PropertyDecl>(),
+                Methods = new List<MethodDecl>(),
+                Types = new List<TypeDecl>(),
+                Operators = new List<OperatorDecl>(),
+                Subscripts = new List<SubscriptDecl>(),
+                GenericParameters = new List<GenericArgumentDecl>(),
+                Conformances = new List<TypeConformance>(),
+                ParentDecl = moduleDecl,
+                ModuleDecl = moduleDecl,
+            }
+            : new StructDecl
+            {
+                Name = "Processor",
+                SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Processor"),
+                MangledName = "$s10TestModule9ProcessorVN",
+                Properties = new List<PropertyDecl>(),
+                Methods = new List<MethodDecl>(),
+                Types = new List<TypeDecl>(),
+                Operators = new List<OperatorDecl>(),
+                Subscripts = new List<SubscriptDecl>(),
+                GenericParameters = new List<GenericArgumentDecl>(),
+                Conformances = new List<TypeConformance>(),
+                ParentDecl = moduleDecl,
+                ModuleDecl = moduleDecl,
+                IsFrozen = true,
+                MetadataAccessor = "$s10TestModule9ProcessorVMa"
+            };
+        var method = new MethodDecl
+        {
+            Name = "preset",
+            MangledName = "$s10TestModule9ProcessorV6presetSiyFZ",
+            MethodType = MethodType.Static,
+            IsConstructor = false,
+            IsProtocolExtensionMethod = protocolExtension,
+            ExtendedProtocolName = protocolExtension ? "TestModule.Shaping" : null,
+            CSSignature = new List<ArgumentDecl>
+            {
+                CreateReturnArg(moduleDecl),
+                CreateArg("value", hasDefault: false),
+                CreateArg("limit", hasDefault: true)
+            },
+            GenericParameters = new List<GenericArgumentDecl>(),
+            ParentDecl = parentDecl,
+            ModuleDecl = moduleDecl,
+            Throws = false,
+            IsAsync = false,
+            IsSynthesizedAccessor = false
+        };
+        parentDecl.Methods.Add(method);
+        return (parentDecl, method);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TryEmitOverloads_StaticProtocolExtensionMemberOfAClass_ShimCallsTheConformerType(bool finalClass)
+    {
+        // A `where Self == X` extension's static is reachable only on X: inside an extension of a
+        // class, final or not, `Self` is the dynamic Self type, which Swift does not accept as X.
+        var (moduleDecl, typeDb) = CreateTestEnvironment("Processor");
+        var (_, method) = CreateStaticWithDefault(moduleDecl, protocolExtension: true, finalClass: finalClass);
+
+        var (_, swiftOutput) = EmitOverloads(method, typeDb);
+
+        Assert.Contains("_dbw_preset_", swiftOutput);
+        Assert.Contains("TestModule.Processor.preset(", swiftOutput);
+        Assert.DoesNotContain("Self.preset(", swiftOutput);
+    }
+
+    [Fact]
+    public void TryEmitOverloads_StaticProtocolExtensionMemberOfAValueType_ShimCallsSelf()
+    {
+        // In a value type's extension `Self` is the static type itself, so the spelling stays.
+        var (moduleDecl, typeDb) = CreateTestEnvironment("Processor");
+        var (_, method) = CreateStaticWithDefault(moduleDecl, protocolExtension: true);
+
+        var (_, swiftOutput) = EmitOverloads(method, typeDb);
+
+        Assert.Contains("Self.preset(", swiftOutput);
+    }
+
+    [Fact]
+    public void TryEmitOverloads_OrdinaryStaticMember_ShimCallsSelf()
+    {
+        var (moduleDecl, typeDb) = CreateTestEnvironment("Processor");
+        var (_, method) = CreateStaticWithDefault(moduleDecl, protocolExtension: false);
+
+        var (_, swiftOutput) = EmitOverloads(method, typeDb);
+
+        Assert.Contains("Self.preset(", swiftOutput);
+    }
+
+    [Fact]
+    public void TryEmitRecoveryOverloads_TrimKeepingAnUncarriedOptionalClosure_IsNotEmitted()
+    {
+        // The optional-closure bypass refused the full member, so its recovery offers only the
+        // trims that leave the closure to Swift: a trim that kept it would publish the closure's
+        // delegate over a P/Invoke that can only spell the closure as a placeholder type.
+        var (moduleDecl, typeDb) = CreateTestEnvironment("Processor");
+        var (parentDecl, method) = CreateStaticWithDefault(moduleDecl, protocolExtension: false);
+        method.MethodType = MethodType.Instance;
+        var modifier = CreateArg("modifier", hasDefault: true);
+        modifier.SwiftTypeSpec = TypeSpecParser.Parse("Swift.Optional<(inout Swift.Int) throws -> ()>")!;
+        method.CSSignature.Add(modifier);
+        var trailing = CreateArg("tail", hasDefault: true);
+        method.CSSignature.Add(trailing);
+        var closureHandler = new ClosureHandler(typeDb);
+        Assert.False(closureHandler.IsSupportedClosure(closureHandler.GetClosureTypeSpec(modifier)!));
+
+        var csStringWriter = new StringWriter();
+        var swiftStringWriter = new StringWriter();
+        DefaultParameterOverloadEmitter.TryEmitRecoveryOverloads(
+            new CSharpWriter(csStringWriter), new SwiftWriter(swiftStringWriter),
+            new MethodEnvironment(method, typeDb), NullLogger.Instance);
+        var csOutput = csStringWriter.ToString();
+
+        // Trims that drop the closure still bind; none keeps it.
+        Assert.Contains("Preset(", csOutput);
+        Assert.DoesNotContain("modifier", csOutput);
+        Assert.DoesNotContain("Swift.AnyType", csOutput);
+    }
+
     #endregion
 
     #region EC-11: Silgen Function Name Consistency

@@ -54,9 +54,24 @@ internal static class AutoclosureLowering
         lowered.CSSignature.Add(source.CSSignature[0] with { ParentDecl = lowered, CSharpName = null });
         foreach (var arg in source.CSSignature.Skip(1))
         {
-            lowered.CSSignature.Add(IsLowerable(arg.SwiftTypeSpec)
-                ? arg with { SwiftTypeSpec = ((ClosureTypeSpec)arg.SwiftTypeSpec).ReturnType, ParentDecl = lowered, CSharpName = null }
-                : arg with { ParentDecl = lowered, CSharpName = null });
+            if (!IsLowerable(arg.SwiftTypeSpec))
+            {
+                lowered.CSSignature.Add(arg with { ParentDecl = lowered, CSharpName = null });
+                continue;
+            }
+            // The eager parameter is the closure's result: a bare generic parameter when the
+            // autoclosure produces one (`@autoclosure () -> some P`), which the parser would have
+            // marked generic had it been declared directly. A closure is never generic itself, so
+            // the flag is recomputed rather than carried over; left false, the value would be
+            // marshalled as a concrete type it is not.
+            var result = ((ClosureTypeSpec)arg.SwiftTypeSpec).ReturnType;
+            lowered.CSSignature.Add(arg with
+            {
+                SwiftTypeSpec = result,
+                IsGeneric = TypeSpecHelpers.IsGenericTypeParameter(result),
+                ParentDecl = lowered,
+                CSharpName = null,
+            });
         }
         return lowered;
     }

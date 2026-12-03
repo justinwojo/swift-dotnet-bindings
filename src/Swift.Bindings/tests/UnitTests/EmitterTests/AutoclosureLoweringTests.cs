@@ -100,6 +100,23 @@ public class AutoclosureLoweringTests
     }
 
     [Fact]
+    public void BuildLoweredDecl_AnOpaqueResult_IsAGenericParameter()
+    {
+        // `record(to region: @autoclosure () -> some P)`: the eager parameter is the method's
+        // generic parameter, and must be marshalled as one. The closure itself is not generic, so the
+        // flag is recomputed from the result rather than carried over.
+        var source = Method("record", "$s1M6record2toyxyXK_tAA1PRzlF",
+            Arg("region", Closure(new NamedTypeSpec("τ_0_0"))),
+            Arg("tag", Closure(new NamedTypeSpec("Swift.Int32"))));
+
+        var lowered = AutoclosureLowering.BuildLoweredDecl(source);
+
+        Assert.True(lowered.CSSignature[1].IsGeneric);
+        Assert.False(lowered.CSSignature[2].IsGeneric);
+        Assert.False(source.CSSignature[1].IsGeneric);
+    }
+
+    [Fact]
     public void BuildLoweredDecl_OfATrailingDefaultReduction_KeepsTheReductionOrigin()
     {
         var source = Method("warn", "$s1M4warnyyypyXK_SStF",

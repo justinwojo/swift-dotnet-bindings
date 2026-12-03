@@ -539,7 +539,7 @@ namespace BindingsGeneration
             {
                 bool isStatic = methodDecl.MethodType == MethodType.Static;
                 var mutating = !isStatic && methodDecl.IsMutating && parentTypeDecl is not ClassDecl ? "mutating " : "";
-                callTarget = $"{(isStatic ? "Self" : "self")}.{methodName}";
+                callTarget = $"{(isStatic ? WrapperEmitterHelpers.StaticShimReceiver(methodDecl, parentTypeDecl) : "self")}.{methodName}";
                 declaration = $"public {(isStatic ? "static " : "")}{mutating}func {shimName}({string.Join(", ", swiftParams)}){throwsClause}{returnClause} {{";
                 // The anchor pins the symbol-less extension to the overload that owns it; availability
                 // sits on the extension, which names the type.

@@ -38,12 +38,35 @@ internal static class NilCapableOptionalCompanion
     /// <paramref name="companionName"/>: the companion is then left out rather than risk a clash
     /// with a name Swift declared. Compared case-insensitively on the Swift names, which over-reports
     /// (it ignores labels and renames) on purpose: a missing companion costs a convenience, a
-    /// clashing one costs the build.
+    /// clashing one costs the build. An enum's cases count too: each available case with a payload
+    /// is read by <c>TryGet{Case}(out …)</c> under the case's C# name, which keeps it (members yield
+    /// to it), so a property named like a payload case (<c>case value(Value)</c> beside
+    /// <c>var value: Value?</c>) leaves its reading companion to the case's reader.
     /// </summary>
     internal static bool IsNameTaken(TypeDecl parent, string companionName)
         => parent.Methods.Any(m => Same(m.Name, companionName) || Same(m.Name + "Async", companionName))
             || parent.Properties.Any(p => Same(p.Name, companionName))
-            || parent.Types.Any(t => Same(t.Name, companionName));
+            || parent.Types.Any(t => Same(t.Name, companionName))
+            || parent is EnumDecl enumDecl && IsCaseMemberName(enumDecl, companionName);
+
+    /// <summary>
+    /// True when an available case of <paramref name="enumDecl"/> is named <paramref name="name"/>,
+    /// or its reader is: the reader <c>EnumHandler</c> emits for each unambiguous payload case,
+    /// <c>TryGet</c> and the case's C# name. An unavailable case emits no member at all.
+    /// </summary>
+    private static bool IsCaseMemberName(EnumDecl enumDecl, string name)
+    {
+        var caseNameMap = NameProvider.ComputeCaseNameMap(enumDecl.Cases);
+        return enumDecl.Cases.Any(c =>
+        {
+            if (c.IsUnavailable)
+                return false;
+            var caseName = NameProvider.GetCaseName(c, caseNameMap);
+            return Same(c.Name, name) || Same(caseName, name)
+                || c.HasAssociatedValues && !enumDecl.HasAmbiguousCaseSymbol(c)
+                    && Same("TryGet" + caseName, name);
+        });
+    }
 
     /// <summary>
     /// <see cref="IsNameTaken"/> for a method's companion, which also yields to the reading

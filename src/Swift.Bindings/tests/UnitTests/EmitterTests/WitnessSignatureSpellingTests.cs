@@ -28,6 +28,18 @@ public class WitnessSignatureSpellingTests
     }
 
     [Fact]
+    public void RenderThrowsClause_ARethrowsRequirement_IsWitnessedRethrows()
+    {
+        // A `throws` witness does not satisfy a `rethrows` requirement; a `rethrows` one does.
+        var method = TestDecls.Method("write", throws: true);
+        method.IsRethrows = true;
+
+        Assert.Equal(" rethrows", EveryProtocolEmitter.RenderThrowsClause(method, true));
+        // A witness that is not throwing at all (a non-throwing closure stub) stays so.
+        Assert.Equal("", EveryProtocolEmitter.RenderThrowsClause(method, false));
+    }
+
+    [Fact]
     public void IsReturnTypeOnlyOverloadPair_RequiresIdenticalParametersAndDistinctReturns()
     {
         var token = TestDecls.Param("token", new NamedTypeSpec("Swift.String"));

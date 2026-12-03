@@ -198,4 +198,61 @@ public class NilCapableOptionalCompanionTests
         Assert.False(concrete.IsGenericParameterOptional);
         Assert.Null(concrete.GetNilCapableReturnPlan("result", ReturnStrategy.Direct, "value"));
     }
+
+    [Theory]
+    [InlineData("TryGetValue", true)]    // `case value(Value)` is read by TryGetValue(out …), which keeps it
+    [InlineData("TRYGETVALUE", true)]    // compared case-insensitively
+    [InlineData("TryGetFailure", true)]  // every payload case's reader
+    [InlineData("SetEmpty", false)]      // no reader for a case without a payload…
+    [InlineData("Empty", true)]          // …but its own name is taken
+    [InlineData("TryGetEmpty", false)]
+    [InlineData("TryGetLatest", false)]
+    [InlineData("TryGetValueCase", true)] // the reader takes the case's C# name (`VALUE_CASE` → ValueCase)
+    [InlineData("TryGetRetired", false)]  // an unavailable case emits no reader…
+    [InlineData("Retired", false)]        // …and no member of its own name
+    public void IsNameTaken_YieldsToAnEnumCaseReader(string companion, bool expected)
+    {
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var parent = new EnumDecl
+        {
+            Name = "Outcome",
+            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Outcome"),
+            MangledName = "$s10TestModule7OutcomeO",
+            IsFrozen = false,
+            GenericParameters = new List<GenericArgumentDecl> { new("τ_0_0", "Value", new(), new()) },
+            Properties = new List<PropertyDecl>(),
+            Methods = new List<MethodDecl>(),
+            Types = new List<TypeDecl>(),
+            Operators = new List<OperatorDecl>(),
+            Conformances = new List<TypeConformance>(),
+            Cases = new List<EnumCaseDecl>(),
+            MetadataAccessor = "",
+            ParentDecl = module,
+            ModuleDecl = module,
+        };
+        parent.Cases.Add(new EnumCaseDecl
+        {
+            Name = "value", MangledName = "$sCase1", ParentDecl = parent, ModuleDecl = module,
+            AssociatedValues = new List<TypeSpec> { new NamedTypeSpec("τ_0_0") },
+        });
+        parent.Cases.Add(new EnumCaseDecl
+        {
+            Name = "failure", MangledName = "$sCase2", ParentDecl = parent, ModuleDecl = module,
+            AssociatedValues = new List<TypeSpec> { new NamedTypeSpec("Swift.Int") },
+        });
+        parent.Cases.Add(new EnumCaseDecl { Name = "empty", MangledName = "$sCase3", ParentDecl = parent, ModuleDecl = module });
+        parent.Cases.Add(new EnumCaseDecl
+        {
+            Name = "VALUE_CASE", MangledName = "$sCase4", ParentDecl = parent, ModuleDecl = module,
+            AssociatedValues = new List<TypeSpec> { new NamedTypeSpec("τ_0_0") },
+        });
+        parent.Cases.Add(new EnumCaseDecl
+        {
+            Name = "retired", MangledName = "$sCase5", ParentDecl = parent, ModuleDecl = module,
+            AssociatedValues = new List<TypeSpec> { new NamedTypeSpec("τ_0_0") },
+            Unavailability = "unavailable on iOS",
+        });
+
+        Assert.Equal(expected, NilCapableOptionalCompanion.IsNameTaken(parent, companion));
+    }
 }

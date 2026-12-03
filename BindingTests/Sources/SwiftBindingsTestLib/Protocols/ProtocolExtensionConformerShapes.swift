@@ -276,3 +276,32 @@ public final class PextBadgeHolder: PextBadged {
     /// The conformer's own `badge`, of another type than the extension's.
     public var badge: String { "badge-\(badgeSeed)" }
 }
+
+// MARK: 4. `where Self == X` statics of an open class, with non-literal defaults
+
+/// A preset whose factory's defaults are static members of the conformer. A default that is not a
+/// literal is filled in by a Swift shim, which must call the factory on the conformer type: inside
+/// an extension of a non-final class, `Self` is the dynamic subclass type, which does not satisfy
+/// `where Self == PresetShaper`, and the shim (with every member that needs it) failed to compile.
+public protocol PresetShaping {
+    var budget: Int32 { get }
+}
+
+open class PresetShaper: PresetShaping {
+    public static let defaultLimit: Int32 = 3
+    public static let defaultScale: Int32 = 10
+
+    public let budget: Int32
+    public init(budget: Int32) { self.budget = budget }
+}
+
+extension PresetShaping where Self == PresetShaper {
+    /// The default preset.
+    public static var preset: PresetShaper { PresetShaper(budget: PresetShaper.defaultLimit * PresetShaper.defaultScale) }
+
+    /// A preset of `limit * scale`.
+    public static func preset(limit: Int32 = PresetShaper.defaultLimit,
+                              scale: Int32 = PresetShaper.defaultScale) -> PresetShaper {
+        PresetShaper(budget: limit * scale)
+    }
+}

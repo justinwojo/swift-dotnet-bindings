@@ -33,6 +33,7 @@
     "MarkerCameraEnum",
     "MotionAnimatable",
     "NcPortRight",
+    "OpaqueElement",
     "Permitted",
     "PinFineGranularity",
     "PinGranularity",

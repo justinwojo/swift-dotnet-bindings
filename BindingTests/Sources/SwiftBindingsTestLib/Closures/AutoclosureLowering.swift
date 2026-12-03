@@ -86,3 +86,29 @@ public final class AutoclosureLoweringDerived: AutoclosureLoweringBase {
         "tag|\(autoclosureLoweringDescribe(value()))"
     }
 }
+
+// MARK: - @autoclosure () -> some P, lowered to an eager generic parameter
+
+/// A labelled value the recorder reads through its protocol.
+public protocol RegionLabeled {
+    func label() -> String
+}
+
+public struct RecordedRegion: RegionLabeled {
+    public let name: String
+    public init(name: String) { self.name = name }
+    public func label() -> String { "region:\(name)" }
+}
+
+/// An autoclosure whose result is an opaque type: the eager form takes a generic value, which must
+/// be marshalled as the generic parameter it is. It used to be marshalled as a concrete type and the
+/// member was withdrawn.
+public final class RegionRecorder {
+    public private(set) var lastLabel: String = ""
+
+    public init() {}
+
+    public func record(to region: @autoclosure () -> some RegionLabeled) throws {
+        lastLabel = region().label()
+    }
+}

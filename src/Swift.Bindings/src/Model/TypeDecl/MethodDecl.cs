@@ -253,6 +253,14 @@ namespace BindingsGeneration
         public bool IsDisfavoredOverload { get; set; } = false;
 
         /// <summary>
+        /// Whether the declaration is <c>rethrows</c> (the ABI JSON's <c>Rethrows</c> decl attribute;
+        /// <see cref="Throws"/> is then also true). A protocol requirement declared <c>rethrows</c>
+        /// is witnessed only by a <c>rethrows</c> or non-throwing function, never by a <c>throws</c>
+        /// one, so a generated witness renders the effect it reads here.
+        /// </summary>
+        public bool IsRethrows { get; set; } = false;
+
+        /// <summary>
         /// For a decl synthesized from a real declaration under a different symbol (a per-conformer
         /// concrete specialization of a generic method), the declaration it was synthesized from.
         /// The synthesized decl calls that declaration by name, so overload analysis has to treat it,

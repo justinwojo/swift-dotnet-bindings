@@ -10,6 +10,20 @@ namespace BindingsGeneration;
 public static class WrapperEmitterHelpers
 {
     /// <summary>
+    /// The receiver a shim declared in <c>extension {Parent}</c> calls a static member of
+    /// <paramref name="method"/> on. Ordinarily <c>Self</c>, which also spells a generic parent with
+    /// its own arguments. A member a protocol extension gives a class is called on the class's own
+    /// type instead: such an extension is often constrained <c>where Self == X</c>, and inside an
+    /// extension of a class, final or not, <c>Self</c> is the dynamic Self type, which Swift does not
+    /// accept as equal to <c>X</c>. In a value type's extension <c>Self</c> is the type itself. The
+    /// extension path only binds non-generic conformers, so the type's name is always complete.
+    /// </summary>
+    internal static string StaticShimReceiver(MethodDecl method, TypeDecl parent)
+        => method.IsProtocolExtensionMethod && parent is ClassDecl
+            ? parent.SwiftTypeName.ModuleQualifiedName
+            : "Self";
+
+    /// <summary>
     /// The inheritance clause of a private dispatch protocol the wrapped type conforms to in an
     /// extension. Every protocol implicitly requires <c>Copyable</c>, so a <c>~Copyable</c> type can
     /// only conform to one that suppresses it; the clause is empty for every other type.

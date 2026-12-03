@@ -62,4 +62,19 @@ public class AutoclosureLoweringTests : TestBase
             "the member an inherited overload would capture stays a tombstone");
 #pragma warning restore SB0005
     }
+
+    /// <summary>
+    /// <c>record(to: @autoclosure () -> some RegionLabeled)</c> binds as a generic eager parameter;
+    /// the value reaches Swift as the conformer it is. It used to be marshalled as a concrete type and
+    /// the member was withdrawn.
+    /// </summary>
+    public void TestAutoclosureLowering_OpaqueResultIsAGenericValue()
+    {
+        using var recorder = new RegionRecorder();
+        using var region = new RecordedRegion("north");
+
+        recorder.Record(region);
+
+        AssertEqual("region:north", recorder.LastLabel, "Swift read the value through its protocol");
+    }
 }

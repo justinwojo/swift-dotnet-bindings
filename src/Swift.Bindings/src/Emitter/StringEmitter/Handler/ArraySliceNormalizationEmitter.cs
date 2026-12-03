@@ -855,7 +855,7 @@ public static class ArraySliceNormalizationEmitter
             var swiftModuleQualifiedName = parentTypeDecl!.SwiftTypeName.ModuleQualifiedName;
             bool isStatic = originalMethodDecl.MethodType == MethodType.Static;
             var staticKeyword = isStatic ? "static " : "";
-            var selfPrefix = isStatic ? "Self" : "self";
+            var selfPrefix = isStatic ? WrapperEmitterHelpers.StaticShimReceiver(originalMethodDecl, parentTypeDecl) : "self";
 
             // Availability must precede the `extension {Type} {` line: Swift type-checks
             // the extension declaration itself against the deployment target. If the parent

@@ -205,4 +205,21 @@ public class ProtocolExtensionConformerShapeTests : TestBase
         AssertEqual(10, badge.Id, "the extension's badge: seed 5 × 2");
         AssertEqual("badge-5", holder.Badge, "the conformer's own badge");
     }
+
+    // ─── `where Self == X` statics of an open class, non-literal defaults ───
+
+    /// <summary>
+    /// The shorter forms of <c>preset(limit:scale:)</c> are filled in by Swift shims that must call
+    /// the factory on the conformer type; inside an extension of the open class, <c>Self</c> is the
+    /// dynamic subclass type and the shims failed to compile, withdrawing the members.
+    /// </summary>
+    public void TestSelfSameTypeStaticDefaultsOfAnOpenClassConformer()
+    {
+        using var preset = PresetShaper.GetPreset();
+        AssertEqual(30, preset.Budget, "the parameterless preset");
+        using var limited = PresetShaper.Preset(4);
+        AssertEqual(40, limited.Budget, "the scale default was Swift's");
+        using var both = PresetShaper.Preset(4, 2);
+        AssertEqual(8, both.Budget, "both arguments reached Swift");
+    }
 }
