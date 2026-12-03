@@ -70,6 +70,35 @@ public class CompileInputIdentityTests
         }
     }
 
+    // An output directory reached through a symlinked parent (macOS's /var/folders temp directory is
+    // /private/var/folders) is compiled at the same files under their physical spelling: MSBuild reports
+    // the C# diagnostic at the resolved path. Either spelling names the published input.
+    [Fact]
+    public void PublishedDirectoryReachedThroughASymlinkResolvesItsPhysicalSpelling()
+    {
+        var root = Directory.CreateTempSubdirectory("compile-input-identity-");
+        try
+        {
+            var physical = Directory.CreateDirectory(Path.Combine(root.FullName, "physical", "generated")).FullName;
+            File.WriteAllText(Path.Combine(physical, "Owned.cs"), "");
+            var linked = Path.Combine(root.FullName, "linked");
+            Directory.CreateSymbolicLink(linked, Path.Combine(root.FullName, "physical"));
+
+            var inputs = CompileInputIdentity.ForFiles(new[] { "Owned.cs" }, Path.Combine(linked, "generated"));
+
+            Assert.True(inputs.TryResolve(Path.Combine(linked, "generated", "Owned.cs"), out var viaLink));
+            Assert.Equal("Owned.cs", viaLink);
+            Assert.True(inputs.TryResolve(Path.Combine(physical, "Owned.cs"), out var viaPhysical));
+            Assert.Equal("Owned.cs", viaPhysical);
+            Assert.False(inputs.TryResolve(Path.Combine(physical, "Foreign.cs"), out _));
+            Assert.False(inputs.TryResolve(Path.Combine(root.FullName, "physical", "Owned.cs"), out _));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public void LiteralRelativeAliasWithoutPublishedDirectoryRemainsSeparateFromAbsolutePaths()
     {

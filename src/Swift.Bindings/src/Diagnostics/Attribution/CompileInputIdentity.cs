@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 
 namespace BindingsGeneration.Diagnostics;
 
@@ -12,7 +13,15 @@ namespace BindingsGeneration.Diagnostics;
 /// Joins compiler locations to captured compile inputs. Only producer-registered paths are aliases;
 /// sharing a basename never establishes identity. Conflicting aliases resolve to nothing.
 /// </summary>
-public sealed class CompileInputIdentity
+/// <remarks>
+/// An absolute path is compared by its physical spelling: the deepest existing ancestor is resolved
+/// through realpath(3). A compiler can report a file under a different spelling of the directory it
+/// was handed: MSBuild reports C# diagnostics under the resolved path, so an output directory reached
+/// through a symlinked parent (macOS's <c>/var/folders</c> temp directory is
+/// <c>/private/var/folders</c>) would otherwise never match the published input, and every C#
+/// diagnostic there would be unattributable.
+/// </remarks>
+public sealed partial class CompileInputIdentity
 {
     private readonly Dictionary<string, string?> _files = new(StringComparer.Ordinal);
     private readonly string _workingDirectory = Directory.GetCurrentDirectory();
@@ -71,7 +80,7 @@ public sealed class CompileInputIdentity
             // A project-relative spelling is an explicit alias, not an absolute path in the
             // generator's working directory. Keep those identity domains separate.
             return Path.IsPathRooted(path)
-                ? Path.GetFullPath(path)
+                ? PhysicalSpelling(Path.GetFullPath(path))
                 : "relative:" + Path.GetRelativePath(_workingDirectory, Path.GetFullPath(path, _workingDirectory));
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
@@ -79,4 +88,36 @@ public sealed class CompileInputIdentity
             return null;
         }
     }
+
+    /// <summary>
+    /// <paramref name="fullPath"/> with its deepest existing ancestor resolved through realpath(3) and
+    /// the rest appended as written. A path with no existing ancestor but the root keeps its spelling.
+    /// </summary>
+    private static string PhysicalSpelling(string fullPath)
+    {
+        var existing = fullPath;
+        var suffix = new List<string>();
+        while (!Directory.Exists(existing) && !File.Exists(existing))
+        {
+            var parent = Path.GetDirectoryName(existing);
+            if (parent == null)
+                return fullPath;
+            suffix.Add(Path.GetFileName(existing));
+            existing = parent;
+        }
+        var resolved = realpath(existing, IntPtr.Zero);
+        if (resolved == IntPtr.Zero)
+            return fullPath;
+        string physical;
+        try { physical = Marshal.PtrToStringUTF8(resolved)!; }
+        finally { free(resolved); }
+        suffix.Reverse();
+        return suffix.Count == 0 ? physical : Path.Combine(physical, Path.Combine(suffix.ToArray()));
+    }
+
+    [LibraryImport("libc", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial IntPtr realpath(string path, IntPtr resolvedPath);
+
+    [LibraryImport("libc")]
+    private static partial void free(IntPtr pointer);
 }
