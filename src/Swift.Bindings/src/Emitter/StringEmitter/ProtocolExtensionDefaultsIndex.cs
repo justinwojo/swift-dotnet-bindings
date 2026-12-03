@@ -115,6 +115,13 @@ public class ProtocolExtensionDefaultsIndex
     {
         if (method.IsProperty)
         {
+            // The property sets are keyed by name and asked only about instance requirements. A
+            // static default would answer for an instance requirement of the same name (`static
+            // var mode` beside `var mode`) and mark it defaulted when nothing supplies it. Method
+            // defaults are matched with staticness (IsExtensionDefaultFor), so only properties
+            // need this.
+            if (method.IsStatic)
+                return;
             if (!_propertyDefaults.TryGetValue(qualifiedProtoName, out var propSet))
             {
                 propSet = new HashSet<string>();

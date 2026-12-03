@@ -31,6 +31,7 @@ public class NameCollisionPolicyTests
             (NameCollisionScheme.NestedTypeKindSuffix, NameCollisionSide.Type),
             (NameCollisionScheme.CaseOnlyNamespaceCollision, NameCollisionSide.Type),
             (NameCollisionScheme.CaseOnlyMemberCollision, NameCollisionSide.Member),
+            (NameCollisionScheme.StaticRequirementPrefix, NameCollisionSide.Member),
             (NameCollisionScheme.PropertyValueSuffix, NameCollisionSide.Member),
             (NameCollisionScheme.MethodGetPrefix, NameCollisionSide.Member),
             (NameCollisionScheme.MethodSuffix, NameCollisionSide.Member)
@@ -86,6 +87,15 @@ public class NameCollisionPolicyTests
     [Fact]
     public void ResolveInheritedCollisionName_SuffixesSwift()
         => Assert.Equal("DisposeSwift", NameCollisionPolicy.ResolveInheritedCollisionName("Dispose"));
+
+    [Fact]
+    public void ResolveStaticRequirementName_PrefixesStaticAndEscalatesPastTakenNames()
+    {
+        Assert.Equal("StaticMode", NameCollisionPolicy.ResolveStaticRequirementName("Mode", _ => false));
+        var taken = new HashSet<string> { "StaticMode", "StaticMode2" };
+        Assert.Equal("StaticMode3", NameCollisionPolicy.ResolveStaticRequirementName("Mode", taken.Contains));
+        Assert.Contains(NameCollisionPolicy.MemberStaticPrefix, NameCollisionPolicy.MemberSideTokens);
+    }
 
     [Fact]
     public void ResolveCaseOnlyMemberName_PreservesTheWinnerAndEscalatesPastTakenNames()

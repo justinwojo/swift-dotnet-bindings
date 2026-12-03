@@ -1234,7 +1234,7 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
                 /// </remarks>
                 """);
             EmitAttributes();
-            var getterAccessor = NameProvider.GetMethodName(getter.Method.Name, null);
+            var getterAccessor = NameProvider.GetAccessorBackingName(getter.Method);
             csWriter.WriteLines($$"""
                 public {{staticModifier}}bool {{getterName}}(out {{valueType}} value)
                 {
@@ -1265,7 +1265,7 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
             /// </remarks>
             """);
         EmitAttributes();
-        var setterAccessor = NameProvider.GetMethodName(setter.Method.Name, null);
+        var setterAccessor = NameProvider.GetAccessorBackingName(setter.Method);
         csWriter.WriteLines($$"""
             public {{staticModifier}}void {{setterName}}({{carrier}} value)
             {
@@ -1411,7 +1411,7 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
         bool isNarrowedNint = false, string? narrowedTypeName = null, string helperPrefix = "",
         string? propertyName = null, string? nativeCompanionName = null)
     {
-        var methodName = NameProvider.GetMethodName(getter.Method.Name, null);
+        var methodName = NameProvider.GetAccessorBackingName(getter.Method);
 
         // The narrowing conversion reports what it cannot represent rather than dropping the high
         // bits of a pointer-width Swift value. Building it once here keeps the three getter body
@@ -1562,7 +1562,7 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
         bool isExistential = false, bool isOptionalExistential = false, GenericContext? genericContext = null,
         bool isNarrowedNint = false, string? nativePropertyType = null)
     {
-        var methodName = NameProvider.GetMethodName(setter.Method.Name, null);
+        var methodName = NameProvider.GetAccessorBackingName(setter.Method);
 
         // Setter-specific OS guard: when the ABI JSON marks the setter with a tighter
         // introduced version than the property getter, emit accessor-level

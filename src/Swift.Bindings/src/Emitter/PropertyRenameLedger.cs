@@ -70,14 +70,17 @@ public static class PropertyRenameLedger
             if (emittedName == NameProvider.GetPropertyBaseName(property.Name))
                 continue;
 
-            // Two buckets exhaustively partition the property side: either the case-only pass
-            // chose the base name, or one of the `Value` channels did (the enclosing-type rule,
-            // the nested-type rename channel, the enum-case channel — all three append `Value`,
-            // which IS PropertyValueSuffix). A property that passed through both records the
-            // channel that settled the FINAL name.
-            var scheme = property.CaseDisambiguatedName == emittedName
-                ? NameCollisionScheme.CaseOnlyMemberCollision
-                : NameCollisionScheme.PropertyValueSuffix;
+            // Three buckets exhaustively partition the property side: the static/instance
+            // requirement pass chose the base name, the case-only pass did, or one of the `Value`
+            // channels did (the enclosing-type rule, the nested-type rename channel, the enum-case
+            // channel — all three append `Value`, which IS PropertyValueSuffix). A property that
+            // passed through more than one records the channel that settled the FINAL name; the
+            // static/instance pass is checked first because it is built on the case-settled name.
+            var scheme = property.StaticRequirementDisambiguatedName == emittedName
+                ? NameCollisionScheme.StaticRequirementPrefix
+                : property.CaseDisambiguatedName == emittedName
+                    ? NameCollisionScheme.CaseOnlyMemberCollision
+                    : NameCollisionScheme.PropertyValueSuffix;
 
             renames.Add(new RenamedMember(
                 RenamedMemberKind.Property,

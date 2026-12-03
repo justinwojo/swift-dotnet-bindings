@@ -608,6 +608,184 @@ public class ProtocolHandlerOutputTests
         Assert.Contains("Room(", csOutput);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Emit_StaticAndInstanceRequirementsOfOneName_ProjectToDistinctMembers(bool staticFirst)
+    {
+        // `static var mode` beside `var mode`, and `static func describe(_:)` beside
+        // `func describe(_:)`. A C# type has one member namespace: the interface and its proxy must
+        // not declare either name twice (CS0102 / CS0111), whichever side Swift declares first.
+        var typeDatabase = CreateTypeDatabase();
+        var moduleDecl = CreateModuleDecl("TestModule");
+
+        PropertyDecl ModeProperty(bool isStatic) => new()
+        {
+            Name = "mode",
+            SwiftTypeSpec = new NamedTypeSpec("Swift.Int"),
+            IsStatic = isStatic,
+            HasStorage = false,
+            Accessors = new List<AccessorDecl>
+            {
+                new GetAccessorDecl
+                {
+                    Method = new MethodDecl
+                    {
+                        Name = "mode_Get",
+                        MangledName = isStatic ? "$s10TestModule4TwinP4modeSivgZ" : "$s10TestModule4TwinP4modeSivg",
+                        MethodType = isStatic ? MethodType.Static : MethodType.Instance,
+                        IsConstructor = false,
+                        CSSignature = new List<ArgumentDecl> { CreateArgument(string.Empty, new NamedTypeSpec("Swift.Int"), moduleDecl) },
+                        GenericParameters = new List<GenericArgumentDecl>(),
+                        ParentDecl = null,
+                        ModuleDecl = moduleDecl,
+                        Throws = false,
+                        IsAsync = false,
+                        IsSynthesizedAccessor = false
+                    }
+                }
+            },
+            ParentDecl = null,
+            ModuleDecl = moduleDecl
+        };
+        MethodDecl DescribeMethod(bool isStatic) => new()
+        {
+            Name = "describe",
+            MangledName = isStatic ? "$s10TestModule4TwinP8describeyS2iFZ" : "$s10TestModule4TwinP8describeyS2iF",
+            MethodType = isStatic ? MethodType.Static : MethodType.Instance,
+            IsConstructor = false,
+            CSSignature = new List<ArgumentDecl>
+            {
+                CreateArgument(string.Empty, new NamedTypeSpec("Swift.Int"), moduleDecl),
+                CreateArgument("value", new NamedTypeSpec("Swift.Int"), moduleDecl)
+            },
+            GenericParameters = new List<GenericArgumentDecl>(),
+            ParentDecl = null,
+            ModuleDecl = moduleDecl,
+            Throws = false,
+            IsAsync = false,
+            IsSynthesizedAccessor = false
+        };
+
+        var protocolDecl = new ProtocolDecl
+        {
+            Name = "Twin",
+            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Twin"),
+            MangledName = "$s10TestModule4TwinP",
+            Types = new List<TypeDecl>(),
+            Operators = new List<OperatorDecl>(),
+            GenericSignature = null,
+            AssociatedTypes = new List<AssociatedTypeDecl>(),
+            InheritedProtocols = new List<NamedTypeSpec>(),
+            IsClassBound = false,
+            HasSelfRequirement = false,
+            Properties = staticFirst
+                ? new List<PropertyDecl> { ModeProperty(true), ModeProperty(false) }
+                : new List<PropertyDecl> { ModeProperty(false), ModeProperty(true) },
+            Methods = staticFirst
+                ? new List<MethodDecl> { DescribeMethod(true), DescribeMethod(false) }
+                : new List<MethodDecl> { DescribeMethod(false), DescribeMethod(true) },
+            Subscripts = new List<SubscriptDecl>(),
+            ParentDecl = moduleDecl,
+            ModuleDecl = moduleDecl
+        };
+        moduleDecl.Protocols.Add(protocolDecl);
+        CaseOnlyCollisionPass.Precompute(moduleDecl, typeDatabase);
+
+        var (csOutput, _) = EmitProtocol(protocolDecl, typeDatabase);
+
+        var proxyIdx = csOutput.IndexOf("class TwinProxy", System.StringComparison.Ordinal);
+        Assert.True(proxyIdx > 0, csOutput);
+        var interfacePart = csOutput.Substring(0, proxyIdx);
+        var proxyPart = csOutput.Substring(proxyIdx);
+
+        // Interface: the instance requirement keeps `Mode`, the static one is `StaticMode`, each
+        // declared once.
+        Assert.Matches(@"static virtual \w+ StaticMode\b", interfacePart);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(interfacePart, @"\w+ Mode\b"));
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(interfacePart, @"\w+ StaticMode\b"));
+        // The instance method keeps the signature; the same-signature static is withheld.
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(interfacePart, @"\bDescribe\(nint value\)"));
+        Assert.DoesNotMatch(@"static[^;\n]*Describe\(", interfacePart);
+
+        // Proxy: one `Mode` (the instance implementation), the static one only as its own stub.
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(proxyPart, @"\w+ Mode\b"));
+        Assert.DoesNotMatch(@"static[^;\n]*\bMode\b", proxyPart);
+        Assert.Matches(@"public static \w+ StaticMode\b", proxyPart);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(proxyPart, @"\bDescribe\(nint value\)"));
+        Assert.DoesNotMatch(@"static[^;\n]*Describe\(", proxyPart);
+    }
+
+    [Theory]
+    [InlineData("value", "5valueS2i_tFZ", true)]
+    [InlineData("first", "5firstS2i_tFZ", false)]
+    public void Emit_StaticMethodBesideLabelDisambiguatedInstanceOverloads_YieldsOnlyToTheSameEmittedSignature(
+        string staticLabel, string staticMangledSuffix, bool staticKept)
+    {
+        // `func describe(first:)` and `func describe(second:)` are told apart by label-derived names
+        // (`DescribeFirst`, `DescribeSecond`). A `static func describe(value:)` keeps `Describe(nint)`,
+        // which neither takes, so it stays. A `static func describe(first:)` is emitted under the
+        // same label-derived name as its instance twin, so it yields.
+        var typeDatabase = CreateTypeDatabase();
+        var moduleDecl = CreateModuleDecl("TestModule");
+
+        MethodDecl Describe(string label, bool isStatic, string mangledSuffix) => new()
+        {
+            Name = "describe",
+            MangledName = "$s10TestModule4TwinP8describe" + mangledSuffix,
+            MethodType = isStatic ? MethodType.Static : MethodType.Instance,
+            IsConstructor = false,
+            CSSignature = new List<ArgumentDecl>
+            {
+                CreateArgument(string.Empty, new NamedTypeSpec("Swift.Int"), moduleDecl),
+                CreateArgument(label, new NamedTypeSpec("Swift.Int"), moduleDecl)
+            },
+            GenericParameters = new List<GenericArgumentDecl>(),
+            ParentDecl = null,
+            ModuleDecl = moduleDecl,
+            Throws = false,
+            IsAsync = false,
+            IsSynthesizedAccessor = false
+        };
+
+        var protocolDecl = new ProtocolDecl
+        {
+            Name = "Twin",
+            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName("TestModule.Twin"),
+            MangledName = "$s10TestModule4TwinP",
+            Types = new List<TypeDecl>(),
+            Operators = new List<OperatorDecl>(),
+            GenericSignature = null,
+            AssociatedTypes = new List<AssociatedTypeDecl>(),
+            InheritedProtocols = new List<NamedTypeSpec>(),
+            IsClassBound = false,
+            HasSelfRequirement = false,
+            Properties = new List<PropertyDecl>(),
+            Methods = new List<MethodDecl>
+            {
+                Describe(staticLabel, isStatic: true, staticMangledSuffix),
+                Describe("first", isStatic: false, "5firstS2i_tF"),
+                Describe("second", isStatic: false, "6secondS2i_tF"),
+            },
+            Subscripts = new List<SubscriptDecl>(),
+            ParentDecl = moduleDecl,
+            ModuleDecl = moduleDecl
+        };
+        moduleDecl.Protocols.Add(protocolDecl);
+
+        var (csOutput, _) = EmitProtocol(protocolDecl, typeDatabase);
+
+        var proxyIdx = csOutput.IndexOf("class TwinProxy", System.StringComparison.Ordinal);
+        Assert.True(proxyIdx > 0, csOutput);
+        var interfacePart = csOutput.Substring(0, proxyIdx);
+        if (staticKept)
+            Assert.Matches(@"static[^;\n]*\bDescribe\(nint value\)", interfacePart);
+        else
+            Assert.DoesNotMatch(@"static[^;\n]*\bDescribe", interfacePart);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(interfacePart, @"\bDescribeFirst\(nint first\)"));
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(interfacePart, @"\bDescribeSecond\(nint second\)"));
+    }
+
     private static TypeDatabase CreateTypeDatabase()
     {
         var typeDatabase = new TypeDatabase();

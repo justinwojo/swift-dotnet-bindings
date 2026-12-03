@@ -63,6 +63,17 @@ public enum NameCollisionScheme
     /// suffix, matching the enum-case rule in <c>NameProvider.ComputeCaseNameMap</c>.
     /// </summary>
     CaseOnlyMemberCollision,
+
+    /// <summary>
+    /// A protocol declares a static and an instance requirement under one Swift identifier
+    /// (<c>static var mode</c> beside <c>var mode</c>). Swift keeps them apart by staticness; a C#
+    /// type has one member namespace, so the two cannot share a name on the interface or on the
+    /// proxy that implements it. The <b>static requirement</b> is renamed with a <c>Static</c>
+    /// prefix (<c>StaticMode</c>): the instance member is the one a protocol-typed value — every
+    /// proxy — actually dispatches, so it keeps the natural name. Conforming types adopt the
+    /// protocol's decision for their own static member of that name, so the conformance still binds.
+    /// </summary>
+    StaticRequirementPrefix,
 }
 
 /// <summary>Which side of a collision a scheme renames.</summary>
@@ -109,6 +120,10 @@ public enum NameCollisionSide
 ///   because it decides a member's BASE C# name (which of two case-variant Swift spellings owns
 ///   the natural identifier). Every member-side scheme below operates on that base
 ///   name.</description></item>
+///   <item><description><see cref="NameCollisionScheme.StaticRequirementPrefix"/> runs right after
+///   it, in the same pre-pass, because it compares the case-settled base names of a protocol's
+///   static and instance requirements and moves the static one; a later member-side scheme then
+///   sees two distinct names.</description></item>
 ///   <item><description><see cref="NameCollisionScheme.PropertyValueSuffix"/> — member side,
 ///   skipped for any collision the type-side pass already resolved.</description></item>
 ///   <item><description><see cref="NameCollisionScheme.MethodGetPrefix"/> runs BEFORE
@@ -177,6 +192,9 @@ public static class NameCollisionPolicy
     /// <summary>Suffix for a method renamed away from a member inherited from the BCL (Dispose, ToString, …).</summary>
     public const string MemberInheritedSuffix = "Swift";
 
+    /// <summary>Prefix for a static protocol requirement renamed away from a same-named instance requirement.</summary>
+    public const string MemberStaticPrefix = "Static";
+
     /// <summary>The type-side token set. Disjoint from <see cref="MemberSideTokens"/> by design.</summary>
     public static IReadOnlyCollection<string> TypeSideTokens { get; } =
         new[] { EnumTypeSuffix, AggregateTypeSuffix };
@@ -186,7 +204,7 @@ public static class NameCollisionPolicy
         new[]
         {
             MemberValueSuffix, MemberMethodSuffix, MemberBuilderPrefix,
-            MemberGetPrefix, MemberInheritedSuffix,
+            MemberGetPrefix, MemberInheritedSuffix, MemberStaticPrefix,
         };
 
     /// <summary>
@@ -198,6 +216,7 @@ public static class NameCollisionPolicy
         NameCollisionScheme.NestedTypeKindSuffix,
         NameCollisionScheme.CaseOnlyNamespaceCollision,
         NameCollisionScheme.CaseOnlyMemberCollision,
+        NameCollisionScheme.StaticRequirementPrefix,
         NameCollisionScheme.PropertyValueSuffix,
         NameCollisionScheme.MethodGetPrefix,
         NameCollisionScheme.MethodSuffix,
@@ -272,6 +291,22 @@ public static class NameCollisionPolicy
     /// </summary>
     public static string ResolveMethodCollisionName(string methodName, bool isSelfReturning) =>
         isSelfReturning ? $"{MemberBuilderPrefix}{methodName}" : $"{methodName}{MemberMethodSuffix}";
+
+    /// <summary>
+    /// The member-side name for a static protocol requirement that shares its (already case-settled)
+    /// base name with an instance requirement: <c>Static{Name}</c>, then the next free numeric suffix
+    /// only when that is itself taken. Never returns <paramref name="memberName"/>, or the rename
+    /// would leave the collision in place.
+    /// </summary>
+    public static string ResolveStaticRequirementName(string memberName, Func<string, bool> isTaken)
+    {
+        ArgumentNullException.ThrowIfNull(isTaken);
+        var baseName = MemberStaticPrefix + memberName;
+        var candidate = baseName;
+        for (int dedupSuffix = 2; isTaken(candidate); dedupSuffix++)
+            candidate = $"{baseName}{dedupSuffix}";
+        return candidate;
+    }
 
     /// <summary>The member-side name for a getter-shaped method or a method colliding with its enclosing type.</summary>
     public static string ResolveGetPrefixedName(string methodName) => $"{MemberGetPrefix}{methodName}";

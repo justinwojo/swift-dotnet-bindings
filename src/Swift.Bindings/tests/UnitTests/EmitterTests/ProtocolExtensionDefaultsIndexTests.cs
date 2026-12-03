@@ -257,6 +257,25 @@ public class ProtocolExtensionDefaultsIndexTests
     }
 
     [Fact]
+    public void HasPropertyDefault_StaticDefaultDoesNotSatisfyTheInstanceRequirementOfTheSameName()
+    {
+        // `static var mode` and `var mode` are two requirements. A default for the static one says
+        // nothing about the instance one, which every property query asks about.
+        var staticDefault = CreateExtensionProperty("mode");
+        staticDefault.IsStatic = true;
+        var extensionMethods = new Dictionary<string, List<ProtocolExtensionMethodDecl>>
+        {
+            ["TestModule.Twin"] = new() { staticDefault, CreateExtensionProperty("tag") }
+        };
+        var index = new ProtocolExtensionDefaultsIndex(extensionMethods, new List<ProtocolDecl>());
+
+        Assert.False(index.HasPropertyDefault("TestModule.Twin", "mode"));
+        Assert.False(index.HasDirectPropertyDefault("TestModule.Twin", "mode"));
+        Assert.False(index.HasUnconstrainedDirectPropertyDefault("TestModule.Twin", "mode", requiresSetter: false));
+        Assert.True(index.HasPropertyDefault("TestModule.Twin", "tag"));
+    }
+
+    [Fact]
     public void HasDirectMethodDefault_DirectProtocol_ReturnsTrue()
     {
         var extensionMethods = new Dictionary<string, List<ProtocolExtensionMethodDecl>>

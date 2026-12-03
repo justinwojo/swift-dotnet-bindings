@@ -101,6 +101,18 @@ namespace BindingsGeneration
         public bool IsAccessor { get; set; } = false;
 
         /// <summary>
+        /// For a property accessor whose property took a C# name its Swift name does not predict
+        /// (<see cref="PropertyDecl.StaticRequirementDisambiguatedName"/>), the name input its private
+        /// C# backing method is spelled from in place of <see cref="BaseDecl.Name"/> — e.g.
+        /// <c>StaticMode_Get</c> for <c>mode_Get</c>. Null otherwise. C# only: the Swift wrapper still
+        /// reads the property name back from <see cref="BaseDecl.Name"/>.
+        /// </summary>
+        public string? CSharpAccessorNameInput { get; private set; }
+
+        /// <summary>Stamps <see cref="CSharpAccessorNameInput"/>; see there.</summary>
+        public void MarkCSharpAccessorNameInput(string nameInput) => CSharpAccessorNameInput = nameInput;
+
+        /// <summary>
         /// Indicates if this method is a subscript accessor (getter or setter).
         /// Used to exclude subscripts from decomposed Optional property patterns.
         /// </summary>

@@ -565,8 +565,10 @@ namespace BindingsGeneration
             csWriter.WriteLine();
             csWriter.WriteLine($"namespace {generatedNamespace}.SwiftInterop");
             csWriter.WriteLine("{");
-            foreach (var proxySource in context.GetEmissionContext().DeferredProxyClasses)
-                csWriter.InnerWriter.Write(proxySource);
+            // Absorbed rather than written raw, so each proxy keeps the per-member provenance it was
+            // rendered with (see ModuleEmissionContext.DeferredProxyClasses).
+            foreach (var proxyWriter in context.GetEmissionContext().DeferredProxyClasses)
+                csWriter.WriteAbsorbing(proxyWriter.WrittenText, proxyWriter);
             csWriter.WriteLine("}");
 
         }

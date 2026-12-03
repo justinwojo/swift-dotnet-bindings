@@ -333,6 +333,31 @@ internal static class ProtocolSignatureHelper
     }
 
     /// <summary>
+    /// Whether an instance requirement of <paramref name="protocolDecl"/> projects to the same C#
+    /// method signature as the static requirement <paramref name="staticMethod"/>. When one does, the
+    /// interface keeps the instance requirement and withholds the static one, whichever is declared
+    /// first (C# cannot declare both, CS0111). Every site that mirrors the interface's member set
+    /// asks this same question.
+    ///
+    /// Both sides are compared under the name each is emitted with, the label-derived one when the
+    /// requirement has one (the static included: that lookup does not key on staticness). Swift
+    /// spelling is not compared, since two spellings can project alike.
+    /// </summary>
+    public static bool HasInstanceTwinRequirement(MethodDecl staticMethod, ProtocolDecl protocolDecl, ITypeDatabase typeDatabase)
+    {
+        string? staticKey = null;
+        foreach (var candidate in protocolDecl.Methods)
+        {
+            if (candidate.IsConstructor || candidate.MethodType == MethodType.Static)
+                continue;
+            staticKey ??= ProtocolMethodDisambiguator.EffectiveProjectedKey(staticMethod, protocolDecl, typeDatabase, propertyNames: null);
+            if (ProtocolMethodDisambiguator.EffectiveProjectedKey(candidate, protocolDecl, typeDatabase, propertyNames: null) == staticKey)
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
     /// Creates a projected C# method signature key for protocol-interface dedup purposes.
     /// Two methods that would produce the same C# interface signature get the same key.
     /// Key format: "MethodName(paramType1,paramType2,...)" — no return type (C# overload identity).

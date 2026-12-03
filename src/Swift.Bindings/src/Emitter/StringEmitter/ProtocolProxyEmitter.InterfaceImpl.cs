@@ -50,6 +50,9 @@ public partial class ProtocolProxyEmitter
         {
             if (property.IsStatic)
                 continue;
+            // Each requirement's implementation is attributed to the requirement, as its interface
+            // member is, so a C# diagnostic here withdraws that requirement rather than the module.
+            using var propertyScope = writer.BeginFragment(FragmentOwners.ForDecl(property));
             if (emittedMembers.Add($"property:{property.Name}"))
             {
                 if (_skippedPropertyNames.Contains(property.Name))
@@ -69,6 +72,7 @@ public partial class ProtocolProxyEmitter
         {
             if (subscript.IsStatic)
                 continue;
+            using var subscriptScope = writer.BeginFragment(FragmentOwners.ForDecl(subscript));
             var key = $"subscript:{subscriptIndex}";
             if (emittedMembers.Add(key))
             {
@@ -133,6 +137,7 @@ public partial class ProtocolProxyEmitter
         var emittedCSharpKeys = new Dictionary<string, MethodDecl>();
         foreach (var method in protocolDecl.Methods)
         {
+            using var methodScope = writer.BeginFragment(FragmentOwners.ForDecl(method));
             // EffectiveRawKey: a label-only-overload sibling keys on its label-INCLUSIVE slot key (so both
             // siblings emit their interface impl and the skip-set lookup matches ProtocolHandler), every
             // other method on the unchanged label-erased signature key (AnyType-collapse preserved).
@@ -305,6 +310,7 @@ public partial class ProtocolProxyEmitter
                 continue;
             if (!emittedStaticPropertyNames.Add(property.Name))
                 continue;
+            using var staticPropertyScope = writer.BeginFragment(FragmentOwners.ForDecl(property));
 
             var csharpTypeName = GetInterfaceCompatiblePropertyTypeName(property);
             var propertyName = NameProvider.GetPropertyName(property);
@@ -391,6 +397,7 @@ public partial class ProtocolProxyEmitter
             var projectedKey = ProtocolSignatureHelper.GetProjectedCSharpMethodKey(method, _typeDatabase, protocolDecl, staticPropertyNames);
             if (!emittedStaticMethodCSharpKeys.Add(projectedKey))
                 continue;
+            using var staticMethodScope = writer.BeginFragment(FragmentOwners.ForDecl(method));
 
             var returnType = method.CSSignature.FirstOrDefault()?.SwiftTypeSpec;
             var hasReturn = returnType != null && !returnType.IsEmptyTuple;
@@ -629,7 +636,11 @@ public partial class ProtocolProxyEmitter
                 if (method.MethodType == MethodType.Static)
                 {
                     // A static requirement reserves its keys in the interface like any other, and
-                    // like any other reserves no projected key once its raw key is a duplicate.
+                    // like any other reserves no projected key once its raw key is a duplicate —
+                    // unless an instance twin takes its signature, in which case the interface
+                    // withheld it before reserving anything.
+                    if (ProtocolSignatureHelper.HasInstanceTwinRequirement(method, inheritedProto, _typeDatabase))
+                        continue;
                     if (interfaceRawKeys.Add(ProtocolSignatureHelper.GetMethodSignatureKey(method, _typeDatabase, inheritedProto)))
                         interfaceProjectedKeys.Add(ProtocolSignatureHelper.GetProjectedCSharpMethodKey(method, _typeDatabase, inheritedProto));
                     continue;

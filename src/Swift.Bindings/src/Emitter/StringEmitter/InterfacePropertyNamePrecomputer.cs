@@ -20,7 +20,8 @@ namespace BindingsGeneration;
 /// The filter logic here MUST mirror the inline computation in
 /// <c>ProtocolHandler.EmitProtocolImpl</c> (search for <c>emittedCSharpPropertyNames</c>):
 /// <list type="bullet">
-///   <item>Skip duplicates (shared dup-detection across static and instance properties).</item>
+///   <item>Skip duplicates, keyed by <see cref="PropertyKey"/> — a static requirement and an
+///         instance requirement of one Swift name are two members, not a duplicate.</item>
 ///   <item>Static properties: include if they pass the dup check (mirror existing behavior — gate
 ///         result is not consulted in the inline post-emission set construction).</item>
 ///   <item>Instance properties whose gate result is <see cref="GateDisposition.Skip"/>: exclude.</item>
@@ -37,6 +38,16 @@ namespace BindingsGeneration;
 /// </summary>
 internal static class InterfacePropertyNamePrecomputer
 {
+    /// <summary>
+    /// The duplicate-detection key for a protocol property requirement, shared with
+    /// <c>ProtocolHandler</c>. Staticness is part of it: Swift lets a protocol declare
+    /// <c>static var mode</c> beside <c>var mode</c>, and <see cref="StaticRequirementCollisionPass"/>
+    /// gives the static one its own C# name, so both are interface members. An instance requirement
+    /// keys on its bare Swift name, which is what the proxy's skip sets are keyed on.
+    /// </summary>
+    internal static string PropertyKey(PropertyDecl propertyDecl)
+        => propertyDecl.IsStatic ? "static " + propertyDecl.Name : propertyDecl.Name;
+
     public static void Precompute(ModuleDecl moduleDecl, ITypeDatabase typeDatabase, ModuleEmissionContext emissionContext)
     {
         var gateEvaluator = new MemberGateEvaluator(typeDatabase);
@@ -50,7 +61,7 @@ internal static class InterfacePropertyNamePrecomputer
 
             foreach (var propertyDecl in protocolDecl.Properties)
             {
-                if (!seenKeys.Add(propertyDecl.Name))
+                if (!seenKeys.Add(PropertyKey(propertyDecl)))
                     continue;
 
                 if (propertyDecl.IsStatic)

@@ -58,7 +58,9 @@ public readonly record struct PublicMethodNameContext(
     /// protocol-interface key omits <see cref="ParentTypeName"/>).
     /// </summary>
     public static PublicMethodNameContext ForMethod(MethodDecl decl, IReadOnlySet<string>? siblingPropertyNames) => new(
-        MethodName: decl.Name,
+        // The backing-accessor name applies only while the method IS an accessor; an async getter
+        // lowered to a public method has been renamed from its property and is named from that.
+        MethodName: decl.IsAccessor ? decl.CSharpAccessorNameInput ?? decl.Name : decl.Name,
         IsAsync: decl.IsAsync,
         HasReturnValue: !decl.IsAccessor && decl.CSSignature.Count > 0 && !decl.CSSignature.First().SwiftTypeSpec.IsEmptyTuple,
         PropertyNames: siblingPropertyNames,
@@ -1664,7 +1666,9 @@ public static class NameProvider
     /// call this rather than <see cref="ToPascalCase"/> so they still honour a case-only rename.
     /// </summary>
     public static string GetPropertyBaseName(PropertyDecl propertyDecl)
-        => propertyDecl.CaseDisambiguatedName ?? GetPropertyBaseName(propertyDecl.Name);
+        => propertyDecl.StaticRequirementDisambiguatedName
+           ?? propertyDecl.CaseDisambiguatedName
+           ?? GetPropertyBaseName(propertyDecl.Name);
 
     internal static string GetPropertyBaseName(string swiftPropertyName)
     {
@@ -2652,6 +2656,15 @@ public static class NameProvider
     /// <param name="methodName">The original method name.</param>
     /// <param name="propertyNames">Set of property names in the same type (already in PascalCase).</param>
     /// <returns>A method name in PascalCase that doesn't collide with any property names.</returns>
+    /// <summary>
+    /// The private C# backing method a property accessor is emitted as (<c>Mode_Get</c>), as its
+    /// declaration spells it through <see cref="PublicMethodNameContext.ForMethod"/>. Every
+    /// <c>get =&gt; Mode_Get()</c> delegation reads it here, so the two cannot disagree when the
+    /// property took a C# name its Swift name does not predict.
+    /// </summary>
+    public static string GetAccessorBackingName(MethodDecl accessorMethod)
+        => GetMethodName(accessorMethod.CSharpAccessorNameInput ?? accessorMethod.Name, null);
+
     public static string GetMethodName(string methodName, IReadOnlySet<string>? propertyNames)
     {
         var pascalName = ToPascalCase(methodName);

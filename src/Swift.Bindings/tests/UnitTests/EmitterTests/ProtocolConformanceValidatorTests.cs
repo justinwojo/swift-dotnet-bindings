@@ -1160,6 +1160,103 @@ public class ProtocolConformanceValidatorTests
         Assert.False(validator.CanFullyImplementProtocol(concreteType, protocolDecl));
     }
 
+    // `static var mode` beside `var mode` projects the static requirement as `StaticMode`, and the
+    // conformer's static `mode` adopts it. A conformer that ALSO declares `static var staticMode`
+    // first lets that property claim `StaticMode`; C# would then bind the interface's static member to
+    // it, silently. The conformance has to go. Declared the other way round, the adopted witness keeps
+    // the name and the conformance holds.
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void CanFullyImplementProtocol_RenamedStaticRequirementNameHeldByAnotherStatic_Drops(bool unrelatedFirst, bool expected)
+    {
+        var typeDatabase = CreateTypeDatabase();
+        var moduleDecl = CreateModuleDecl("TestModule");
+
+        var protocolDecl = CreateProtocolWithInstanceProperty("Deformer", "mode", moduleDecl);
+        var staticRequirement = CreateStaticPropertyDecl(
+            "mode", new NamedTypeSpec("Swift.Int"), moduleDecl, hasGetter: true, hasSetter: false, accessorParent: protocolDecl);
+        staticRequirement.MarkStaticRequirementDisambiguated("StaticMode");
+        protocolDecl.Properties.Insert(0, staticRequirement);
+
+        var concreteType = CreateClassDecl("Shaper", moduleDecl);
+        var unrelated = CreateStaticPropertyDecl(
+            "staticMode", new NamedTypeSpec("Swift.Int"), moduleDecl, hasGetter: true, hasSetter: false, accessorParent: concreteType);
+        var witness = CreateStaticPropertyDecl(
+            "mode", new NamedTypeSpec("Swift.Int"), moduleDecl, hasGetter: true, hasSetter: false, accessorParent: concreteType);
+        witness.MarkStaticRequirementDisambiguated("StaticMode");
+        concreteType.Properties.AddRange(unrelatedFirst ? new[] { unrelated, witness } : new[] { witness, unrelated });
+        concreteType.Properties.Add(CreatePropertyDecl(
+            "mode", new NamedTypeSpec("Swift.Int"), moduleDecl, hasGetter: true, hasSetter: false, accessorParent: concreteType));
+
+        var validator = new ProtocolConformanceValidator(moduleDecl, typeDatabase);
+
+        Assert.Equal(expected, validator.CanFullyImplementProtocol(concreteType, protocolDecl));
+    }
+
+    // An async property binds as `Get{Name}Async()`, so it claims no property name: an async instance
+    // `staticMode` declared first does not stop the synchronous static `staticMode` behind it from
+    // taking `StaticMode` from the adopted witness.
+    [Fact]
+    public void CanFullyImplementProtocol_RenamedStaticRequirementNameHeldBehindAnAsyncSibling_Drops()
+    {
+        var typeDatabase = CreateTypeDatabase();
+        var moduleDecl = CreateModuleDecl("TestModule");
+
+        var protocolDecl = CreateProtocolWithInstanceProperty("Deformer", "mode", moduleDecl);
+        var staticRequirement = CreateStaticPropertyDecl(
+            "mode", new NamedTypeSpec("Swift.Int"), moduleDecl, hasGetter: true, hasSetter: false, accessorParent: protocolDecl);
+        staticRequirement.MarkStaticRequirementDisambiguated("StaticMode");
+        protocolDecl.Properties.Insert(0, staticRequirement);
+
+        var concreteType = CreateClassDecl("Shaper", moduleDecl);
+        var asyncSibling = CreatePropertyDecl(
+            "staticMode", new NamedTypeSpec("Swift.Int"), moduleDecl, hasGetter: true, hasSetter: false, accessorParent: concreteType);
+        asyncSibling.Accessors[0].Method.IsAsync = true;
+        concreteType.Properties.Add(asyncSibling);
+        concreteType.Properties.Add(CreateStaticPropertyDecl(
+            "staticMode", new NamedTypeSpec("Swift.Int"), moduleDecl, hasGetter: true, hasSetter: false, accessorParent: concreteType));
+        var witness = CreateStaticPropertyDecl(
+            "mode", new NamedTypeSpec("Swift.Int"), moduleDecl, hasGetter: true, hasSetter: false, accessorParent: concreteType);
+        witness.MarkStaticRequirementDisambiguated("StaticMode");
+        concreteType.Properties.Add(witness);
+        concreteType.Properties.Add(CreatePropertyDecl(
+            "mode", new NamedTypeSpec("Swift.Int"), moduleDecl, hasGetter: true, hasSetter: false, accessorParent: concreteType));
+
+        var validator = new ProtocolConformanceValidator(moduleDecl, typeDatabase);
+
+        Assert.False(validator.CanFullyImplementProtocol(concreteType, protocolDecl));
+    }
+
+    // The adopted `StaticMode` also contends with another protocol's instance `staticMode`. Declared
+    // first, the static claims the C# name and the instance witness is dropped, so the other
+    // protocol's conformance has to go (CS0736 on the type's base list otherwise). Declared after,
+    // the instance witness keeps the name.
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void CanFullyImplementProtocol_AdoptedStaticNameTakesAnotherRequirementsInstanceName(bool adoptedStaticFirst, bool expected)
+    {
+        var typeDatabase = CreateTypeDatabase();
+        var moduleDecl = CreateModuleDecl("TestModule");
+
+        var otherProtocol = CreateProtocolWithInstanceProperty("Staged", "staticMode", moduleDecl);
+
+        var concreteType = CreateClassDecl("Shaper", moduleDecl);
+        var adoptedStatic = CreateStaticPropertyDecl(
+            "mode", new NamedTypeSpec("Swift.Int"), moduleDecl, hasGetter: true, hasSetter: false, accessorParent: concreteType);
+        adoptedStatic.MarkStaticRequirementDisambiguated("StaticMode");
+        var instanceWitness = CreatePropertyDecl(
+            "staticMode", new NamedTypeSpec("Swift.Int"), moduleDecl, hasGetter: true, hasSetter: false, accessorParent: concreteType);
+        concreteType.Properties.AddRange(adoptedStaticFirst
+            ? new[] { adoptedStatic, instanceWitness }
+            : new[] { instanceWitness, adoptedStatic });
+
+        var validator = new ProtocolConformanceValidator(moduleDecl, typeDatabase);
+
+        Assert.Equal(expected, validator.CanFullyImplementProtocol(concreteType, otherProtocol));
+    }
+
     // Companion: without the static sibling the very same instance witness satisfies the
     // requirement, so the drop above is attributable to the name collision and nothing else.
     [Fact]

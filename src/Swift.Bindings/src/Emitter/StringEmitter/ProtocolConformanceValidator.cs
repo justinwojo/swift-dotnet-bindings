@@ -344,7 +344,9 @@ public class ProtocolConformanceValidator
         foreach (var protoProperty in protocolDecl.Properties)
         {
             if (protoProperty.IsStatic) continue; // Static: validated below with lenient matching
-            var propertyKey = protoProperty.Name;
+            // Keyed as the interface emitter keys it: a static requirement sharing this Swift name
+            // is a separate interface member, validated in the static pass below.
+            var propertyKey = InterfacePropertyNamePrecomputer.PropertyKey(protoProperty);
             if (!requiredProperties.Add(propertyKey)) continue;
 
             // Skip properties that won't appear in the interface (mirrors ProtocolHandler gates)
@@ -447,9 +449,12 @@ public class ProtocolConformanceValidator
         foreach (var protoProperty in protocolDecl.Properties)
         {
             if (!protoProperty.IsStatic) continue;
-            if (!requiredProperties.Add(protoProperty.Name)) continue;
+            if (!requiredProperties.Add(InterfacePropertyNamePrecomputer.PropertyKey(protoProperty))) continue;
             if (IsPropertySkippedFromInterface(protoProperty, boundGenericsHandler, protocolDecl))
                 continue;
+
+            if (StaticRequirementNameHeldByAnotherProperty(concreteType, protoProperty))
+                return Fail(BindingItemKind.Property, protoProperty.Name, "another static property of the conforming type takes the requirement's C# name, so the interface would bind to it");
 
             var concreteProperty = FindMatchingProperty(concreteType, protoProperty, isStatic: true);
             if (concreteProperty == null)
@@ -1173,6 +1178,33 @@ public class ProtocolConformanceValidator
     }
 
     /// <summary>
+    /// True when a static requirement renamed beside its instance twin (<c>StaticMode</c> for
+    /// <c>static var mode</c>) would be implemented by a DIFFERENT static property of the conforming
+    /// type. C# implements a static interface member implicitly, by name, so a conformer's own
+    /// <c>static var staticMode</c> claiming <c>StaticMode</c> first would compile and silently answer
+    /// for <c>mode</c> through the interface. Mirrors the type emitters' first-claimant rule, as
+    /// <see cref="EmitsStaticPropertyUnderRequirementName"/> does. This is a soundness gate: the wrong
+    /// binding compiles, so the compile-and-recover loop cannot see it.
+    /// </summary>
+    private bool StaticRequirementNameHeldByAnotherProperty(TypeDecl type, PropertyDecl protoProperty)
+    {
+        if (protoProperty.StaticRequirementDisambiguatedName is null)
+            return false;
+        var requirementName = NameProvider.GetPropertyBaseName(protoProperty);
+        foreach (var ancestor in GetEmittableAncestors(type))
+        {
+            foreach (var candidate in ancestor.Properties)
+            {
+                if (PropertyHandler.PropertyNameClaim(candidate, NameProvider.GetPropertyBaseName(candidate)) != requirementName
+                    || MemberEmissionValidator.CanEmitProperty(candidate, _typeDatabase, out _, out _) != null)
+                    continue;
+                return candidate.IsStatic && candidate.Name != protoProperty.Name;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
     /// True when the member the conforming type actually emits under <paramref name="protoProperty"/>'s
     /// name is STATIC. Swift lets one type declare `static let keySize` alongside `var keySize`; C#
     /// does not, so the type emitters keep whichever is declared first and drop the other. When the
@@ -1192,11 +1224,17 @@ public class ProtocolConformanceValidator
     /// </summary>
     private bool EmitsStaticPropertyUnderRequirementName(TypeDecl type, PropertyDecl protoProperty)
     {
+        // Compared by the C# name each property claims, not by Swift name, as the emitters compare:
+        // a conformer's static that adopted a protocol's static-requirement rename
+        // (StaticRequirementCollisionPass) shares the Swift name but no longer contends for the
+        // instance requirement's C# name, and one that took `StaticMode` contends with an instance
+        // `staticMode` another protocol requires.
+        var requirementName = NameProvider.GetPropertyBaseName(protoProperty);
         foreach (var ancestor in GetEmittableAncestors(type))
         {
             foreach (var candidate in ancestor.Properties)
             {
-                if (candidate.Name != protoProperty.Name)
+                if (PropertyHandler.PropertyNameClaim(candidate, NameProvider.GetPropertyBaseName(candidate)) != requirementName)
                     continue;
                 // Mirrors the type emitters' first-claimant rule: declaration order decides which
                 // sibling keeps the C# name, and a property that cannot be emitted at all never

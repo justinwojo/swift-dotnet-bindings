@@ -83,6 +83,10 @@ public static class CaseOnlyCollisionPass
 
         foreach (var typeDecl in moduleDecl.Types)
             ApplyMemberCaseRenamesRecursive(typeDecl, typeDatabase, protocolRenames);
+
+        // The static/instance requirement arm compares case-settled names, so it runs last, and
+        // every caller of this pass gets both decisions.
+        StaticRequirementCollisionPass.Precompute(moduleDecl, typeDatabase);
     }
 
     /// <summary>
@@ -98,6 +102,9 @@ public static class CaseOnlyCollisionPass
             AdoptPublishedDecisionsRecursive(protocolDecl, typeDatabase);
         foreach (var typeDecl in dependencyModule.Types)
             AdoptPublishedDecisionsRecursive(typeDecl, typeDatabase);
+
+        // After the case-only stamps, which the static/instance decision was built on.
+        StaticRequirementCollisionPass.AdoptPublishedDecisions(dependencyModule, typeDatabase);
     }
 
     private static void AdoptPublishedDecisionsRecursive(TypeDecl typeDecl, ITypeDatabase typeDatabase)

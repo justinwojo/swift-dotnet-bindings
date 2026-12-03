@@ -124,6 +124,34 @@ namespace BindingsGeneration
         public void RestoreCaseDisambiguatedName(string? csharpName) => CaseDisambiguatedName = csharpName;
 
         /// <summary>
+        /// The C# base name a STATIC property takes because the protocol it is a requirement of (or
+        /// that its type conforms to) also declares an instance property under the same identifier
+        /// (<c>static var mode</c> beside <c>var mode</c>). Null otherwise. Stamped on the declaration
+        /// for the same reason as <see cref="CaseDisambiguatedName"/>: the two members share a Swift
+        /// name, so no name-keyed map can tell them apart. Takes precedence over it, because the pass
+        /// that writes it starts from the case-settled name.
+        /// </summary>
+        public string? StaticRequirementDisambiguatedName { get; private set; }
+
+        /// <summary>
+        /// Records the static/instance requirement decision for this static property. Called only
+        /// from the pre-emission collision pass, which recomputes the same value on every run.
+        /// </summary>
+        public void MarkStaticRequirementDisambiguated(string csharpName)
+        {
+            StaticRequirementDisambiguatedName = csharpName;
+            // The private backing methods follow the property: a type that emits both sides would
+            // otherwise declare `Mode_Get()` twice, once per side. Only the C# spelling moves; the
+            // accessor's Swift name, which the wrapper reads the property name back from, stays.
+            foreach (var accessor in Accessors)
+            {
+                var swiftAccessorName = accessor.Method.Name;
+                if (swiftAccessorName.StartsWith(Name + "_", StringComparison.Ordinal))
+                    accessor.Method.MarkCSharpAccessorNameInput(csharpName + swiftAccessorName.Substring(Name.Length));
+            }
+        }
+
+        /// <summary>
         /// The C# name this property was actually emitted under, stamped at emission time. Mirrors
         /// <see cref="MethodDecl.EmittedCSharpName"/>: it is the only value that has seen every
         /// naming scheme (enclosing-type <c>Value</c> rule, nested-type rename channel, enum-case

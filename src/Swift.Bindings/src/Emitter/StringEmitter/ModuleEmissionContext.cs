@@ -1946,14 +1946,20 @@ public sealed class ModuleEmissionContext
 
     // ==================== Protocol Proxy Sub-Namespace ====================
 
-    private readonly List<string> _deferredProxyClasses = new();
+    private readonly List<CSharpWriter> _deferredProxyClasses = new();
     private readonly HashSet<string> _suppressedProxyClassNames = new(StringComparer.Ordinal);
 
-    /// <summary>Accumulated proxy class source blocks for deferred emission in SwiftInterop sub-namespace.</summary>
-    public IReadOnlyList<string> DeferredProxyClasses => _deferredProxyClasses;
+    /// <summary>
+    /// Accumulated proxy classes for deferred emission in the SwiftInterop sub-namespace. Each is the
+    /// private writer it was rendered into, not just its text: the writer carries the fragment
+    /// boundaries that attribute each proxy member to the requirement it implements, and committing
+    /// bare text would land every proxy on the module scope, where a C# diagnostic can only fail the
+    /// whole module.
+    /// </summary>
+    public IReadOnlyList<CSharpWriter> DeferredProxyClasses => _deferredProxyClasses;
 
-    /// <summary>Adds a proxy class source block for deferred emission.</summary>
-    public void AddDeferredProxyClass(string proxySource) => _deferredProxyClasses.Add(proxySource);
+    /// <summary>Adds a rendered proxy class for deferred emission.</summary>
+    public void AddDeferredProxyClass(CSharpWriter proxyWriter) => _deferredProxyClasses.Add(proxyWriter);
 
     private readonly HashSet<string> _emittedProxyClassNames = new(StringComparer.Ordinal);
 

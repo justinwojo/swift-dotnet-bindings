@@ -140,7 +140,10 @@ namespace BindingsGeneration
                 // Static properties: evaluate gates, emit as static abstract if passes
                 if (propertyDecl.IsStatic)
                 {
-                    var staticPropertyKey = propertyDecl.Name;
+                    // Keyed apart from an instance requirement of the same Swift name: the pre-pass
+                    // gave the static one its own C# name (StaticRequirementCollisionPass), so the
+                    // two are both members of the interface, and only a true duplicate collides.
+                    var staticPropertyKey = InterfacePropertyNamePrecomputer.PropertyKey(propertyDecl);
                     if (emittedProperties.Contains(staticPropertyKey))
                     {
                         ReportCollector.RecordMemberSkipped(propertyDecl, SkipReason.DuplicateSignature, "Duplicate protocol property signature.");
@@ -326,13 +329,16 @@ namespace BindingsGeneration
             // case-only sibling rename (two Swift names differing only by case collapse to one C#
             // identifier the moment the decl is dropped), which would both under-count this set and
             // overwrite the correct precomputed cache below with the collapsed one.
-            var propertyDeclsBySwiftName = new Dictionary<string, PropertyDecl>(StringComparer.Ordinal);
+            // `emittedProperties` holds a static requirement under its own key (see the static
+            // branch above), so a key resolves to the declaration of the right staticness — a Swift
+            // name alone would hand an instance requirement its static twin's name.
+            var propertyDeclsByKey = new Dictionary<string, PropertyDecl>(StringComparer.Ordinal);
             foreach (var propertyDecl in protocolDecl.Properties)
-                propertyDeclsBySwiftName.TryAdd(propertyDecl.Name, propertyDecl);
-            string ResolvePropertyName(string swiftName)
-                => propertyDeclsBySwiftName.TryGetValue(swiftName, out var decl)
+                propertyDeclsByKey.TryAdd(InterfacePropertyNamePrecomputer.PropertyKey(propertyDecl), propertyDecl);
+            string ResolvePropertyName(string key)
+                => propertyDeclsByKey.TryGetValue(key, out var decl)
                     ? NameProvider.GetPropertyName(decl)
-                    : NameProvider.GetPropertyName(swiftName);
+                    : NameProvider.GetPropertyName(key);
 
             var emittedCSharpPropertyNames = new HashSet<string>();
             foreach (var propKey in emittedProperties)
@@ -493,6 +499,19 @@ namespace BindingsGeneration
                 //       AND working static dispatch.
                 if (methodDecl.MethodType == MethodType.Static)
                 {
+                    // A static requirement whose C# signature an INSTANCE requirement also projects to
+                    // (`static func f(_:)` beside `func f(_:)`) yields to it whichever is declared
+                    // first: C# cannot declare both (CS0111), and the instance one is what a
+                    // protocol-typed value dispatches, while the static one could only ever be a
+                    // throwing stub on the proxy. Checked before any key is reserved, so the instance
+                    // requirement still claims the signature when it comes later.
+                    if (ProtocolSignatureHelper.HasInstanceTwinRequirement(methodDecl, protocolDecl, env.TypeDatabase))
+                    {
+                        ReportCollector.RecordMemberSkipped(methodDecl, SkipReason.DuplicateSignature,
+                            "An instance requirement with the same C# signature takes the name; a C# type cannot declare a static and an instance method of one signature.");
+                        continue;
+                    }
+
                     var staticMethodKey = ProtocolSignatureHelper.GetMethodSignatureKey(methodDecl, env.TypeDatabase, protocolDecl);
                     if (emittedMethods.Contains(staticMethodKey))
                     {
@@ -1015,8 +1034,15 @@ namespace BindingsGeneration
 
             var proxyWriter = new CSharpWriter(new System.IO.StringWriter());
             proxyWriter.Indent = emissionCtx != null ? 1 : csWriter.Indent;
-            proxyEmitter.EmitProxyClass(proxyWriter, protocolDecl, skippedMethodKeys, skippedPropertyNames, skippedSubscriptIndices,
-                closureSkippedMethodKeys, closureSkippedPropertyNames, staticAbstractPropertyNames, staticAbstractMethodKeys);
+            // The proxy belongs to its protocol, and each member it implements to that member's
+            // requirement (the proxy emitter opens those scopes). Committed later into the shared
+            // SwiftInterop namespace, it would otherwise land on the module scope, where a C#
+            // diagnostic in one proxy member can only fail the whole library.
+            using (proxyWriter.BeginFragment(FragmentOwners.ForDecl(protocolDecl)))
+            {
+                proxyEmitter.EmitProxyClass(proxyWriter, protocolDecl, skippedMethodKeys, skippedPropertyNames, skippedSubscriptIndices,
+                    closureSkippedMethodKeys, closureSkippedPropertyNames, staticAbstractPropertyNames, staticAbstractMethodKeys);
+            }
             return new RenderedProxy(proxyWriter, proxyEmitter.ForwardStubMessages);
         }
 
@@ -1027,7 +1053,7 @@ namespace BindingsGeneration
         private static void CommitProtocolProxy(CSharpWriter csWriter, RenderedProxy proxy, ModuleEmissionContext? emissionCtx)
         {
             if (emissionCtx != null)
-                emissionCtx.AddDeferredProxyClass(proxy.Writer.WrittenText);
+                emissionCtx.AddDeferredProxyClass(proxy.Writer);
             else
                 csWriter.WriteAbsorbing(proxy.Writer.WrittenText, proxy.Writer);
         }

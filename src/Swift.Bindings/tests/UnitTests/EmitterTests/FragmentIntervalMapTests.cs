@@ -96,6 +96,33 @@ public class FragmentIntervalMapTests : IDisposable
     }
 
     /// <summary>
+    /// A protocol proxy is rendered into its own buffer and committed later into the shared interop
+    /// namespace. Its text must keep the provenance it was rendered with: each member it implements
+    /// belongs to that member's requirement, and the rest of the class to the protocol. Committed as
+    /// bare text it fell to the module scope, so a C# diagnostic in any proxy member could only fail
+    /// the whole library.
+    /// </summary>
+    [Fact]
+    public void Render_ProtocolProxyMembers_AttributeToTheirRequirementsNotTheModule()
+    {
+        var render = Render();
+        var sink = render.ModuleDecl.Protocols.Single(p => p.Name == "ShapeSink");
+        var label = sink.Properties.Single(p => p.Name == "label");
+
+        var (fileName, content) = render.Files.Single(kv => kv.Value.Contains("class ShapeSinkProxy", StringComparison.Ordinal));
+        var map = render.FragmentSet.Files[fileName];
+        var proxyAt = content.IndexOf("class ShapeSinkProxy", StringComparison.Ordinal);
+        var labelAt = content.IndexOf("public string Label", proxyAt, StringComparison.Ordinal);
+        Assert.True(labelAt > proxyAt, "the proxy implements no `Label`; the probe is vacuous");
+
+        Assert.True(map.TryResolve(proxyAt, out var classFragment));
+        Assert.Equal(FragmentOwners.ForDecl(sink).Artifact, classFragment.Owner.Artifact);
+
+        Assert.True(map.TryResolve(labelAt, out var memberFragment));
+        Assert.Equal(FragmentOwners.ForDecl(label).Artifact, memberFragment.Owner.Artifact);
+    }
+
+    /// <summary>
     /// Every <c>@_cdecl</c> entry point in the finished wrapper must resolve to a fragment owned by
     /// a real declaration. This is the wrapper plane's end-to-end property: the symbols are the
     /// points a swiftc diagnostic actually lands on, so a symbol the map cannot attribute is a
@@ -210,7 +237,8 @@ public class FragmentIntervalMapTests : IDisposable
     private sealed record RenderResult(
         IReadOnlyDictionary<string, string> Files,
         ModuleFragmentSet FragmentSet,
-        IReadOnlyDictionary<string, ArtifactId> WrapperOwners);
+        IReadOnlyDictionary<string, ArtifactId> WrapperOwners,
+        ModuleDecl ModuleDecl);
 
     /// <summary>
     /// Emits the shared fixture module into a scratch directory and returns both the files on disk
@@ -243,7 +271,7 @@ public class FragmentIntervalMapTests : IDisposable
             .ToDictionary(Path.GetFileName!, File.ReadAllText, StringComparer.Ordinal);
 
         Assert.NotNull(context.FragmentSet);
-        return new RenderResult(files, context.FragmentSet!, new Dictionary<string, ArtifactId>(context.WrapperSymbolOwners));
+        return new RenderResult(files, context.FragmentSet!, new Dictionary<string, ArtifactId>(context.WrapperSymbolOwners), moduleDecl);
     }
 
     /// <summary>
