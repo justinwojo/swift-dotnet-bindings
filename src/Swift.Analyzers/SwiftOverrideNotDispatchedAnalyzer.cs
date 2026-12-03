@@ -316,10 +316,14 @@ public sealed class SwiftOverrideNotDispatchedAnalyzer : DiagnosticAnalyzer
 
     /// <summary>
     /// The namespace-qualified CLR name of a non-generic named type, nested types joined by dots:
-    /// <c>int</c> and <c>nint</c> are <c>System.Int32</c> and <c>System.IntPtr</c>.
+    /// <c>int</c> and <c>nint</c> are <c>System.Int32</c> and <c>System.IntPtr</c>. A nullable value
+    /// type is its underlying type's name with <c>?</c>, <c>System.Int32?</c> for <c>int?</c>; a
+    /// nullable reference type is the type itself.
     /// </summary>
     private static string? ClrName(ITypeSymbol type)
     {
+        if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T, TypeArguments.Length: 1 } nullable)
+            return ClrName(nullable.TypeArguments[0]) is { } underlying ? underlying + "?" : null;
         if (type is not INamedTypeSymbol { IsGenericType: false } named)
             return null;
         var name = named.Name;

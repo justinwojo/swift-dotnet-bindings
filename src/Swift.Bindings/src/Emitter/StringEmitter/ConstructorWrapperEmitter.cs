@@ -375,6 +375,51 @@ public static class ConstructorWrapperEmitter
     }
 
     /// <summary>
+    /// The arguments the bridge's copy of a constructor wrapper passes the initializer on the bridge
+    /// class, or null when the copy cannot be written. A wrapper that calls the initializer passes
+    /// its own. One that calls a default-argument shim instead passes what the shim does: the kept
+    /// arguments labeled, in the initializer's order, with each omitted default the call has to
+    /// spell out to stay on the initializer. The bridge declares no initializer of its own and
+    /// inherits every one of the class's, so the call resolves among the same overloads.
+    /// </summary>
+    private static string? BridgeInitializerArguments(
+        MethodEnvironment env, List<ArgumentDecl> keptArgs, List<string> callArgs,
+        List<string?> labeledCallArgs, bool callsShim)
+    {
+        var method = env.MethodDecl;
+        var original = method.DefaultArgumentsOmittedFrom;
+        if (!callsShim)
+            return original == null ? string.Join(", ", callArgs) : null;
+        if (original == null || method.HasNilOptionalClosures || original.HasNilOptionalClosures
+            || labeledCallArgs.Count != keptArgs.Count || labeledCallArgs.Any(a => a == null))
+            return null;
+
+        // The overload's parameters are copies of the initializer's, sharing their type specs.
+        var omitted = new HashSet<ArgumentDecl>(ReferenceEqualityComparer.Instance);
+        var order = new List<(ArgumentDecl Arg, string? Kept)>();
+        var kept = 0;
+        foreach (var arg in original.CSSignature.Skip(1))
+        {
+            if (kept < keptArgs.Count && ReferenceEquals(arg.SwiftTypeSpec, keptArgs[kept].SwiftTypeSpec)
+                && arg.Name == keptArgs[kept].Name && arg.PrivateName == keptArgs[kept].PrivateName)
+            {
+                order.Add((arg, labeledCallArgs[kept++]));
+            }
+            else
+            {
+                omitted.Add(arg);
+                order.Add((arg, null));
+            }
+        }
+        if (kept != keptArgs.Count)
+            return null;
+        var pins = SwiftOverloadCallPinning.Plan(original, omitted.Contains, env.TypeDatabase);
+        if (pins.IsRefused)
+            return null;
+        return string.Join(", ", order.Select(o => o.Kept ?? pins.PinFor(o.Arg)).OfType<string>());
+    }
+
+    /// <summary>
     /// Emits a Swift @_cdecl wrapper function for a constructor.
     /// The wrapper receives C-compatible parameters, calls the Swift init,
     /// and returns the result via C ABI.
@@ -418,8 +463,11 @@ public static class ConstructorWrapperEmitter
         // Phase ordering is determined by CdeclSignatureContract.
         var swiftParams = new List<string>();
         var reconstructionLines = new List<string>();
+        // The reconstruction the bridge's copy of a shim-calling wrapper writes instead.
+        var bridgeReconstructionLines = new List<string>();
         var closureAdapterLines = new List<string>();
         var callArgs = new List<string>();
+        var labeledCallArgs = new List<string?>();
         var keptArgs = methodDecl.CSSignature.Skip(1).ToList();
 
         // When calling a _dbw_init_* function (silgenTarget != null), all parameters use _ (no external labels).
@@ -544,6 +592,20 @@ public static class ConstructorWrapperEmitter
                             label = $"arg{i}";
                         var lowering = CdeclParamMapper.Describe(arg, label, env, omitLabels,
                             reservedSiblings: siblings, isInout: arg.IsInOut);
+                        // The argument as a labeled call of the initializer itself passes it, for the
+                        // bridge's copy of a wrapper that calls a default-argument shim: usable only
+                        // when it lowers to the same C parameter and writes nothing back. The copy
+                        // rebuilds the value as that call needs it, which for an optional differs
+                        // from what the shim takes.
+                        if (omitLabels && isClass)
+                        {
+                            var labeled = CdeclParamMapper.Describe(arg, label, env, omitLabels: false,
+                                reservedSiblings: siblings, isInout: arg.IsInOut);
+                            var usable = labeled.CdeclParam == lowering.CdeclParam && labeled.WriteBack == null && lowering.WriteBack == null;
+                            labeledCallArgs.Add(usable ? labeled.CallArg : null);
+                            if (usable && labeled.Reconstruction != null)
+                                bridgeReconstructionLines.Add(labeled.Reconstruction);
+                        }
                         swiftParams.Add(lowering.CdeclParam);
                         if (lowering.Reconstruction != null)
                             reconstructionLines.Add(lowering.Reconstruction);
@@ -671,108 +733,128 @@ public static class ConstructorWrapperEmitter
             metaHelperName = EmitMetadataAccessorHelperIfNeededForGsf(swiftWriter, parentTypeDecl!, ctx, env.TypeDatabase);
         }
 
-        // Emit the @_cdecl function
-        swiftWriter.WriteLine();
-        swiftWriter.WriteLines($$"""
-            // Constructor @_cdecl wrapper for {{moduleQualifiedSwiftName}}.
-            // Routes constructor through C calling convention to avoid CallConvSwift crash on NativeAOT.
-            """);
+        WriteWrapperFunction(swiftWriter, symbolName, swiftFuncName, callExpr, reconstructionLines);
 
-        // Add @MainActor annotation when the init is @MainActor-isolated — whether the isolation
-        // comes from the parent type OR from the init member itself (a @MainActor init on a
-        // non-isolated type). Without this, calling a @MainActor init from a non-isolated @_cdecl
-        // function causes a Swift 6 compile error. Safe for synchronous functions (no runtime
-        // dispatch). Uses the shared oracle so member-level isolation is not dropped.
-        WrapperEmitterHelpers.EmitCdeclAnnotation(swiftWriter, symbolName,
-            needsMainActor: WrapperValidation.NeedsMainActorAnnotation(
-                parentTypeDecl, env.MethodDecl.IsMainActorIsolated, env.MethodDecl.IsNonisolated),
-            availabilityAnnotations: WrapperEmitterHelpers.MergeAvailability(env.MethodDecl.AvailabilityAnnotations, parentTypeDecl));
-
-        swiftWriter.WriteLine($"public func {swiftFuncName}({swiftParamString}){returnClause} {{");
-        swiftWriter.Indent++;
-
-        // Emit parameter reconstruction lines
-        foreach (var line in reconstructionLines)
+        // An initializer the bridge subclass inherits also gets a copy that allocates the bridge: the
+        // same function calling the initializer on the bridge class, which a C# subclass's
+        // constructor reaches.
+        if (isClass && !isFailable && !throws && !isGenericClassParent
+            && ClassOverrideBridge.TryGetSuperRoute(swiftWriter, env, ctx, symbolName) is { } superRoute
+            && BridgeInitializerArguments(env, keptArgs, callArgs, labeledCallArgs, silgenTarget != null) is { } bridgeArgs)
         {
-            swiftWriter.WriteLine(line);
+            ClassOverrideBridge.RecordTwin(ctx, methodDecl, symbolName, superRoute, twinWriter =>
+                WriteWrapperFunction(twinWriter, superRoute.EntryPoint,
+                    $"_sbw_init_{EmitterUtility.DeterministicHash8(superRoute.EntryPoint)}",
+                    $"{superRoute.Callee(string.Empty)}({bridgeArgs})",
+                    silgenTarget != null ? bridgeReconstructionLines : reconstructionLines));
         }
 
-        // Emit closure adapter lines (reconstruct native Swift closures from Cdecl func ptrs)
-        foreach (var line in closureAdapterLines)
+        void WriteWrapperFunction(SwiftWriter swiftWriter, string symbolName, string swiftFuncName, string callExpr,
+            List<string> reconstructionLines)
         {
-            swiftWriter.WriteLine(line);
-        }
+            // Emit the @_cdecl function
+            swiftWriter.WriteLine();
+            swiftWriter.WriteLines($$"""
+                // Constructor @_cdecl wrapper for {{moduleQualifiedSwiftName}}.
+                // Routes constructor through C calling convention to avoid CallConvSwift crash on NativeAOT.
+                """);
 
-        // For generic parent types: reconstruct metatype from metadata pointer
-        // _metadata0 is T.self, not GenericClass<T>.self — call the parent type's metadata accessor
-        // via dlsym to convert T.self → GenericClass<T>.self before protocol dispatch.
-        if (isGenericClassParent && protocolName != null && metaHelperName != null)
-        {
-            var metaArgsList = Enumerable.Range(0, parentTypeDecl!.GenericParameters.Count).Select(i => $"_metadata{i}");
-            // Include PWT arguments for constrained generic types (resolvable + descriptor-based dynamic)
-            var pwtArgsList = Enumerable.Range(0, MetatypeHelperEmitter.GetTotalPwtParameterCount(parentTypeDecl, env.TypeDatabase)).Select(i => $"_pwt{i}");
-            var metaArgs = string.Join(", ", metaArgsList.Concat(pwtArgsList));
-            swiftWriter.WriteLine($"let parentMeta = {metaHelperName}({metaArgs})");
-            swiftWriter.WriteLine($"let initType = Swift.unsafeBitCast(parentMeta, to: Any.Type.self) as! any {protocolName}.Type");
-        }
+            // Add @MainActor annotation when the init is @MainActor-isolated — whether the isolation
+            // comes from the parent type OR from the init member itself (a @MainActor init on a
+            // non-isolated type). Without this, calling a @MainActor init from a non-isolated @_cdecl
+            // function causes a Swift 6 compile error. Safe for synchronous functions (no runtime
+            // dispatch). Uses the shared oracle so member-level isolation is not dropped.
+            WrapperEmitterHelpers.EmitCdeclAnnotation(swiftWriter, symbolName,
+                needsMainActor: WrapperValidation.NeedsMainActorAnnotation(
+                    parentTypeDecl, env.MethodDecl.IsMainActorIsolated, env.MethodDecl.IsNonisolated),
+                availabilityAnnotations: WrapperEmitterHelpers.MergeAvailability(env.MethodDecl.AvailabilityAnnotations, parentTypeDecl));
 
-        // Emit the body based on constructor type
-        if (isGenericClassParent && protocolName != null)
-        {
-            // Generic parent class: use protocol metatype dispatch
-            EmitGenericClassBody(swiftWriter, callExpr, isFailable, throws);
-        }
-        else if (throws && isClass && !isFailable)
-        {
-            // Throwing class constructor
-            EmitThrowingClassBody(swiftWriter, callExpr);
-        }
-        else if (throws && isFailableClass)
-        {
-            // Failable + throwing class constructor
-            EmitFailableThrowingClassBody(swiftWriter, callExpr);
-        }
-        else if (throws && !isClass)
-        {
-            // Throwing struct constructor
-            EmitThrowingStructBody(swiftWriter, callExpr, moduleQualifiedSwiftName, isFailable, parentTypeDecl);
-        }
-        else if (isFailableClass)
-        {
-            // Failable class constructor (non-throwing)
-            swiftWriter.WriteLine($"guard let result = {callExpr} else {{ return nil }}");
-            swiftWriter.WriteLine("return Swift.Unmanaged.passRetained(result).toOpaque()");
-        }
-        else if (isClass)
-        {
-            // Non-failable, non-throwing class constructor
-            swiftWriter.WriteLine($"let result = {callExpr}");
-            swiftWriter.WriteLine("return Swift.Unmanaged.passRetained(result).toOpaque()");
-        }
-        else if (isFailableStruct)
-        {
-            // Failable struct constructor (non-throwing)
-            // Note: tag fixup not applied here — resultPtr contains Optional<T> (not T),
-            // so field offsets from MemoryLayout<T> don't directly apply. The Optional<T>
-            // wrapper adds its own tag byte at the end. If a failable struct init has
-            // Optional<BlittablePrimitive> fields that get corrupted, this path needs
-            // a fixup variant that accounts for the Optional<T> payload offset.
-            swiftWriter.WriteLine($"let result: {moduleQualifiedSwiftName}? = {callExpr}");
-            swiftWriter.WriteLine($"resultPtr.assumingMemoryBound(to: Swift.Optional<{moduleQualifiedSwiftName}>.self).initialize(to: result)");
-        }
-        else
-        {
-            // Non-failable, non-throwing struct constructor
-            swiftWriter.WriteLine($"let result = {callExpr}");
-            swiftWriter.WriteLine($"resultPtr.assumingMemoryBound(to: {moduleQualifiedSwiftName}.self).initialize(to: result)");
-            // Fix Optional<BlittablePrimitive> tag bytes after initialize(to:).
-            // Mono's initializeMemory/initialize(to:) can corrupt the tag byte for Optional<Int32> etc.
-            // inside frozen structs, reading None as Some(0). Write correct tag bytes explicitly.
-            EmitOptionalBlittableTagFixup(swiftWriter, parentTypeDecl, moduleQualifiedSwiftName);
-        }
+            swiftWriter.WriteLine($"public func {swiftFuncName}({swiftParamString}){returnClause} {{");
+            swiftWriter.Indent++;
 
-        swiftWriter.Indent--;
-        swiftWriter.WriteLine("}");
+            // Emit parameter reconstruction lines
+            foreach (var line in reconstructionLines)
+            {
+                swiftWriter.WriteLine(line);
+            }
+
+            // Emit closure adapter lines (reconstruct native Swift closures from Cdecl func ptrs)
+            foreach (var line in closureAdapterLines)
+            {
+                swiftWriter.WriteLine(line);
+            }
+
+            // For generic parent types: reconstruct metatype from metadata pointer
+            // _metadata0 is T.self, not GenericClass<T>.self — call the parent type's metadata accessor
+            // via dlsym to convert T.self → GenericClass<T>.self before protocol dispatch.
+            if (isGenericClassParent && protocolName != null && metaHelperName != null)
+            {
+                var metaArgsList = Enumerable.Range(0, parentTypeDecl!.GenericParameters.Count).Select(i => $"_metadata{i}");
+                // Include PWT arguments for constrained generic types (resolvable + descriptor-based dynamic)
+                var pwtArgsList = Enumerable.Range(0, MetatypeHelperEmitter.GetTotalPwtParameterCount(parentTypeDecl, env.TypeDatabase)).Select(i => $"_pwt{i}");
+                var metaArgs = string.Join(", ", metaArgsList.Concat(pwtArgsList));
+                swiftWriter.WriteLine($"let parentMeta = {metaHelperName}({metaArgs})");
+                swiftWriter.WriteLine($"let initType = Swift.unsafeBitCast(parentMeta, to: Any.Type.self) as! any {protocolName}.Type");
+            }
+
+            // Emit the body based on constructor type
+            if (isGenericClassParent && protocolName != null)
+            {
+                // Generic parent class: use protocol metatype dispatch
+                EmitGenericClassBody(swiftWriter, callExpr, isFailable, throws);
+            }
+            else if (throws && isClass && !isFailable)
+            {
+                // Throwing class constructor
+                EmitThrowingClassBody(swiftWriter, callExpr);
+            }
+            else if (throws && isFailableClass)
+            {
+                // Failable + throwing class constructor
+                EmitFailableThrowingClassBody(swiftWriter, callExpr);
+            }
+            else if (throws && !isClass)
+            {
+                // Throwing struct constructor
+                EmitThrowingStructBody(swiftWriter, callExpr, moduleQualifiedSwiftName, isFailable, parentTypeDecl);
+            }
+            else if (isFailableClass)
+            {
+                // Failable class constructor (non-throwing)
+                swiftWriter.WriteLine($"guard let result = {callExpr} else {{ return nil }}");
+                swiftWriter.WriteLine("return Swift.Unmanaged.passRetained(result).toOpaque()");
+            }
+            else if (isClass)
+            {
+                // Non-failable, non-throwing class constructor
+                swiftWriter.WriteLine($"let result = {callExpr}");
+                swiftWriter.WriteLine("return Swift.Unmanaged.passRetained(result).toOpaque()");
+            }
+            else if (isFailableStruct)
+            {
+                // Failable struct constructor (non-throwing)
+                // Note: tag fixup not applied here — resultPtr contains Optional<T> (not T),
+                // so field offsets from MemoryLayout<T> don't directly apply. The Optional<T>
+                // wrapper adds its own tag byte at the end. If a failable struct init has
+                // Optional<BlittablePrimitive> fields that get corrupted, this path needs
+                // a fixup variant that accounts for the Optional<T> payload offset.
+                swiftWriter.WriteLine($"let result: {moduleQualifiedSwiftName}? = {callExpr}");
+                swiftWriter.WriteLine($"resultPtr.assumingMemoryBound(to: Swift.Optional<{moduleQualifiedSwiftName}>.self).initialize(to: result)");
+            }
+            else
+            {
+                // Non-failable, non-throwing struct constructor
+                swiftWriter.WriteLine($"let result = {callExpr}");
+                swiftWriter.WriteLine($"resultPtr.assumingMemoryBound(to: {moduleQualifiedSwiftName}.self).initialize(to: result)");
+                // Fix Optional<BlittablePrimitive> tag bytes after initialize(to:).
+                // Mono's initializeMemory/initialize(to:) can corrupt the tag byte for Optional<Int32> etc.
+                // inside frozen structs, reading None as Some(0). Write correct tag bytes explicitly.
+                EmitOptionalBlittableTagFixup(swiftWriter, parentTypeDecl, moduleQualifiedSwiftName);
+            }
+
+            swiftWriter.Indent--;
+            swiftWriter.WriteLine("}");
+        }
     }
 
     /// <summary>

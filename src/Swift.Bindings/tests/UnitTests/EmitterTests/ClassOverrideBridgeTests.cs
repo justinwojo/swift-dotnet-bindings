@@ -33,20 +33,19 @@ public class ClassOverrideBridgeTests
     [InlineData("final")]
     [InlineData("async")]
     [InlineData("throws")]
-    [InlineData("stringParameter")]
-    [InlineData("stringResult")]
     [InlineData("inout")]
     [InlineData("static")]
     [InlineData("disfavored")]
     [InlineData("debugParameterStripped")]
-    [InlineData("defaultArgument")]
+    [InlineData("structParameter")]
+    [InlineData("optionalOfOptional")]
+    [InlineData("closureParameter")]
     public void MemberOutsideTheV1Shape_StaysForwardOnly(string shape)
     {
         var (module, _) = CreateEnvironment();
         var host = CreateClass("Host", module);
-        var method = AddMethod(host, "transform",
-            shape == "stringResult" ? "Swift.String" : "Swift.Int32",
-            ("_", "x", shape == "stringParameter" ? "Swift.String" : "Swift.Int32"));
+        var method = AddMethod(host, "transform", "Swift.Int32",
+            ("_", "x", shape == "structParameter" ? "TestModule.Point" : "Swift.Int32"));
         switch (shape)
         {
             case "notOpen": method.IsOpen = false; break;
@@ -61,11 +60,45 @@ public class ClassOverrideBridgeTests
             case "debugParameterStripped":
                 method.SignatureBeforeDebugStrip = method.CSSignature.ToList();
                 break;
-            // Its shorter C# overload reaches Swift's member through dynamic dispatch.
-            case "defaultArgument": method.CSSignature[1].HasDefaultArg = true; break;
+            case "optionalOfOptional":
+                method.CSSignature[1].SwiftTypeSpec = new NamedTypeSpec("Swift.Optional",
+                    new NamedTypeSpec("Swift.Optional", new NamedTypeSpec("Swift.Int32")));
+                break;
+            case "closureParameter":
+                method.CSSignature[1].SwiftTypeSpec = new ClosureTypeSpec(TupleTypeSpec.Empty, TupleTypeSpec.Empty);
+                break;
         }
 
         Assert.False(ClassOverrideBridge.IsSwiftOverridable(method));
+    }
+
+    [Theory]
+    [InlineData("Swift.String", "Swift.Int32")]
+    [InlineData("Swift.Int32", "Swift.String")]
+    [InlineData("Swift.Optional<Swift.String>", "Swift.Optional<Swift.String>")]
+    [InlineData("Swift.Optional<Swift.Int64>", "Swift.Optional<Swift.Bool>")]
+    [InlineData("Swift.Optional<Swift.Double>", "()")]
+    public void StringAndOptionalValues_AreOverridable(string parameter, string result)
+    {
+        var (module, _) = CreateEnvironment();
+        var host = CreateClass("Host", module);
+        var method = AddMethod(host, "transform", result, ("_", "x", "Swift.Int32"));
+        method.CSSignature[1].SwiftTypeSpec = Spec(parameter);
+
+        Assert.True(ClassOverrideBridge.IsSwiftOverridable(method));
+    }
+
+    [Fact]
+    public void MemberWithADefaultedParameter_IsOverridable()
+    {
+        // Its shorter C# overload reaches Swift's member through dynamic dispatch, which lands on
+        // the bridge's slot like any other Swift call.
+        var (module, _) = CreateEnvironment();
+        var host = CreateClass("Host", module);
+        var method = AddMethod(host, "transform", "Swift.Int32", ("_", "x", "Swift.Int32"), ("scale", "scale", "Swift.Int32"));
+        method.CSSignature[2].HasDefaultArg = true;
+
+        Assert.True(ClassOverrideBridge.IsSwiftOverridable(method));
     }
 
     [Fact]
@@ -94,7 +127,11 @@ public class ClassOverrideBridgeTests
         Assert.False(ClassOverrideBridge.IsSwiftOverridable(pair));
         Assert.False(ClassOverrideBridge.IsSwiftOverridable(legacy, typeDb));
         Assert.False(ClassOverrideBridge.IsSwiftOverridable(unboundArg, typeDb));
-        Assert.False(ClassOverrideBridge.IsSwiftOverridable(optional, typeDb));
+        // An optional of a bound class takes part; an optional of an unbound one does not.
+        Assert.True(ClassOverrideBridge.IsSwiftOverridable(optional, typeDb));
+        var optionalUnbound = AddMethod(host, "maybeUnbound", "Swift.Int32", ("_", "other", "Swift.Int32"));
+        optionalUnbound.CSSignature[1].SwiftTypeSpec = Spec("Swift.Optional<TestModule.Unbound>");
+        Assert.False(ClassOverrideBridge.IsSwiftOverridable(optionalUnbound, typeDb));
     }
 
     [Theory]
@@ -103,13 +140,21 @@ public class ClassOverrideBridgeTests
     [InlineData("final", false)]
     [InlineData("static", false)]
     [InlineData("weak", false)]
-    [InlineData("stringValue", false)]
+    [InlineData("stringValue", true)]
+    [InlineData("optionalValue", true)]
+    [InlineData("structValue", false)]
     [InlineData("setterAvailability", false)]
     public void PropertyAccessor_IsOverridable_OnlyForAnOpenInstanceProperty(string shape, bool expected)
     {
         var (module, _) = CreateEnvironment();
         var host = CreateClass("Host", module);
-        var property = AddProperty(host, "level", shape == "stringValue" ? "Swift.String" : "Swift.Int32", settable: true);
+        var property = AddProperty(host, "level", shape switch
+        {
+            "stringValue" => "Swift.String",
+            "optionalValue" => "Swift.Optional<Swift.Int32>",
+            "structValue" => "TestModule.Point",
+            _ => "Swift.Int32",
+        }, settable: true);
         switch (shape)
         {
             case "notOpen": property.IsOpen = false; break;
@@ -185,13 +230,14 @@ public class ClassOverrideBridgeTests
         failable.IsFailable = true;
         var convenience = AddInit(host, ("label", "label", "Swift.Int32"));
         convenience.InitializerKind = SwiftInitializerKind.Convenience;
-        // Its shorter C# overload would allocate the class itself.
+        // The bridge inherits the initializer with its defaults, so its shorter C# forms allocate
+        // the bridge too.
         var defaulted = AddInit(host, ("rate", "rate", "Swift.Int32"), ("scale", "scale", "Swift.Int32"));
         defaulted.CSSignature[1].HasDefaultArg = true;
 
         Assert.True(ClassOverrideBridge.IsBridgeConstructor(designated, host));
         Assert.False(ClassOverrideBridge.IsBridgeConstructor(failable, host));
-        Assert.False(ClassOverrideBridge.IsBridgeConstructor(defaulted, host));
+        Assert.True(ClassOverrideBridge.IsBridgeConstructor(defaulted, host));
         // A convenience initializer is inherited only when no designated initializer is hidden.
         Assert.True(ClassOverrideBridge.IsBridgeConstructor(convenience, host));
         host.HasMissingDesignatedInitializers = true;
@@ -239,9 +285,47 @@ public class ClassOverrideBridgeTests
         const string CopyCall = "var result = PInvoke_transform_5678ABCD(x, _handle.DangerousGetHandle());";
         var context = new ModuleEmissionContext();
 
-        Assert.True(ClassOverrideBridge.TryRewriteCall(new MethodEnvironment(transform, typeDb), Call, context, false, out var lines));
+        Assert.True(ClassOverrideBridge.TryRewriteCall(new MethodEnvironment(transform, typeDb), Call, context, false, null, out var lines));
         Assert.Contains("_handle.IsOverrideBridged ?", string.Join("\n", lines));
-        Assert.False(ClassOverrideBridge.TryRewriteCall(new MethodEnvironment(copy, typeDb), CopyCall, context, false, out _));
+        Assert.False(ClassOverrideBridge.TryRewriteCall(new MethodEnvironment(copy, typeDb), CopyCall, context, false, null, out _));
+    }
+
+    /// <summary>
+    /// The export a bridge instance's call reaches is a copy of the member's own forward wrapper:
+    /// the same C parameters in the same order, so the C# call passes it the forward call's
+    /// arguments unchanged, and only the symbol and the callee (the bridge's labeled super
+    /// requirement) differ. A String parameter is the shape this matters for.
+    /// </summary>
+    [Fact]
+    public void ForwardMethodWrapper_RecordsACopyOfItself_ThatCallsSuperWithTheSameCParameters()
+    {
+        var (module, typeDb) = CreateEnvironment();
+        var host = CreateClass("Host", module);
+        RegisterClass(typeDb, host);
+        var label = AddMethod(host, "label", "Swift.String", ("for", "value", "Swift.String"), ("_", "count", "Swift.Int32"));
+        label.UsesCdeclMethodWrapper = true;
+        label.UsesWrapperLibrary = true;
+        var env = new MethodEnvironment(label, typeDb);
+        var context = new ModuleEmissionContext();
+        var forward = new StringWriter();
+        var forwardWriter = new SwiftWriter(forward);
+
+        MethodWrapperEmitter.EmitSwiftMethodWrapper(forwardWriter, env, context);
+        forwardWriter.Flush();
+
+        Assert.True(context.TryGetClassOverrideTwin(label, out var twin));
+        Assert.Equal(ClassOverrideBridge.SuperEntryPoint(host, label), twin.EntryPoint);
+        Assert.Contains($"@_cdecl(\"{twin.EntryPoint}\")", twin.SwiftText);
+        Assert.Contains($"{ClassOverrideBridge.SuperRequirement(host, label)}(for: ", twin.SwiftText);
+        Assert.Equal(CParameters(forward.ToString(), twin.ForwardSymbol), CParameters(twin.SwiftText, twin.EntryPoint));
+
+        static string CParameters(string text, string symbol)
+        {
+            var at = text.IndexOf($"@_cdecl(\"{symbol}\")", StringComparison.Ordinal);
+            Assert.True(at >= 0, text);
+            var open = text.IndexOf('(', text.IndexOf("func ", at, StringComparison.Ordinal));
+            return text[open..text.IndexOf('{', open)];
+        }
     }
 
     [Fact]
@@ -261,10 +345,10 @@ public class ClassOverrideBridgeTests
         Assert.Contains("override func adjust(by p0: Swift.Int64, _ p1: Swift.Bool) -> Swift.Int64", swift);
         Assert.Contains("return super.transform(p0)", swift);
         Assert.Contains("return super.adjust(by: p0, p1)", swift);
-        // The super requirement is the bridge's own function: unlabeled, so the export's
-        // positional call matches whatever labels the Swift member has.
-        Assert.Matches(@"func __sbSuper_Host_\w+_\w+\(_ p0: Swift\.Int64, _ p1: Swift\.Bool\) -> Swift\.Int64\n", swift);
-        Assert.Matches(@"\.__sbSuper_Host_\w+_\w+\(p0, p1\)", swift);
+        // The super requirement is labeled as the member is, so a copy of the member's forward
+        // wrapper calls it with the arguments it passes the member.
+        Assert.Matches(@"func __sbSuper_Host_\w+_\w+\(by p0: Swift\.Int64, _ p1: Swift\.Bool\) -> Swift\.Int64\n", swift);
+        Assert.Matches(@"\.__sbSuper_Host_\w+_\w+\(by: p0, p1\)", swift);
         // Inactive (id 0) or unoverridden (mask bit clear) falls through to super.
         Assert.Contains("if __state.id != 0, __state.mask & (1 << 0) != 0", swift);
         Assert.Contains("if __state.id != 0, __state.mask & (1 << 1) != 0", swift);
@@ -333,6 +417,115 @@ public class ClassOverrideBridgeTests
         Assert.Contains("private static partial global::System.IntPtr __SBOverrideSuper_", cs);
     }
 
+    /// <summary>
+    /// A method a native thunk serves passes an optional class argument as a nullable object
+    /// pointer, so Swift's implementation called from C# takes it the same way, nil as zero.
+    /// </summary>
+    [Fact]
+    public void Module_OptionalClassArgumentOfAThunkedMethod_ReachesSwiftsImplementationAsANullablePointer()
+    {
+        var (module, typeDb) = CreateEnvironment();
+        var host = CreateClass("Host", module);
+        module.Types.Add(host);
+        RegisterClass(typeDb, host);
+        var inspect = AddMethod(host, "inspect", "Swift.Int32", ("_", "other", "Swift.Optional<TestModule.Host>"));
+        inspect.UsesCdeclMethodWrapper = true;
+        var init = AddInit(host);
+        const string Call = "var result = PInvoke_inspect_1234ABCD(otherBuffer, _handle.DangerousGetHandle());";
+
+        var context = new ModuleEmissionContext();
+        Assert.True(ClassOverrideBridge.TryRewriteCall(new MethodEnvironment(inspect, typeDb), Call, context, false, null, out _));
+        var (cs, swift) = Emit(module, typeDb, Hook(host, init), Hook(host, inspect, "Inspect"));
+
+        Assert.Matches(@"_ p0: Swift\.UnsafeMutableRawPointer\?, _ selfPtr: Swift\.UnsafeMutableRawPointer\) -> Swift\.Int32", swift);
+        Assert.Contains("p0.map { Swift.Unmanaged<TestModule.Host>.fromOpaque($0).takeUnretainedValue() }", swift);
+        Assert.Matches(@"__SBOverrideSuper_\w+\(global::System\.IntPtr p0, global::System\.IntPtr self\)", cs);
+    }
+
+    [Fact]
+    public void Module_StringAndOptionalSlots_CrossAsBytesAndHasValueFlags()
+    {
+        var (module, typeDb) = CreateEnvironment();
+        var host = CreateClass("Host", module);
+        module.Types.Add(host);
+        RegisterClass(typeDb, host);
+        var label = AddMethod(host, "label", "Swift.String", ("_", "x", "Swift.String"));
+        var note = AddMethod(host, "note", "Swift.Optional<Swift.String>", ("_", "x", "Swift.Optional<Swift.String>"));
+        var maybe = AddMethod(host, "maybe", "Swift.Optional<Swift.Int32>", ("_", "x", "Swift.Optional<Swift.Bool>"));
+        var find = AddMethod(host, "find", "Swift.Optional<TestModule.Host>", ("in", "x", "Swift.Optional<TestModule.Host>"));
+        var init = AddInit(host);
+
+        var (cs, swift) = Emit(module, typeDb, Hook(host, init),
+            Hook(host, label, "Label", Export("label")), Hook(host, note, "Note", Export("note")),
+            Hook(host, maybe, "Maybe", Export("maybe")), Hook(host, find, "Find", Export("find")));
+
+        var bridge = Regex.Match(swift, @"final class __SBOverride_Host_\w+:[^\n]*\{[\s\S]*?\n}\n").Value;
+        Assert.Contains("override func label(_ p0: Swift.String) -> Swift.String", bridge);
+        Assert.Contains("override func find(in p0: Swift.Optional<TestModule.Host>) -> Swift.Optional<TestModule.Host>", bridge);
+        // A String goes as borrowed UTF-8 and its count; nil as a count of -1.
+        Assert.Contains("let __u0 = Swift.Array(p0.utf8)", bridge);
+        Assert.Contains("let __u0 = Swift.Array((p0 ?? \"\").utf8)", bridge);
+        Assert.Contains("p0 == nil ? -1 : __u0.count", bridge);
+        // A String result is taken over from the receiver's allocation.
+        Assert.Contains("return __sbOverrideTakeString_TestModule(__r, __rn)", bridge);
+        Assert.Contains("return __rn < 0 ? nil : __sbOverrideTakeString_TestModule(__r, __rn)", bridge);
+        Assert.Contains("defer { free(bytes) }", swift);
+        // An optional scalar goes as its value and a has-value byte, both ways.
+        Assert.Contains("p0 ?? false, p0 == nil ? 0 : 1", bridge);
+        Assert.Contains("return __rh != 0 ? __r : nil", bridge);
+        // An optional instance is lent, or null; the result comes back +1, or null.
+        Assert.Contains("p0.map { Swift.Unmanaged.passUnretained($0).toOpaque() }", bridge);
+        Assert.Contains("__r.map { Swift.Unmanaged<TestModule.Host>.fromOpaque($0).takeRetainedValue() }", bridge);
+        // The super requirement keeps the member's labels, and the copies of the forward wrappers
+        // are written out as they were rendered, in place of an export of the slot's own shape.
+        Assert.Contains("return super.find(in: p0)", bridge);
+        Assert.Contains("@_cdecl(\"SBW_TestModule_Copy_label\")", swift);
+        Assert.DoesNotContain("@_cdecl(\"" + ClassOverrideBridge.SuperEntryPoint(host, label) + "\")", swift);
+
+        Assert.Contains("__SBOverrideReceive_0(global::System.IntPtr self, long id, byte* p0, nint p0_n, global::System.IntPtr* result, nint* result_n)", cs);
+        Assert.Contains("global::System.Text.Encoding.UTF8.GetString(p0, checked((int)p0_n))", cs);
+        Assert.Contains("(p0_n < 0 ? null : (p0_n == 0 ? \"\" : global::System.Text.Encoding.UTF8.GetString(p0, checked((int)p0_n))))", cs);
+        Assert.Contains("NativeMemory.Alloc((nuint)__n)", cs);
+        Assert.Contains("*result_n = -1;", cs);
+        Assert.Contains("returned null to Swift, which requires a string.", cs);
+        Assert.Contains("byte p0, byte p0_h, int* result, byte* result_h)", cs);
+        Assert.Contains("(p0_h != 0 ? (bool?)(p0 != 0) : null)", cs);
+        Assert.Contains("*result_h = __v.HasValue ? (byte)1 : (byte)0;", cs);
+        Assert.Contains("(p0 == global::System.IntPtr.Zero ? null : global::Swift.Runtime.InteropServices.SwiftMarshal.MarshalFromSwiftObject<global::TestModule.Host>(", cs);
+        // typeof names a nullable reference type as the type itself; SB1004 spells bool? as Boolean?.
+        Assert.Contains("\"Note\", new global::System.Type[] { typeof(string) }", cs);
+        Assert.Contains("\"Maybe\", new global::System.Type[] { typeof(bool?) }", cs);
+        Assert.Contains("\"TestModule.Host.Maybe(System.Boolean?)\"", cs);
+        Assert.Contains("\"TestModule.Host.Note(System.String)\"", cs);
+        // The base call imports the copy with the forward P/Invoke's own signature.
+        Assert.Contains("EntryPoint = \"SBW_TestModule_Copy_label\"", cs);
+        Assert.Contains("private static unsafe partial void __copy_label(byte* resultPtr, global::System.IntPtr self);", cs);
+    }
+
+    [Fact]
+    public void Module_ConstructorReachingACopyOfItsWrapper_ImportsTheCopy_AndAnInertClassDeclaresIt()
+    {
+        var (module, typeDb) = CreateEnvironment();
+        var host = CreateClass("Host", module);
+        var plain = CreateClass("Plain", module);
+        RegisterClass(typeDb, host);
+        RegisterClass(typeDb, plain);
+        var transform = AddMethod(host, "transform", "Swift.Int32", ("_", "x", "Swift.Int32"));
+        var init = AddInit(host, ("title", "title", "Swift.String"));
+        var plainInit = AddInit(plain, ("title", "title", "Swift.String"));
+
+        var (cs, swift) = Emit(module, typeDb, Hook(host, init, export: Export("init")),
+            Hook(host, transform, "Transform"), Hook(plain, plainInit, export: Export("plainInit")));
+
+        Assert.Contains("@_cdecl(\"SBW_TestModule_Copy_init\")", swift);
+        Assert.DoesNotContain("@_cdecl(\"" + ClassOverrideBridge.InitEntryPoint(host, init) + "\")", swift);
+        // A class with no slot has no bridge, so its copy is not written: the mask is always 0.
+        Assert.DoesNotContain("SBW_TestModule_Copy_plainInit", swift);
+        Assert.Contains("EntryPoint = \"SBW_TestModule_Copy_init\"", cs);
+        Assert.Contains("private static unsafe void __copy_plainInit(byte* resultPtr, global::System.IntPtr self) => throw new global::System.Diagnostics.UnreachableException();", cs);
+        Assert.Contains("\".ctor(System.String)\"", cs);
+    }
+
     [Fact]
     public void Module_PropertyAccessors_OverrideTheSwiftPropertyAsAWhole()
     {
@@ -394,16 +587,18 @@ public class ClassOverrideBridgeTests
         var transform = AddMethod(host, "transform", "Swift.Int32", ("_", "x", "Swift.Int32"));
         var init = AddInit(host, ("seed", "seed", "Swift.Int"), ("flag", "flag", "Swift.Bool"));
         var other = AddInit(host, ("count", "count", "Swift.Int"));
+        var optional = AddInit(host, ("limit", "limit", "Swift.Optional<Swift.Int>"));
 
         var (cs, _) = Emit(module, typeDb, context =>
         {
             context.RecordNativeIntConstructorForwarder(init, new[] { 0 });
             // The overload of an initializer that does not allocate the bridge stays unlisted.
             context.RecordNativeIntConstructorForwarder(other, new[] { 0 });
-        }, Hook(host, init), Hook(host, transform, "Transform"));
+            context.RecordNativeIntConstructorForwarder(optional, new[] { 0 });
+        }, Hook(host, init), Hook(host, optional), Hook(host, transform, "Transform"));
 
         Assert.Contains(
-            "[global::Swift.Runtime.SwiftDispatchedOverrides(\"TestModule.Host.Transform(System.Int32)\", \".ctor(System.IntPtr,System.Boolean)\", \".ctor(System.Int32,System.Boolean)\")]",
+            "[global::Swift.Runtime.SwiftDispatchedOverrides(\"TestModule.Host.Transform(System.Int32)\", \".ctor(System.IntPtr,System.Boolean)\", \".ctor(System.IntPtr?)\", \".ctor(System.Int32,System.Boolean)\", \".ctor(System.Int32?)\")]",
             cs);
     }
 
@@ -677,10 +872,11 @@ public class ClassOverrideBridgeTests
     }
 
     [Fact]
-    public void OverrideOfADefaultedDeclaration_StaysForwardOnly()
+    public void OverrideOfADefaultedDeclaration_IsOverridable()
     {
-        // Root declares demo(seed: Int32 = 1, value: Int32); Leaf overrides it without the default,
-        // and its C# class still inherits Root's shorter Demo(value) overload.
+        // Root declares demo(seed: Int32 = 1, value: Int32); Leaf overrides it without the default.
+        // Its C# class inherits Root's shorter Demo(value) overload, which calls Swift's member
+        // through dynamic dispatch and so reaches the bridge's slot too.
         var (module, _) = CreateEnvironment();
         var root = CreateClass("Root", module);
         var leaf = CreateClass("Leaf", module, root);
@@ -691,7 +887,7 @@ public class ClassOverrideBridgeTests
         var leafOther = AddMethod(leaf, "other", "Swift.Int32", ("seed", "seed", "Swift.Int32"), ("value", "value", "Swift.Int32"));
         leafOther.IsOverride = true;
 
-        Assert.False(ClassOverrideBridge.IsSwiftOverridable(leafDemo));
+        Assert.True(ClassOverrideBridge.IsSwiftOverridable(leafDemo));
         Assert.True(ClassOverrideBridge.IsSwiftOverridable(leafOther));
     }
 
@@ -771,8 +967,24 @@ public class ClassOverrideBridgeTests
 
     // ==================== Helpers ====================
 
-    private static ClassOverrideHook Hook(ClassDecl c, MethodDecl m, string? csName = null) =>
-        new(c, m, csName ?? c.Name);
+    private static ClassOverrideHook Hook(ClassDecl c, MethodDecl m, string? csName = null, ClassOverrideExport? export = null) =>
+        new(c, m, csName ?? c.Name, export);
+
+    /// <summary>A stand-in copy of a forward wrapper, as a wrapper emitter would have recorded it.</summary>
+    private static ClassOverrideExport Export(string name) => new(
+        $"SBW_TestModule_Copy_{name}", $"__copy_{name}", "void", "byte* resultPtr, global::System.IntPtr self", true,
+        $"\n@_cdecl(\"SBW_TestModule_Copy_{name}\")\npublic func _copy_{name}(resultPtr: Swift.UnsafeMutableRawPointer, self_: Swift.UnsafeMutableRawPointer) {{\n}}\n");
+
+    /// <summary>A type spec from <c>Swift.Optional&lt;T&gt;</c> notation, one generic argument deep or more.</summary>
+    private static TypeSpec Spec(string type)
+    {
+        if (type == "()")
+            return TupleTypeSpec.Empty;
+        var open = type.IndexOf('<');
+        return open < 0
+            ? new NamedTypeSpec(type)
+            : new NamedTypeSpec(type[..open], Spec(type[(open + 1)..^1]));
+    }
 
     private static (string Cs, string Swift) Emit(ModuleDecl module, TypeDatabase typeDb, params ClassOverrideHook[] hooks) =>
         Emit(module, typeDb, _ => { }, hooks);
@@ -877,7 +1089,7 @@ public class ClassOverrideBridgeTests
         var property = new PropertyDecl
         {
             Name = name,
-            SwiftTypeSpec = new NamedTypeSpec(type),
+            SwiftTypeSpec = Spec(type),
             HasStorage = true,
             IsStatic = false,
             Accessors = accessors,
@@ -924,7 +1136,7 @@ public class ClassOverrideBridgeTests
     {
         Name = label == "_" ? "" : label,
         PrivateName = name,
-        SwiftTypeSpec = type == "()" ? TupleTypeSpec.Empty : new NamedTypeSpec(type),
+        SwiftTypeSpec = Spec(type),
         HasDefaultArg = false,
         IsInOut = false,
         IsGeneric = false,

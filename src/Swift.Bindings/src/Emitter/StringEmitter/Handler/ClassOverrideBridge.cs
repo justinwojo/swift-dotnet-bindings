@@ -11,7 +11,40 @@ namespace BindingsGeneration;
 /// constructor that allocates the bridge subclass when the object under construction is a C#
 /// subclass that overrides something.
 /// </summary>
-internal sealed record ClassOverrideHook(ClassDecl Class, MethodDecl Method, string CSharpName);
+/// <remarks>
+/// <paramref name="Export"/> is the export the rewritten call reaches on a bridge instance when it
+/// copies the member's forward wrapper. Null means the export takes the slot's own C shape, which
+/// the module writes from the slot types: the forward call then goes through a native thunk, whose
+/// C signature is that shape.
+/// </remarks>
+internal sealed record ClassOverrideHook(ClassDecl Class, MethodDecl Method, string CSharpName, ClassOverrideExport? Export = null);
+
+/// <summary>
+/// The export a hooked member's rewritten call reaches on a bridge instance, copied from the
+/// member's forward wrapper: the forward P/Invoke's declaration under another name and entry point,
+/// and the Swift text of the export, which lowers its arguments and result exactly as the forward
+/// wrapper does and differs only in what it calls.
+/// </summary>
+internal sealed record ClassOverrideExport(
+    string EntryPoint, string MethodName, string ReturnType, string Parameters, bool IsUnsafe, string SwiftText);
+
+/// <summary>
+/// A forward wrapper's copy for the bridge: the forward wrapper's symbol it was copied from, the
+/// copy's entry point, the C# name its P/Invoke takes, and its Swift text.
+/// </summary>
+internal sealed record ClassOverrideTwin(string ForwardSymbol, string EntryPoint, string MethodName, string SwiftText);
+
+/// <summary>
+/// What a forward wrapper emitter changes to write its copy for the bridge: the copy's entry point and
+/// C# name, and what it calls in place of the member. For a method or accessor that is the bridge's
+/// <c>super</c> requirement <paramref name="Function"/> of <paramref name="Protocol"/>, on the receiver
+/// the wrapper rebuilds; for an initializer it is the bridge class, <paramref name="Function"/>.
+/// </summary>
+internal sealed record ClassOverrideSuperRoute(string EntryPoint, string MethodName, string? Protocol, string Function)
+{
+    /// <summary>The callee on <paramref name="receiver"/>, the forward wrapper's receiver expression.</summary>
+    public string Callee(string receiver) => Protocol is null ? Function : $"({receiver} as! {Protocol}).{Function}";
+}
 
 /// <summary>
 /// Decides which <c>open</c> Swift classes and members a C# subclass can override with Swift's
@@ -36,23 +69,61 @@ internal sealed record ClassOverrideHook(ClassDecl Class, MethodDecl Method, str
 /// </remarks>
 internal static class ClassOverrideBridge
 {
-    /// <summary>
-    /// The C# and Swift spellings of one slot parameter or result type: a scalar, or a reference to
-    /// a bound pure-Swift class, which crosses the C boundary as an object pointer.
-    /// </summary>
-    /// <param name="SwiftType">The Swift type, module-qualified.</param>
-    /// <param name="CSharpType">The C# type, global-qualified for a class.</param>
-    /// <param name="UcoType">The type the C# receiver takes it as.</param>
-    /// <param name="SwiftZero">A placeholder value of a scalar result, before the receiver writes it.</param>
-    /// <param name="ClrName">The CLR name of the C# type, as the SB1004 analyzer spells a parameter.</param>
-    /// <param name="IsClassRef">Whether this is a class reference.</param>
-    internal readonly record struct SlotType(
-        string SwiftType, string CSharpType, string UcoType, string SwiftZero, string ClrName, bool IsClassRef = false)
-    {
-        public bool IsBool => SwiftType == "Swift.Bool";
+    /// <summary>What a slot value is: a scalar, a <c>String</c>, or a reference to a bound class.</summary>
+    internal enum SlotKind { Scalar, String, Class }
 
-        /// <summary>The Swift type a C function takes this as: an object pointer for a class.</summary>
-        public string SwiftCType => IsClassRef ? "Swift.UnsafeMutableRawPointer" : SwiftType;
+    /// <summary>
+    /// The C# and Swift spellings of one slot parameter or result type: a scalar, a <c>String</c>, or
+    /// a reference to a bound pure-Swift class, each possibly optional.
+    /// </summary>
+    /// <param name="Kind">What the value is.</param>
+    /// <param name="BaseSwiftType">The Swift type without the optional, module-qualified.</param>
+    /// <param name="BaseCSharpType">The C# type without the optional, global-qualified for a class.</param>
+    /// <param name="BaseClrName">The CLR name of <paramref name="BaseCSharpType"/>.</param>
+    /// <param name="IsOptional">Whether the value is a Swift <c>Optional</c>.</param>
+    internal sealed record SlotType(SlotKind Kind, string BaseSwiftType, string BaseCSharpType, string BaseClrName, bool IsOptional = false)
+    {
+        public bool IsBool => Kind == SlotKind.Scalar && BaseSwiftType == "Swift.Bool";
+
+        public bool IsClassRef => Kind == SlotKind.Class;
+
+        /// <summary>
+        /// Whether the value crosses a C function as itself: a non-optional scalar, or a
+        /// non-optional class reference as its object pointer. Only these have a C shape a native
+        /// thunk's forward call shares.
+        /// </summary>
+        public bool IsPlainC => !IsOptional && Kind != SlotKind.String;
+
+        /// <summary>
+        /// Whether a parameter crosses a C function as a native thunk's forward call passes it: a
+        /// <see cref="IsPlainC"/> value, or an optional class reference as a nullable object pointer.
+        /// </summary>
+        public bool IsPlainCParameter => IsPlainC || (IsOptional && Kind == SlotKind.Class);
+
+        public string SwiftType => IsOptional ? $"Swift.Optional<{BaseSwiftType}>" : BaseSwiftType;
+
+        public string CSharpType => IsOptional ? BaseCSharpType + "?" : BaseCSharpType;
+
+        /// <summary>
+        /// The type <c>typeof</c> names: <c>T?</c> of a value type is <c>Nullable&lt;T&gt;</c>, but a
+        /// nullable reference type is the reference type itself.
+        /// </summary>
+        public string TypeOfName => IsOptional && Kind != SlotKind.Scalar ? BaseCSharpType : CSharpType;
+
+        /// <summary>The CLR name as the SB1004 analyzer spells a parameter: <c>System.Int32?</c> for <c>int?</c>.</summary>
+        public string ClrName => IsOptional && Kind == SlotKind.Scalar ? BaseClrName + "?" : BaseClrName;
+
+        /// <summary>
+        /// The Swift type a C function takes a <see cref="IsPlainCParameter"/> value as: an object
+        /// pointer for a class, nullable for an optional one.
+        /// </summary>
+        public string SwiftCType => IsClassRef ? (IsOptional ? "Swift.UnsafeMutableRawPointer?" : "Swift.UnsafeMutableRawPointer") : SwiftType;
+
+        /// <summary>The C# type a C function takes a scalar as: <c>bool</c> is a byte.</summary>
+        public string ScalarUcoType => IsBool ? "byte" : BaseCSharpType;
+
+        /// <summary>A placeholder value of a scalar, before the receiver writes it.</summary>
+        public string ScalarZero => IsBool ? "false" : "0";
     }
 
     /// <summary>
@@ -81,12 +152,11 @@ internal static class ClassOverrideBridge
     {
         var map = new Dictionary<string, SlotType>(StringComparer.Ordinal);
         foreach (var (swift, cs) in SwiftBuilder.SwiftToCSharpType)
-        {
-            var isBool = swift == "Swift.Bool";
-            map[swift] = new SlotType(swift, cs, isBool ? "byte" : cs, isBool ? "false" : "0", s_clrNames[cs]);
-        }
+            map[swift] = new SlotType(SlotKind.Scalar, swift, cs, s_clrNames[cs]);
         return map;
     }
+
+    private static readonly SlotType s_string = new(SlotKind.String, "Swift.String", "string", "System.String");
 
     // Resolved per member while the module is emitted; keyed by the declaration object, so
     // concurrent modules never share an entry.
@@ -102,22 +172,43 @@ internal static class ClassOverrideBridge
             : throw new InvalidOperationException($"No override slot shape was resolved for '{method.Name}'.");
 
     /// <summary>The scalar shape of <paramref name="spec"/>, when it is one dispatch supports.</summary>
-    internal static bool TryGetScalar(TypeSpec spec, out SlotType shape)
+    internal static bool TryGetScalar(TypeSpec spec, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out SlotType? shape)
     {
-        shape = default;
+        shape = null;
         return spec is NamedTypeSpec named
             && named.GenericParameters.Count == 0
             && s_scalars.TryGetValue(named.Name, out shape);
     }
 
     /// <summary>
-    /// The slot type of <paramref name="spec"/>: a scalar, or a non-optional reference to a
-    /// pure-Swift, non-generic class declared at the top level of <paramref name="module"/>.
+    /// The slot type of <paramref name="spec"/>: a scalar, a <c>String</c>, or a reference to a
+    /// pure-Swift, non-generic class declared at the top level of <paramref name="module"/>, or an
+    /// <c>Optional</c> of one of them.
     /// </summary>
-    internal static bool TryGetSlotType(TypeSpec spec, ModuleDecl? module, ITypeDatabase? typeDatabase, out SlotType type)
+    internal static bool TryGetSlotType(TypeSpec spec, ModuleDecl? module, ITypeDatabase? typeDatabase, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out SlotType? type)
+    {
+        if (spec is NamedTypeSpec { Name: "Swift.Optional", GenericParameters.Count: 1 } optional)
+        {
+            if (!TryGetPlainSlotType(optional.GenericParameters[0], module, typeDatabase, out var wrapped))
+            {
+                type = null;
+                return false;
+            }
+            type = wrapped with { IsOptional = true };
+            return true;
+        }
+        return TryGetPlainSlotType(spec, module, typeDatabase, out type);
+    }
+
+    private static bool TryGetPlainSlotType(TypeSpec spec, ModuleDecl? module, ITypeDatabase? typeDatabase, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out SlotType? type)
     {
         if (TryGetScalar(spec, out type))
             return true;
+        if (spec is NamedTypeSpec { Name: "Swift.String", GenericParameters.Count: 0 })
+        {
+            type = s_string;
+            return true;
+        }
         if (module is null || typeDatabase is null || spec is not NamedTypeSpec { GenericParameters.Count: 0 } named)
             return false;
         var classDecl = module.Types.OfType<ClassDecl>()
@@ -127,7 +218,7 @@ internal static class ClassOverrideBridge
             || !typeDatabase.TryGetTypeRecord(classDecl.SwiftTypeName, out var record))
             return false;
         var name = record.CSharpTypeName.FullyQualifiedName;
-        type = new SlotType(named.Name, "global::" + name, "global::System.IntPtr", "nil", name, IsClassRef: true);
+        type = new SlotType(SlotKind.Class, named.Name, "global::" + name, name);
         return true;
     }
 
@@ -161,13 +252,16 @@ internal static class ClassOverrideBridge
     /// <summary>
     /// True when <paramref name="method"/> is a slot a C# subclass's override can take over: a
     /// synchronous, non-throwing, non-generic <c>open</c> instance method, or an accessor of an
-    /// <c>open</c> instance property, whose parameters and result are scalars or references to
-    /// bound pure-Swift classes of the same module.
+    /// <c>open</c> instance property, whose parameters and result are scalars, <c>String</c>s or
+    /// references to bound pure-Swift classes of the same module, or optionals of them.
     /// </summary>
     /// <remarks>
     /// The one place slot eligibility is decided. Its <c>open</c> fact comes from the ABI
-    /// descriptor's <c>isOpen</c> key. Without <paramref name="typeDatabase"/> only scalar slots
-    /// are recognised.
+    /// descriptor's <c>isOpen</c> key. Without <paramref name="typeDatabase"/> class references
+    /// are not recognised.
+    /// <para>A defaulted parameter needs nothing more: the shorter C# overloads the binding
+    /// projects for it are not virtual and call Swift's member through its dynamic dispatch, which
+    /// reaches the bridge's slot and so the override, as Swift's own calls do.</para>
     /// </remarks>
     internal static bool IsSwiftOverridable(MethodDecl method, ITypeDatabase? typeDatabase = null)
     {
@@ -179,9 +273,10 @@ internal static class ClassOverrideBridge
             || method.CSSignature.Count == 0
             // super.f(…) would rank a sibling overload above a disfavored one.
             || method.IsDisfavoredOverload
-            || HasDebugParameters(method)
-            || HasDefaultArguments(method)
-            || OverridesADefaultedDeclaration(method))
+            // The binding leaves out an optional closure it always passes as nil, which the
+            // bridge's override would have to declare.
+            || method.HasNilOptionalClosures
+            || HasDebugParameters(method))
             return false;
 
         PropertyAccessor? accessor = null;
@@ -229,21 +324,25 @@ internal static class ClassOverrideBridge
     /// <summary>
     /// True when <paramref name="init"/> is an initializer the bridge subclass inherits and the
     /// constructor can allocate the bridge through: synchronous, non-throwing, non-failable, with
-    /// scalar parameters, and designated or inheritable as a convenience initializer.
+    /// parameters of slot types, and designated or inheritable as a convenience initializer. A
+    /// copy the binding projects without some defaulted parameters qualifies when the initializer
+    /// it leaves them out of does: the bridge inherits the defaults with the initializer.
     /// </summary>
-    internal static bool IsBridgeConstructor(MethodDecl init, ClassDecl classDecl)
+    internal static bool IsBridgeConstructor(MethodDecl init, ClassDecl classDecl, ITypeDatabase? typeDatabase = null)
     {
-        if (!init.IsConstructor || init.IsFailable || init.Throws || init.IsAsync || init.IsGeneric
-            || init.IsModuleInternal || init.IsSpiProtected || init.IsSimulatorOnly || init.HasVariadicParameter
-            || init.IsMainActorIsolated || init.IsActorIsolated || init.IsDisfavoredOverload
-            || HasDebugParameters(init)
-            || HasDefaultArguments(init))
+        var declared = init.DefaultArgumentsOmittedFrom ?? init;
+        if (!declared.IsConstructor || declared.IsFailable || declared.Throws || declared.IsAsync || declared.IsGeneric
+            || declared.IsModuleInternal || declared.IsSpiProtected || declared.IsSimulatorOnly || declared.HasVariadicParameter
+            || declared.IsMainActorIsolated || declared.IsActorIsolated || declared.IsDisfavoredOverload
+            || HasDebugParameters(declared))
             return false;
         // A subclass outside the module inherits a convenience initializer only when the class has
         // no designated initializer it cannot see.
-        if (init.InitializerKind != SwiftInitializerKind.Designated && classDecl.HasMissingDesignatedInitializers)
+        if (declared.InitializerKind != SwiftInitializerKind.Designated && classDecl.HasMissingDesignatedInitializers)
             return false;
-        return TryResolveSignature(init, isConstructor: true, accessor: null, typeDatabase: null);
+        if (!ReferenceEquals(declared, init) && !TryResolveSignature(declared, isConstructor: true, accessor: null, typeDatabase))
+            return false;
+        return TryResolveSignature(init, isConstructor: true, accessor: null, typeDatabase);
     }
 
     /// <summary>
@@ -254,47 +353,7 @@ internal static class ClassOverrideBridge
         method.SignatureBeforeDebugStrip != null
         || method.CSSignature.Skip(1).Any(DefaultParameterOverloadEmitter.IsDebugParameter);
 
-    /// <summary>
-    /// Whether a parameter of <paramref name="method"/> has a default. The binding then also
-    /// projects shorter overloads that let Swift supply it, and those reach Swift's member through
-    /// its dynamic dispatch: on a bridge instance a C# override's <c>base</c> call through one would
-    /// come back to the override, and a shorter constructor would allocate the class itself.
-    /// </summary>
-    private static bool HasDefaultArguments(MethodDecl method) =>
-        method.CSSignature.Skip(1).Any(a => a.HasDefaultArg);
-
-    /// <summary>
-    /// Whether <paramref name="method"/> overrides a superclass member that has a default: Swift
-    /// does not repeat the default on the override, but the C# class still inherits the shorter
-    /// overloads the superclass's binding projects, with the same dynamic dispatch.
-    /// </summary>
-    /// <remarks>
-    /// The overridden member is the ancestor declaration with the same name, labels and parameter
-    /// types. Where none matches exactly the override may widen a parameter, and every ancestor
-    /// member of the same name and labels counts.
-    /// </remarks>
-    private static bool OverridesADefaultedDeclaration(MethodDecl method)
-    {
-        if (!method.IsOverride || method.ParentDecl is not ClassDecl classDecl)
-            return false;
-        var name = method.GetSwiftName();
-        var labels = method.CSSignature.Skip(1).Select(SwiftLabel).ToList();
-        var types = method.CSSignature.Skip(1).Select(a => a.SwiftTypeSpec.ToString()).ToList();
-        var candidates = new List<MethodDecl>();
-        for (var ancestor = classDecl.ResolvedSuperclass; ancestor != null; ancestor = ancestor.ResolvedSuperclass)
-        {
-            candidates.AddRange(ancestor.Methods.Where(m => !m.IsConstructor && m.MethodType == MethodType.Instance
-                && m.CSSignature.Count == method.CSSignature.Count && m.GetSwiftName() == name
-                && m.CSSignature.Skip(1).Select(SwiftLabel).SequenceEqual(labels)));
-        }
-        var exact = candidates.Where(m => m.CSSignature.Skip(1).Select(a => a.SwiftTypeSpec.ToString()).SequenceEqual(types)).ToList();
-        return (exact.Count > 0 ? exact : candidates).Any(HasDefaultArguments);
-    }
-
-    /// <summary>
-    /// Resolves and records the slot types of <paramref name="method"/>. A constructor's
-    /// parameters are scalars only.
-    /// </summary>
+    /// <summary>Resolves and records the slot types of <paramref name="method"/>.</summary>
     private static bool TryResolveSignature(MethodDecl method, bool isConstructor, PropertyAccessor? accessor, ITypeDatabase? typeDatabase)
     {
         var module = (method.ParentDecl as ClassDecl)?.ModuleDecl ?? method.ModuleDecl;
@@ -303,7 +362,7 @@ internal static class ClassOverrideBridge
         {
             if (arg.IsInOut || arg.IsGeneric || arg.Ownership != ParameterOwnership.Default)
                 return false;
-            if (!(isConstructor ? TryGetScalar(arg.SwiftTypeSpec, out var type) : TryGetSlotType(arg.SwiftTypeSpec, module, typeDatabase, out type)))
+            if (!TryGetSlotType(arg.SwiftTypeSpec, module, typeDatabase, out var type))
                 return false;
             parameters.Add(type);
         }
@@ -313,9 +372,9 @@ internal static class ClassOverrideBridge
             var spec = method.CSSignature[0].SwiftTypeSpec;
             if (!IsVoid(spec))
             {
-                if (!TryGetSlotType(spec, module, typeDatabase, out var type))
+                if (!TryGetSlotType(spec, module, typeDatabase, out var resultType))
                     return false;
-                result = type;
+                result = resultType;
             }
         }
         // A getter takes nothing and returns the value; a setter takes the value and returns nothing.
@@ -342,8 +401,12 @@ internal static class ClassOverrideBridge
     internal static string SlotKey(MethodDecl method)
     {
         var result = method.CSSignature[0].SwiftTypeSpec;
-        return $"{OverrideKey(method)}->{(IsVoid(result) ? "()" : ((NamedTypeSpec)result).Name)}";
+        return $"{OverrideKey(method)}->{(IsVoid(result) ? "()" : KeyType(result))}";
     }
+
+    /// <summary>A slot type's spelling in a key: the full type, generic arguments included.</summary>
+    private static string KeyType(TypeSpec spec) =>
+        spec is NamedTypeSpec { GenericParameters.Count: 0 } named ? named.Name : spec.ToString();
 
     /// <summary>
     /// The member of a class chain a declaration overrides: its name, argument labels and types.
@@ -357,7 +420,7 @@ internal static class ClassOverrideBridge
         sb.Append(method.GetSwiftName());
         sb.Append('(');
         foreach (var arg in method.CSSignature.Skip(1))
-            sb.Append(SwiftLabel(arg)).Append(':').Append(((NamedTypeSpec)arg.SwiftTypeSpec).Name).Append(',');
+            sb.Append(SwiftLabel(arg)).Append(':').Append(KeyType(arg.SwiftTypeSpec)).Append(',');
         sb.Append(')');
         return sb.ToString();
     }
@@ -378,11 +441,69 @@ internal static class ClassOverrideBridge
 
     internal static string SuperMethodName(MethodDecl method) => $"__SBOverrideSuper_{SlotHash(method)}";
 
+    internal static string SuperProtocol(ClassDecl c) => $"__SBOverrideSuper_{ClassKey(c)}";
+
+    internal static string SuperRequirement(ClassDecl c, MethodDecl m) => $"__sbSuper_{ClassKey(c)}_{SlotHash(m)}";
+
+    internal static string BridgeClass(ClassDecl c) => $"__SBOverride_{ClassKey(c)}";
+
+    /// <summary>
+    /// The entry point of the export that allocates the bridge through the initializer a forward
+    /// constructor wrapper calls, copied from that wrapper (<paramref name="forwardSymbol"/>).
+    /// </summary>
+    internal static string CopiedInitEntryPoint(ClassDecl c, string forwardSymbol) =>
+        $"SBW_{ModuleName(c)}_OverrideNew_{ClassKey(c)}_{EmitterUtility.DeterministicHash8(forwardSymbol)}";
+
+    internal static string CopiedInitMethodName(string forwardSymbol) =>
+        $"__SBOverrideNew_{EmitterUtility.DeterministicHash8(forwardSymbol)}";
+
+    /// <summary>
+    /// What the forward wrapper of <paramref name="env"/>'s member, named <paramref name="forwardSymbol"/>,
+    /// changes to write the copy a bridge instance's call reaches, or null when the member can take no
+    /// part in override dispatch: a slot of a bridge-eligible class, or an initializer the bridge
+    /// inherits. The copy is recorded either way; it is written into the module only if the member's
+    /// C# call is rewritten to reach it.
+    /// </summary>
+    internal static ClassOverrideSuperRoute? TryGetSuperRoute(
+        SwiftWriter forwardWriter, MethodEnvironment env, ModuleEmissionContext? ctx, string forwardSymbol)
+    {
+        var method = env.MethodDecl;
+        // A discarding writer means the forward wrapper is not written either.
+        if (forwardWriter.IsDiscarding || ctx is null || ctx.IsImplicitFallback || env.PInvokeHelperContext != null
+            || env.ParentDecl is not ClassDecl classDecl || !IsBridgeEligible(classDecl))
+            return null;
+        if (method.IsConstructor)
+        {
+            var declared = method.DefaultArgumentsOmittedFrom ?? method;
+            if (!IsDeclaredMember(declared, classDecl) || !IsBridgeConstructor(method, classDecl, env.TypeDatabase))
+                return null;
+            return new ClassOverrideSuperRoute(
+                CopiedInitEntryPoint(classDecl, forwardSymbol), CopiedInitMethodName(forwardSymbol), null, BridgeClass(classDecl));
+        }
+        if (!IsDeclaredMember(method, classDecl) || !IsSwiftOverridable(method, env.TypeDatabase))
+            return null;
+        return new ClassOverrideSuperRoute(
+            SuperEntryPoint(classDecl, method), SuperMethodName(method), SuperProtocol(classDecl), SuperRequirement(classDecl, method));
+    }
+
+    /// <summary>
+    /// Records the copy of a forward wrapper a route names, rendered by <paramref name="render"/> into
+    /// a writer of its own.
+    /// </summary>
+    internal static void RecordTwin(ModuleEmissionContext ctx, MethodDecl method, string forwardSymbol, ClassOverrideSuperRoute route, Action<SwiftWriter> render)
+    {
+        var text = new StringWriter();
+        var writer = new SwiftWriter(text);
+        render(writer);
+        writer.Flush();
+        ctx.RecordClassOverrideTwin(method, new ClassOverrideTwin(forwardSymbol, route.EntryPoint, route.MethodName, text.ToString()));
+    }
+
     internal static string InitKey(MethodDecl init)
     {
         var sb = new StringBuilder("init(");
         foreach (var arg in init.CSSignature.Skip(1))
-            sb.Append(SwiftLabel(arg)).Append(':').Append(((NamedTypeSpec)arg.SwiftTypeSpec).Name).Append(',');
+            sb.Append(SwiftLabel(arg)).Append(':').Append(KeyType(arg.SwiftTypeSpec)).Append(',');
         return sb.Append(')').ToString();
     }
 
@@ -409,9 +530,22 @@ internal static class ClassOverrideBridge
     /// constructor's call allocates the bridge when the object under construction overrides
     /// something. Records the hook so the module emits the matching bridge and dispatch members.
     /// </summary>
+    /// <remarks>
+    /// The rewritten call reaches a copy of the member's forward wrapper when its emitter recorded
+    /// one, with the forward call's own arguments: the copy and its P/Invoke share the forward
+    /// wrapper's C signature by construction, whatever the forward lowering of a <c>String</c> or an
+    /// optional. Without a copy, a member whose values all cross a C function as themselves (and a
+    /// method's optional class argument as a nullable object pointer) reaches an export of the slot's
+    /// own C shape, which is the signature of the native thunk such a member calls. Any other member
+    /// is left as emitted.
+    /// <para>A constructor projected without some of its initializer's defaulted parameters takes
+    /// part as well: the initializer it calls is the bridge's too. A method's shorter projection does
+    /// not need to: it calls Swift's member through a shim whose dynamic dispatch reaches the bridge's
+    /// slot.</para>
+    /// </remarks>
     internal static bool TryRewriteCall(
         MethodEnvironment env, string statement, ModuleEmissionContext? emissionContext,
-        bool emittingInitFactory, out IReadOnlyList<string> lines)
+        bool emittingInitFactory, Signature? pInvokeSignature, out IReadOnlyList<string> lines)
     {
         lines = Array.Empty<string>();
         var method = env.MethodDecl;
@@ -421,28 +555,53 @@ internal static class ClassOverrideBridge
             || WrapperValidation.GetCallingConvention(method) != PInvokeCallingConvention.Cdecl)
             return false;
 
-        // Only the member's own projection: a default-argument overload of it forwards plainly.
-        if (!IsDeclaredMember(method, classDecl))
-            return false;
         var isConstructor = method.IsConstructor;
-        if (isConstructor ? !IsBridgeConstructor(method, classDecl) : !IsSwiftOverridable(method, env.TypeDatabase))
+        // Only the member's own projection, or a constructor's shorter one: a method's
+        // default-argument overload forwards plainly.
+        var declared = isConstructor ? method.DefaultArgumentsOmittedFrom ?? method : method;
+        if (!IsDeclaredMember(declared, classDecl))
             return false;
+        if (isConstructor ? !IsBridgeConstructor(method, classDecl, env.TypeDatabase) : !IsSwiftOverridable(method, env.TypeDatabase))
+            return false;
+        var signature = GetSignature(method);
         // An accessor's C# backing method is the property's name with a _Get or _Set suffix.
-        if (GetSignature(method).Accessor is { } accessor
+        if (signature.Accessor is { } accessor
             && !env.CSharpMethodName.EndsWith(accessor.IsSetter ? "_Set" : "_Get", StringComparison.Ordinal))
             return false;
 
         if (!TrySplitCall(statement, out var prefix, out var callee, out var args, out var suffix))
             return false;
 
+        ClassOverrideExport? export = null;
+        if (emissionContext.TryGetClassOverrideTwin(method, out var twin)
+            && twin.ForwardSymbol == env.EmissionSymbol && pInvokeSignature != null)
+        {
+            var (returnType, carriers) = pInvokeSignature.WithResultTupleCarrier(twin.MethodName);
+            if (carriers.Count > 0 || args.Count != pInvokeSignature.Parameters.Count)
+                return false;
+            var parameters = pInvokeSignature.PInvokeParametersString();
+            export = new ClassOverrideExport(
+                twin.EntryPoint, twin.MethodName, returnType, parameters,
+                parameters.Contains('*') || returnType.Contains('*'),
+                twin.SwiftText);
+        }
+        // A constructor's shorter projection calls the initializer through a shim only a copy of its
+        // wrapper reproduces.
+        else if (!ReferenceEquals(declared, method)
+            || !signature.Parameters.All(p => isConstructor ? p.IsPlainC : p.IsPlainCParameter)
+            || signature.Result is { IsPlainC: false })
+        {
+            return false;
+        }
+
         var swiftParamCount = method.CSSignature.Count - 1;
         string replacement;
         if (isConstructor)
         {
-            if (args.Count != swiftParamCount)
+            if (export == null && args.Count != swiftParamCount)
                 return false;
             var call = $"{callee}({string.Join(", ", args)})";
-            var bridged = $"{InitMethodName(method)}({string.Join(", ", args)})";
+            var bridged = $"{export?.MethodName ?? InitMethodName(method)}({string.Join(", ", args)})";
             replacement = $"({MaskLocal} == 0 ? {call} : {bridged})";
             lines = new[]
             {
@@ -452,15 +611,17 @@ internal static class ClassOverrideBridge
         }
         else
         {
-            if (args.Count != swiftParamCount + 1 || !args[^1].Contains("DangerousGetHandle()", StringComparison.Ordinal))
+            if ((export == null && args.Count != swiftParamCount + 1) || !args[^1].Contains("DangerousGetHandle()", StringComparison.Ordinal))
                 return false;
             var call = $"{callee}({string.Join(", ", args)})";
-            var bridged = $"{SuperMethodName(method)}({string.Join(", ", args)})";
-            var isVoid = IsVoid(method.CSSignature[0].SwiftTypeSpec);
-            if (isVoid)
+            var bridged = $"{export?.MethodName ?? SuperMethodName(method)}({string.Join(", ", args)})";
+            // A call made as a statement: a void member's, or one whose wrapper writes the result
+            // through a pointer the caller reads afterwards.
+            var isStatement = prefix.Trim().Length == 0 && suffix.Trim() == ";";
+            if (IsVoid(method.CSSignature[0].SwiftTypeSpec) && !isStatement)
+                return false;
+            if (isStatement)
             {
-                if (prefix.Trim().Length != 0 || suffix.Trim() != ";")
-                    return false;
                 lines = new[]
                 {
                     "if (_handle.IsOverrideBridged)",
@@ -475,7 +636,7 @@ internal static class ClassOverrideBridge
             }
         }
 
-        emissionContext.RecordClassOverrideHook(new ClassOverrideHook(classDecl, method, env.CSharpMethodName));
+        emissionContext.RecordClassOverrideHook(new ClassOverrideHook(classDecl, method, env.CSharpMethodName, export));
         return true;
     }
 

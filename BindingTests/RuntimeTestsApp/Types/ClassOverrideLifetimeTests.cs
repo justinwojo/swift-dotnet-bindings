@@ -489,6 +489,79 @@ public class ClassOverrideLifetimeTests : TestBase
         }
     }
 
+    // ==================== String crossings ====================
+
+    /// <summary>Calls Swift's implementation and returns text of its own.</summary>
+    private sealed class SuffixLabeler : OverrideLabeler
+    {
+        public SuffixLabeler() : base("leak") { }
+
+        public override string Decorate(string text) => base.Decorate(text) + "é";
+    }
+
+    /// <summary>
+    /// Each of Swift's calls of a String hook copies the argument to the override, which passes it
+    /// back to Swift's implementation, takes Swift's result and returns a String of its own for
+    /// Swift to take. None of those copies may outlive its call: with one leaked, every measured
+    /// batch grows the native footprint by at least the batch's text. The text is longer than the
+    /// small-string form, so each crossing allocates.
+    /// </summary>
+    [Slow]
+    public void TestStringHookCrossings_LeaveNothingBehind()
+    {
+        const int WarmupCount = 50_000;
+        const int MeasuredCount = 200_000;
+        const int MeasuredBatches = 3;
+        // A leak of any one crossing is at least 40 bytes a call, 8 MB a batch.
+        const long GrowthBoundBytes = 4 * 1024 * 1024;
+
+        var live = OverrideLabeler.Live;
+        var text = string.Concat(Enumerable.Repeat("crossing-ü-", 4));
+        var expected = "leak<" + text + ">é";
+        using (var labeler = new SuffixLabeler())
+        {
+            AssertEqual(WarmupCount, labeler.DecorateRepeatedly(text, WarmupCount, expected),
+                "warmup: every call must reach the override and round-trip the text");
+            ForceCollection();
+
+            var growths = new List<long>(MeasuredBatches);
+            for (var batch = 0; batch < MeasuredBatches; batch++)
+            {
+                labeler.ClearTrace();
+                var before = MemoryManagement.BorrowedCallbackArgLeakProbeTests.NativeFootprint.TryGetPhysFootprintBytes();
+                var matches = labeler.DecorateRepeatedly(text, MeasuredCount, expected);
+                ForceCollection();
+                var after = MemoryManagement.BorrowedCallbackArgLeakProbeTests.NativeFootprint.TryGetPhysFootprintBytes();
+                AssertEqual(MeasuredCount, matches, $"batch {batch + 1}: every call must round-trip the text");
+                if (before <= 0 || after <= 0)
+                    break;
+                growths.Add(after - before);
+                if (after - before < GrowthBoundBytes && !TestRunFlags.Lifetime)
+                    break;
+            }
+
+            if (growths.Count > 0)
+            {
+                TestLogger.Info($"String hook crossings: footprint growth per {MeasuredCount}-call batch [{string.Join(", ", growths.Select(g => $"{g / 1024} KiB"))}]");
+                AssertTrue(growths.Min() < GrowthBoundBytes,
+                    $"no String crossing may leak: the footprint grew at least {growths.Min() / 1024} KiB in each batch of {MeasuredCount} calls");
+            }
+            else
+            {
+                TestLogger.Info("String hook crossings: phys_footprint unavailable; the leak bound was skipped");
+            }
+        }
+
+        AssertTrue(WaitForLabelers(live), "the labeler must be deinitialized once disposed");
+    }
+
+    private static bool WaitForLabelers(int expected)
+    {
+        for (var i = 0; i < 10 && OverrideLabeler.Live != expected; i++)
+            ForceCollection();
+        return OverrideLabeler.Live == expected;
+    }
+
     /// <summary>
     /// Creates a host on a thread that then ends, hands it to Swift, and keeps no reference, so no
     /// stack slot can keep it alive.

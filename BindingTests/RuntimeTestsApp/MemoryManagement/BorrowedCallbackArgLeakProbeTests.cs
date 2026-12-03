@@ -199,9 +199,10 @@ public class BorrowedCallbackArgLeakProbeTests : TestBase
     /// <summary>
     /// Reads the process physical footprint via <c>proc_pid_rusage</c> (RUSAGE_INFO_V0) — the
     /// same accounting Xcode's memory gauge uses; counts dirty/native pages, which is where the
-    /// leaked NativeMemory containers land. Returns a non-positive value when unavailable.
+    /// leaked NativeMemory containers land. Returns a non-positive value when unavailable. Other
+    /// leak probes read it too.
     /// </summary>
-    private static class NativeFootprint
+    internal static class NativeFootprint
     {
         [StructLayout(LayoutKind.Sequential)]
         private struct RUsageInfoV0

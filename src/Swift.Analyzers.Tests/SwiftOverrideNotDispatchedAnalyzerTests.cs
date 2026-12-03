@@ -142,6 +142,21 @@ public partial class ShadowLeaf : ShadowMiddle, Swift.Runtime.ISwiftObject
     public new virtual int Level => 3;
 }
 
+// A bound class whose bridge dispatches String and optional members, as the generator lists them:
+// an optional value type with its `?`, a nullable reference type as the type itself.
+[Swift.Runtime.SwiftDispatchedOverrides(""WideHost.Label(System.String)"", ""WideHost.Pick(System.Int32?)"", ""WideHost.Title"", ""WideHost.Find(WideHost)"", "".ctor(System.String)"")]
+public partial class WideHost : Swift.Runtime.ISwiftObject
+{
+    public WideHost(string title) { }
+    public virtual string Label(string text) => text;
+    public virtual int? Pick(int? value) => value;
+    public virtual int Pick(int value) => value;
+    public virtual string? Title { get; set; }
+    public virtual WideHost? Find(WideHost? other) => other;
+    public virtual void Apply(Action callback) { }
+    public void Dispose() { }
+}
+
 public abstract partial class Outcome : Swift.Runtime.ISwiftObject
 {
     public abstract bool IsSuccess { get; }
@@ -378,6 +393,25 @@ public partial class ValueResult : Swift.Runtime.ISwiftObject, Swift.Runtime.ISw
         """,
         Expect(0, "MyMiddle.Tally(int)", "ShadowMiddle.Tally(int)"),
         Expect(1, "MyMiddle.Level", "ShadowMiddle.Level"));
+
+    [Fact]
+    public Task StringAndOptionalOverridesSwiftReaches_AreQuiet_AndUnsupportedShapesStillWarn() => RunAsync("""
+        public class MyWide : WideHost
+        {
+            public MyWide() : base("t") { }
+            public override string Label(string text) => text;
+            public override int? Pick(int? value) => value;
+            public override string? Title { get; set; }
+            public override WideHost? Find(WideHost? other) => other;
+
+            // The non-optional overload is a different slot, which the bridge does not carry.
+            public override int {|#0:Pick|}(int value) => value;
+            // A closure parameter stays forward-only.
+            public override void {|#1:Apply|}(Action callback) { }
+        }
+        """,
+        Expect(0, "MyWide.Pick(int)", "WideHost.Pick(int)"),
+        Expect(1, "MyWide.Apply(Action)", "WideHost.Apply(Action)"));
 
     private static DiagnosticResult Expect(int location, string member, string swiftMember) =>
         new DiagnosticResult(SwiftOverrideNotDispatchedAnalyzer.DiagnosticId, DiagnosticSeverity.Warning)

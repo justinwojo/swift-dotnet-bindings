@@ -1559,7 +1559,7 @@ namespace BindingsGeneration
         /// <param name="writer">The IndentedTextWriter instance.</param>
         private void EmitPInvokeCall(CSharpWriter csWriter)
         {
-            if (ClassOverrideBridge.TryRewriteCall(_env, _syncPlan.PInvokeCallStatement, _emissionContext, _emittingInitFactory, out var overrideLines))
+            if (ClassOverrideBridge.TryRewriteCall(_env, _syncPlan.PInvokeCallStatement, _emissionContext, _emittingInitFactory, _pInvokeSignature, out var overrideLines))
             {
                 foreach (var line in overrideLines)
                     csWriter.WriteLine(line);

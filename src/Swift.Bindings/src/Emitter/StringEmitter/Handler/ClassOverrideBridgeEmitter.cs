@@ -38,6 +38,10 @@ internal static class ClassOverrideBridgeEmitter
         public List<MethodDecl> ConstructorHooks { get; } = new();
         public List<Slot> BridgeSlots { get; } = new();
         public List<ClassDecl> SuperProtocols { get; } = new();
+
+        /// <summary>The hooked members whose rewritten call reaches a copy of their forward wrapper.</summary>
+        public Dictionary<MethodDecl, ClassOverrideExport> Exports { get; } = new(ReferenceEqualityComparer.Instance);
+
         public bool HasBridge => ConstructorHooks.Count > 0 && BridgeSlots.Count > 0;
     }
 
@@ -72,17 +76,21 @@ internal static class ClassOverrideBridgeEmitter
         foreach (var hook in hooks)
         {
             // A render the verify-recover loop discarded can leave a hook for a member that was
-            // not emitted in the end.
-            if (!hook.Method.WasEmitted || !seen.Add(hook.Method))
+            // not emitted in the end. A constructor's shorter projection is emitted with the
+            // initializer it trims, which carries the flag for both.
+            var emitted = hook.Method.IsConstructor ? hook.Method.DefaultArgumentsOmittedFrom ?? hook.Method : hook.Method;
+            if (!emitted.WasEmitted || !seen.Add(hook.Method))
                 continue;
             // Resolves (again) the slot types the emission below reads.
             var resolved = hook.Method.IsConstructor
-                ? ClassOverrideBridge.IsBridgeConstructor(hook.Method, hook.Class)
+                ? ClassOverrideBridge.IsBridgeConstructor(hook.Method, hook.Class, typeDatabase)
                 : ClassOverrideBridge.IsSwiftOverridable(hook.Method, typeDatabase);
             if (!resolved)
                 continue;
             if (!plans.TryGetValue(hook.Class, out var plan))
                 plans[hook.Class] = plan = new ClassPlan { Class = hook.Class };
+            if (hook.Export != null)
+                plan.Exports[hook.Method] = hook.Export;
             if (hook.Method.IsConstructor)
                 plan.ConstructorHooks.Add(hook.Method);
             else
@@ -218,9 +226,10 @@ internal static class ClassOverrideBridgeEmitter
 
     private static string BridgeProtocol(string module) => $"__SBOverrideBridge_{module}";
     private static string StateClass(string module) => $"__SBOverrideState_{module}";
-    private static string SuperProtocol(ClassDecl c) => $"__SBOverrideSuper_{ClassOverrideBridge.ClassKey(c)}";
-    private static string SuperRequirement(ClassDecl c, MethodDecl m) => $"__sbSuper_{ClassOverrideBridge.ClassKey(c)}_{ClassOverrideBridge.SlotHash(m)}";
-    private static string BridgeClass(ClassDecl c) => $"__SBOverride_{ClassOverrideBridge.ClassKey(c)}";
+    private static string SuperProtocol(ClassDecl c) => ClassOverrideBridge.SuperProtocol(c);
+    private static string SuperRequirement(ClassDecl c, MethodDecl m) => ClassOverrideBridge.SuperRequirement(c, m);
+    private static string BridgeClass(ClassDecl c) => ClassOverrideBridge.BridgeClass(c);
+    private static string TakeStringFunction(string module) => $"__sbOverrideTakeString_{module}";
     private static string TableVar(ClassDecl c) => $"__sbOverrideTable_{ClassOverrideBridge.ClassKey(c)}";
     private static string InstallEntryPoint(ClassDecl c, string module) => $"SBW_{module}_OverrideInstall_{ClassOverrideBridge.ClassKey(c)}";
     private static string ActivateEntryPoint(string module) => $"SBW_{module}_OverrideActivate";
@@ -243,7 +252,9 @@ internal static class ClassOverrideBridgeEmitter
 
     /// <summary>A C# function's value as Swift receives it: a class reference from its object pointer.</summary>
     private static string SwiftFromC(ClassOverrideBridge.SlotType type, string value) =>
-        type.IsClassRef ? $"Swift.Unmanaged<{type.SwiftType}>.fromOpaque({value}).takeUnretainedValue()" : value;
+        !type.IsClassRef ? value
+        : type.IsOptional ? $"{value}.map {{ Swift.Unmanaged<{type.BaseSwiftType}>.fromOpaque($0).takeUnretainedValue() }}"
+        : $"Swift.Unmanaged<{type.SwiftType}>.fromOpaque({value}).takeUnretainedValue()";
 
     /// <summary><c>_ p0: T0, …</c> for an export C# calls: class references as object pointers.</summary>
     private static IEnumerable<string> SwiftCParams(MethodDecl method) =>
@@ -273,6 +284,19 @@ internal static class ClassOverrideBridgeEmitter
     /// <summary><c>_ p0: T0, …</c> for one of the bridge's own functions, which callers name by position.</summary>
     private static string SwiftUnlabeledParams(MethodDecl method) =>
         string.Join(", ", Params(method).Select(p => $"_ p{p.Index}: {p.Shape.SwiftType}"));
+
+    /// <summary>
+    /// The parameters of a slot's <c>super</c> requirement: a method's labeled as the method's are, so
+    /// the copy of its forward wrapper calls the requirement with the arguments it passes the method;
+    /// an accessor's by position.
+    /// </summary>
+    private static string SwiftRequirementParams(MethodDecl method) =>
+        Accessor(method) != null ? SwiftUnlabeledParams(method) : SwiftDeclParams(method);
+
+    /// <summary>A call of a slot's <c>super</c> requirement, each argument the value <paramref name="value"/> gives.</summary>
+    private static string SwiftRequirementCallArgs(MethodDecl method, Func<(ArgumentDecl Arg, ClassOverrideBridge.SlotType Shape, int Index), string> value) =>
+        string.Join(", ", Params(method).Select(p =>
+            (Accessor(method) != null ? string.Empty : CdeclParamMapper.BuildSwiftCallArgLabel(p.Arg)) + value(p)));
 
     /// <summary><c>label: p0, …</c> for a Swift call.</summary>
     private static string SwiftCallArgs(MethodDecl method) =>
@@ -349,6 +373,14 @@ internal static class ClassOverrideBridgeEmitter
         w.WriteLine($"public func {CurrentIdEntryPoint(module)}(_ selfPtr: Swift.UnsafeMutableRawPointer) -> Swift.Int64 {{");
         w.WriteLine($"    (Swift.Unmanaged<Swift.AnyObject>.fromOpaque(selfPtr).takeUnretainedValue() as? {proto})?.__sbOverrideState().id ?? 0");
         w.WriteLine("}");
+        w.WriteLine();
+        // A C# override's String result arrives as UTF-8 the receiver allocated with malloc, null
+        // when it is empty; the slot takes it over.
+        w.WriteLine($"func {TakeStringFunction(module)}(_ bytes: Swift.UnsafeMutableRawPointer?, _ count: Swift.Int) -> Swift.String {{");
+        w.WriteLine("    guard let bytes else { return \"\" }");
+        w.WriteLine("    defer { free(bytes) }");
+        w.WriteLine("    return Swift.String(decoding: Swift.UnsafeRawBufferPointer(start: bytes, count: count), as: Swift.UTF8.self)");
+        w.WriteLine("}");
     }
 
     private static void EmitSwiftSuperSupport(SwiftWriter w, ClassPlan plan, string module)
@@ -364,15 +396,20 @@ internal static class ClassOverrideBridgeEmitter
         {
             w.Write("    ");
             EmitAvailabilityInline(w, method.AvailabilityAnnotations);
-            w.WriteLine($"func {SuperRequirement(c, method)}({SwiftUnlabeledParams(method)}){SwiftReturnClause(method)}");
+            w.WriteLine($"func {SuperRequirement(c, method)}({SwiftRequirementParams(method)}){SwiftReturnClause(method)}");
         }
         w.WriteLine("}");
 
         foreach (var (method, _) in plan.MethodHooks)
         {
+            if (plan.Exports.TryGetValue(method, out var export))
+            {
+                WriteSwiftText(w, export.SwiftText);
+                continue;
+            }
             var entry = ClassOverrideBridge.SuperEntryPoint(c, method);
             var parameters = SwiftCParams(method).Append("_ selfPtr: Swift.UnsafeMutableRawPointer");
-            var args = string.Join(", ", Params(method).Select(p => SwiftFromC(p.Shape, $"p{p.Index}")));
+            var args = SwiftRequirementCallArgs(method, p => SwiftFromC(p.Shape, $"p{p.Index}"));
             var call = $"(Swift.Unmanaged<Swift.AnyObject>.fromOpaque(selfPtr).takeUnretainedValue() as! {proto}).{SuperRequirement(c, method)}({args})";
             w.WriteLine();
             EmitAvailability(w, method.AvailabilityAnnotations, c);
@@ -384,6 +421,13 @@ internal static class ClassOverrideBridgeEmitter
                 : $"    {call}");
             w.WriteLine("}");
         }
+    }
+
+    /// <summary>Writes a copy of a forward wrapper, rendered earlier, line by line at the writer's indent.</summary>
+    private static void WriteSwiftText(SwiftWriter w, string text)
+    {
+        foreach (var line in text.TrimEnd().Split('\n'))
+            w.WriteLine(line.TrimEnd('\r'));
     }
 
     private static void EmitAvailabilityInline(SwiftWriter w, IReadOnlyList<AvailabilityAnnotation>? annotations)
@@ -427,14 +471,14 @@ internal static class ClassOverrideBridgeEmitter
                 if (accessor.IsSetter)
                     continue;
                 var setter = plan.BridgeSlots.FindIndex(slot => Accessor(slot.Method) is { IsSetter: true } a && ReferenceEquals(a.Property, accessor.Property));
-                var type = Result(m)!.Value;
+                var type = Result(m)!;
                 w.WriteLine();
                 EmitAvailability(w, m.AvailabilityAnnotations, null);
                 w.WriteLine($"override var {SwiftPropertyName(accessor)}: {type.SwiftType} {{");
                 w.Indent++;
                 w.WriteLine("get {");
                 w.Indent++;
-                EmitSlotBody(w, m, j, table);
+                EmitSlotBody(w, m, j, table, module);
                 w.Indent--;
                 w.WriteLine("}");
                 if (setter >= 0)
@@ -442,7 +486,7 @@ internal static class ClassOverrideBridgeEmitter
                     w.WriteLine("set {");
                     w.Indent++;
                     w.WriteLine("let p0 = newValue");
-                    EmitSlotBody(w, plan.BridgeSlots[setter].Method, setter, table);
+                    EmitSlotBody(w, plan.BridgeSlots[setter].Method, setter, table, module);
                     w.Indent--;
                     w.WriteLine("}");
                 }
@@ -455,7 +499,7 @@ internal static class ClassOverrideBridgeEmitter
             EmitAvailability(w, m.AvailabilityAnnotations, null);
             w.WriteLine($"override func {SwiftMemberName(m)}({SwiftDeclParams(m)}){SwiftReturnClause(m)} {{");
             w.Indent++;
-            EmitSlotBody(w, m, j, table);
+            EmitSlotBody(w, m, j, table, module);
             w.Indent--;
             w.WriteLine("}");
         }
@@ -466,7 +510,7 @@ internal static class ClassOverrideBridgeEmitter
             {
                 w.WriteLine();
                 EmitAvailability(w, m.AvailabilityAnnotations, null);
-                w.WriteLine($"func {SuperRequirement(declaring, m)}({SwiftUnlabeledParams(m)}){SwiftReturnClause(m)} {{");
+                w.WriteLine($"func {SuperRequirement(declaring, m)}({SwiftRequirementParams(m)}){SwiftReturnClause(m)} {{");
                 w.WriteLine($"    {(Result(m) != null ? "return " : string.Empty)}{SwiftSuperCall(m, Accessor(m) != null ? "p0" : SwiftCallArgs(m))}");
                 w.WriteLine("}");
             }
@@ -485,6 +529,11 @@ internal static class ClassOverrideBridgeEmitter
 
         foreach (var init in plan.ConstructorHooks)
         {
+            if (plan.Exports.TryGetValue(init, out var export))
+            {
+                WriteSwiftText(w, export.SwiftText);
+                continue;
+            }
             var entry = ClassOverrideBridge.InitEntryPoint(c, init);
             var parameters = string.Join(", ", Params(init).Select(p => $"_ p{p.Index}: {p.Shape.SwiftType}"));
             w.WriteLine();
@@ -501,40 +550,109 @@ internal static class ClassOverrideBridgeEmitter
     /// overrides the slot, and Swift's implementation otherwise. The parameters are in scope as
     /// <c>p0</c>, <c>p1</c>, …
     /// </summary>
-    private static void EmitSlotBody(SwiftWriter w, MethodDecl m, int j, string table)
+    private static void EmitSlotBody(SwiftWriter w, MethodDecl m, int j, string table, string module)
     {
         var result = Result(m);
         var fnParams = new List<string> { "Swift.UnsafeMutableRawPointer", "Swift.Int64" };
-        fnParams.AddRange(Params(m).Select(p => p.Shape.SwiftCType));
-        if (result is { } r)
-            fnParams.Add(r.IsClassRef ? "Swift.UnsafeMutablePointer<Swift.UnsafeMutableRawPointer?>" : $"Swift.UnsafeMutablePointer<{r.SwiftType}>");
-        var fnType = $"@convention(c) ({string.Join(", ", fnParams)}) -> Swift.Int32";
-        // A class argument goes borrowed: the slot's own parameter keeps it alive for the call.
+        // A class argument goes borrowed: the slot's own parameter keeps it alive for the call. A
+        // String goes as UTF-8 bytes and their count, borrowed for the call too.
         var callArgs = new List<string> { "Swift.Unmanaged.passUnretained(self).toOpaque()", "__state.id" };
-        callArgs.AddRange(Params(m).Select(p => p.Shape.IsClassRef ? $"Swift.Unmanaged.passUnretained(p{p.Index}).toOpaque()" : $"p{p.Index}"));
-        if (result != null)
-            callArgs.Add("&__r");
+        var preamble = new List<string>();
+        foreach (var (_, shape, i) in Params(m))
+        {
+            var p = $"p{i}";
+            switch (shape.Kind)
+            {
+                case ClassOverrideBridge.SlotKind.String:
+                    fnParams.Add("Swift.UnsafePointer<Swift.UInt8>?");
+                    fnParams.Add("Swift.Int");
+                    preamble.Add(shape.IsOptional
+                        ? $"let __u{i} = Swift.Array(({p} ?? \"\").utf8)"
+                        : $"let __u{i} = Swift.Array({p}.utf8)");
+                    callArgs.Add($"__u{i}");
+                    callArgs.Add(shape.IsOptional ? $"{p} == nil ? -1 : __u{i}.count" : $"__u{i}.count");
+                    break;
+                case ClassOverrideBridge.SlotKind.Class:
+                    fnParams.Add(shape.IsOptional ? "Swift.UnsafeMutableRawPointer?" : "Swift.UnsafeMutableRawPointer");
+                    callArgs.Add(shape.IsOptional
+                        ? $"{p}.map {{ Swift.Unmanaged.passUnretained($0).toOpaque() }}"
+                        : $"Swift.Unmanaged.passUnretained({p}).toOpaque()");
+                    break;
+                default:
+                    fnParams.Add(shape.BaseSwiftType);
+                    if (shape.IsOptional)
+                    {
+                        fnParams.Add("Swift.UInt8");
+                        callArgs.Add($"{p} ?? {shape.ScalarZero}");
+                        callArgs.Add($"{p} == nil ? 0 : 1");
+                    }
+                    else
+                    {
+                        callArgs.Add(p);
+                    }
+                    break;
+            }
+        }
+
+        // The receiver writes the result through pointers: a class reference +1, a String as UTF-8
+        // bytes it allocated, an optional scalar with a has-value flag beside it.
+        string? resultDecl = null;
+        string? resultValue = null;
+        switch (result)
+        {
+            case { Kind: ClassOverrideBridge.SlotKind.Class } cr:
+                fnParams.Add("Swift.UnsafeMutablePointer<Swift.UnsafeMutableRawPointer?>");
+                callArgs.Add("&__r");
+                resultDecl = "var __r: Swift.UnsafeMutableRawPointer? = nil";
+                resultValue = cr.IsOptional
+                    ? $"__r.map {{ Swift.Unmanaged<{cr.BaseSwiftType}>.fromOpaque($0).takeRetainedValue() }}"
+                    : null;
+                break;
+            case { Kind: ClassOverrideBridge.SlotKind.String } sr:
+                fnParams.Add("Swift.UnsafeMutablePointer<Swift.UnsafeMutableRawPointer?>");
+                fnParams.Add("Swift.UnsafeMutablePointer<Swift.Int>");
+                callArgs.Add("&__r");
+                callArgs.Add("&__rn");
+                resultDecl = "var __r: Swift.UnsafeMutableRawPointer? = nil; var __rn: Swift.Int = 0";
+                resultValue = sr.IsOptional
+                    ? $"__rn < 0 ? nil : {TakeStringFunction(module)}(__r, __rn)"
+                    : $"{TakeStringFunction(module)}(__r, __rn)";
+                break;
+            case { } rr:
+                fnParams.Add($"Swift.UnsafeMutablePointer<{rr.BaseSwiftType}>");
+                callArgs.Add("&__r");
+                if (rr.IsOptional)
+                {
+                    fnParams.Add("Swift.UnsafeMutablePointer<Swift.UInt8>");
+                    callArgs.Add("&__rh");
+                    resultDecl = $"var __r: {rr.BaseSwiftType} = {rr.ScalarZero}; var __rh: Swift.UInt8 = 0";
+                    resultValue = "__rh != 0 ? __r : nil";
+                }
+                else
+                {
+                    resultDecl = $"var __r: {rr.BaseSwiftType} = {rr.ScalarZero}";
+                    resultValue = "__r";
+                }
+                break;
+        }
+        var fnType = $"@convention(c) ({string.Join(", ", fnParams)}) -> Swift.Int32";
+        var call = $"__fn({string.Join(", ", callArgs)})";
 
         // The table is read after the state: the lock orders it after the C# install.
         w.WriteLine("let __state = __sbOverrideState()");
         w.WriteLine($"if __state.id != 0, __state.mask & (1 << {j}) != 0, let __t = {table}, let __p = __t[{j}] {{");
         w.Indent++;
         w.WriteLine($"let __fn = Swift.unsafeBitCast(__p, to: ({fnType}).self)");
-        if (result is { IsClassRef: true } cr)
-        {
-            // The receiver hands the result back +1.
-            w.WriteLine("var __r: Swift.UnsafeMutableRawPointer? = nil");
-            w.WriteLine($"if __fn({string.Join(", ", callArgs)}) == 0, let __o = __r {{ return Swift.Unmanaged<{cr.SwiftType}>.fromOpaque(__o).takeRetainedValue() }}");
-        }
-        else if (result is { } rr)
-        {
-            w.WriteLine($"var __r: {rr.SwiftType} = {rr.SwiftZero}");
-            w.WriteLine($"if __fn({string.Join(", ", callArgs)}) == 0 {{ return __r }}");
-        }
+        foreach (var line in preamble)
+            w.WriteLine(line);
+        if (resultDecl != null)
+            w.WriteLine(resultDecl);
+        if (result is { Kind: ClassOverrideBridge.SlotKind.Class, IsOptional: false } plain)
+            w.WriteLine($"if {call} == 0, let __o = __r {{ return Swift.Unmanaged<{plain.BaseSwiftType}>.fromOpaque(__o).takeRetainedValue() }}");
+        else if (result != null)
+            w.WriteLine($"if {call} == 0 {{ return {resultValue} }}");
         else
-        {
-            w.WriteLine($"if __fn({string.Join(", ", callArgs)}) == 0 {{ return }}");
-        }
+            w.WriteLine($"if {call} == 0 {{ return }}");
         w.Indent--;
         w.WriteLine("}");
         var superArgs = Accessor(m) != null ? "p0" : SwiftCallArgs(m);
@@ -548,10 +666,11 @@ internal static class ClassOverrideBridgeEmitter
     private const string MarshalU1 = "[global::System.Runtime.InteropServices.MarshalAs(global::System.Runtime.InteropServices.UnmanagedType.U1)]";
 
     // A class argument goes as the object's own handle, as the forward P/Invoke takes it: the
-    // marshaller keeps it alive across the call.
+    // marshaller keeps it alive across the call. An optional one goes as the pointer the forward
+    // call computed, zero for nil, which the forward method keeps alive itself.
     private static string CsPInvokeParam(ClassOverrideBridge.SlotType shape) =>
         shape.IsBool ? $"{MarshalU1} bool"
-        : shape.IsClassRef ? "global::System.Runtime.InteropServices.SafeHandle"
+        : shape.IsClassRef ? (shape.IsOptional ? IntPtrType : "global::System.Runtime.InteropServices.SafeHandle")
         : shape.CSharpType;
 
     /// <summary>The type a forward P/Invoke uses: an object pointer for a class reference.</summary>
@@ -565,6 +684,13 @@ internal static class ClassOverrideBridgeEmitter
     /// </summary>
     private static string MemberCSharpType(MethodDecl method, ClassOverrideBridge.SlotType shape) =>
         Accessor(method) != null ? NativeIntOverloadEmitter.NarrowNativeIntType(shape.CSharpType) : shape.CSharpType;
+
+    /// <summary>
+    /// <see cref="MemberCSharpType"/> as <c>typeof</c> names it: a nullable reference type is the
+    /// reference type itself.
+    /// </summary>
+    private static string MemberTypeOfName(MethodDecl method, ClassOverrideBridge.SlotType shape) =>
+        Accessor(method) != null ? NativeIntOverloadEmitter.NarrowNativeIntType(shape.TypeOfName) : shape.TypeOfName;
 
     /// <summary>
     /// The value a receiver assigns to a property: a native-width value Swift passes narrowed to the
@@ -583,6 +709,26 @@ internal static class ClassOverrideBridgeEmitter
     /// <summary>The C# member name of a slot: the property's name for an accessor.</summary>
     private static string CSharpMemberName(Slot slot) =>
         Accessor(slot.Method) != null ? slot.CSharpName[..^4] : slot.CSharpName;
+
+    /// <summary>
+    /// The import of a copy of a forward wrapper: the forward P/Invoke's own signature under the
+    /// copy's entry point and name, so the rewritten call passes it the forward call's arguments.
+    /// </summary>
+    private static void EmitExportImport(CSharpWriter w, string library, ClassOverrideExport export)
+    {
+        foreach (var line in PInvokeEmitHelper.FormatDeclarationLines(new PInvokeEmissionInfo
+        {
+            LibraryPath = library,
+            EntryPoint = export.EntryPoint,
+            MethodName = export.MethodName,
+            ReturnType = export.ReturnType,
+            ParametersString = export.Parameters,
+            IsUnsafe = export.IsUnsafe,
+            CallingConvention = PInvokeCallingConvention.Cdecl,
+        }))
+            w.WriteLine(line);
+        w.WriteLine();
+    }
 
     private static void EmitLibraryImport(CSharpWriter w, string library, string entryPoint)
     {
@@ -646,6 +792,8 @@ internal static class ClassOverrideBridgeEmitter
             {
                 "System.IntPtr" => "System.Int32",
                 "System.UIntPtr" => "System.UInt32",
+                "System.IntPtr?" => "System.Int32?",
+                "System.UIntPtr?" => "System.UInt32?",
                 _ => null,
             };
             if (name is null)
@@ -678,6 +826,11 @@ internal static class ClassOverrideBridgeEmitter
         // Swift's implementation of each hooked slot, for the forward call on a bridge instance.
         foreach (var (m, _) in plan.MethodHooks)
         {
+            if (plan.Exports.TryGetValue(m, out var export))
+            {
+                EmitExportImport(w, library, export);
+                continue;
+            }
             var parameters = Params(m).Select(p => $"{CsPInvokeParam(p.Shape)} p{p.Index}").Append($"{IntPtrType} self");
             var result = Result(m);
             EmitLibraryImport(w, library, ClassOverrideBridge.SuperEntryPoint(c, m));
@@ -709,6 +862,13 @@ internal static class ClassOverrideBridgeEmitter
         w.WriteLine();
         foreach (var init in plan.ConstructorHooks)
         {
+            // Never called: the mask is always 0. It only has to declare what the constructor calls.
+            if (plan.Exports.TryGetValue(init, out var export))
+            {
+                w.WriteLine($"private static {(export.IsUnsafe ? "unsafe " : string.Empty)}{export.ReturnType} {export.MethodName}({export.Parameters}) => throw new global::System.Diagnostics.UnreachableException();");
+                w.WriteLine();
+                continue;
+            }
             var parameters = Params(init).Select(p => $"{p.Shape.CSharpType} p{p.Index}");
             w.WriteLine($"private static {IntPtrType} {ClassOverrideBridge.InitMethodName(init)}({string.Join(", ", parameters)}) => throw new global::System.Diagnostics.UnreachableException();");
             w.WriteLine();
@@ -753,7 +913,7 @@ internal static class ClassOverrideBridgeEmitter
         for (var j = 0; j < slots.Count; j++)
         {
             var slot = slots[j];
-            var types = string.Join(", ", Params(slot.Method).Select(p => $"typeof({MemberCSharpType(slot.Method, p.Shape)})"));
+            var types = string.Join(", ", Params(slot.Method).Select(p => $"typeof({MemberTypeOfName(slot.Method, p.Shape)})"));
             var name = Accessor(slot.Method) is { } accessor
                 ? (accessor.IsSetter ? "set_" : "get_") + CSharpMemberName(slot)
                 : slot.CSharpName;
@@ -795,6 +955,11 @@ internal static class ClassOverrideBridgeEmitter
 
         foreach (var init in plan.ConstructorHooks)
         {
+            if (plan.Exports.TryGetValue(init, out var export))
+            {
+                EmitExportImport(w, library, export);
+                continue;
+            }
             var parameters = Params(init).Select(p => $"{CsPInvokeParam(p.Shape)} p{p.Index}");
             EmitLibraryImport(w, library, ClassOverrideBridge.InitEntryPoint(c, init));
             w.WriteLine($"private static partial {IntPtrType} {ClassOverrideBridge.InitMethodName(init)}({string.Join(", ", parameters)});");
@@ -813,14 +978,76 @@ internal static class ClassOverrideBridgeEmitter
         w.WriteLine($"private static partial long __SBOverrideCurrentIdNative({IntPtrType} self);");
     }
 
+    /// <summary>The C parameters of a slot's receiver, after the instance and its id, as (type, name) pairs.</summary>
+    private static IEnumerable<(string Type, string Name)> ReceiverParams(MethodDecl m)
+    {
+        foreach (var (_, shape, i) in Params(m))
+        {
+            switch (shape.Kind)
+            {
+                case ClassOverrideBridge.SlotKind.String:
+                    yield return ("byte*", $"p{i}");
+                    yield return ("nint", $"p{i}_n");
+                    break;
+                case ClassOverrideBridge.SlotKind.Class:
+                    yield return (IntPtrType, $"p{i}");
+                    break;
+                default:
+                    yield return (shape.ScalarUcoType, $"p{i}");
+                    if (shape.IsOptional)
+                        yield return ("byte", $"p{i}_h");
+                    break;
+            }
+        }
+        switch (Result(m))
+        {
+            case { Kind: ClassOverrideBridge.SlotKind.Class }:
+                yield return ($"{IntPtrType}*", "result");
+                break;
+            case { Kind: ClassOverrideBridge.SlotKind.String }:
+                yield return ($"{IntPtrType}*", "result");
+                yield return ("nint*", "result_n");
+                break;
+            case { } r:
+                yield return ($"{r.ScalarUcoType}*", "result");
+                if (r.IsOptional)
+                    yield return ("byte*", "result_h");
+                break;
+        }
+    }
+
     private static string ReceiverPointerType(MethodDecl m)
     {
         var types = new List<string> { IntPtrType, "long" };
-        types.AddRange(Params(m).Select(p => p.Shape.UcoType));
-        if (Result(m) is { } r)
-            types.Add($"{r.UcoType}*");
+        types.AddRange(ReceiverParams(m).Select(p => p.Type));
         types.Add("int");
         return $"delegate* unmanaged[Cdecl]<{string.Join(", ", types)}>";
+    }
+
+    /// <summary>A receiver's argument as the override takes it, from the C values Swift passed.</summary>
+    private static string ReceiverArgument(ClassOverrideBridge.SlotType shape, int i)
+    {
+        var p = $"p{i}";
+        switch (shape.Kind)
+        {
+            case ClassOverrideBridge.SlotKind.String:
+            {
+                // Swift lends the bytes for the call; the string copies them.
+                var text = $"({p}_n == 0 ? \"\" : global::System.Text.Encoding.UTF8.GetString({p}, checked((int){p}_n)))";
+                return shape.IsOptional ? $"({p}_n < 0 ? null : {text})" : text;
+            }
+            case ClassOverrideBridge.SlotKind.Class:
+            {
+                // A class argument arrives borrowed; the C# object adopts a reference of its own.
+                var instance = $"global::Swift.Runtime.InteropServices.SwiftMarshal.MarshalFromSwiftObject<{shape.BaseCSharpType}>(global::Swift.Runtime.Arc.Retain({p}))";
+                return shape.IsOptional ? $"({p} == {IntPtrType}.Zero ? null : {instance})" : instance;
+            }
+            default:
+            {
+                var value = shape.IsBool ? $"{p} != 0" : p;
+                return shape.IsOptional ? $"({p}_h != 0 ? ({shape.BaseCSharpType}?)({value}) : null)" : value;
+            }
+        }
     }
 
     /// <summary>
@@ -838,14 +1065,8 @@ internal static class ClassOverrideBridgeEmitter
         var m = slot.Method;
         var result = Result(m);
         var parameters = new List<string> { $"{IntPtrType} self", "long id" };
-        parameters.AddRange(Params(m).Select(p => $"{p.Shape.UcoType} p{p.Index}"));
-        if (result is { } r)
-            parameters.Add($"{r.UcoType}* result");
-        // A class argument arrives borrowed; the C# object adopts a reference of its own.
-        var args = Params(m).Select(p =>
-            p.Shape.IsBool ? $"p{p.Index} != 0"
-            : p.Shape.IsClassRef ? $"global::Swift.Runtime.InteropServices.SwiftMarshal.MarshalFromSwiftObject<{p.Shape.CSharpType}>(global::Swift.Runtime.Arc.Retain(p{p.Index}))"
-            : $"p{p.Index}").ToList();
+        parameters.AddRange(ReceiverParams(m).Select(p => $"{p.Type} {p.Name}"));
+        var args = Params(m).Select(p => ReceiverArgument(p.Shape, p.Index)).ToList();
         var target = $"(({declaring})peer).{CSharpMemberName(slot)}";
         var call = Accessor(m) is { } accessor
             ? (accessor.IsSetter ? $"{target} = {NarrowedSetterValue(slot, Params(m).Single().Shape, args[0])}" : target)
@@ -863,31 +1084,83 @@ internal static class ClassOverrideBridgeEmitter
         w.WriteLine("try");
         w.WriteLine("{");
         w.Indent++;
-        if (result is { IsClassRef: true } cr)
+        switch (result)
         {
-            // Swift takes the result +1.
-            w.WriteLine($"var __o = {call} ?? throw new global::System.InvalidOperationException(\"{CSharpMemberName(slot)} returned null to Swift, which requires an instance.\");");
-            // The handle stays open while Swift's reference is taken, even if another thread disposes __o.
-            w.WriteLine("var __h = __o.Payload;");
-            w.WriteLine("var __added = false;");
-            w.WriteLine("try");
-            w.WriteLine("{");
-            w.WriteLine("    __h.DangerousAddRef(ref __added);");
-            w.WriteLine("    *result = global::Swift.Runtime.Arc.Retain(__h.DangerousGetHandle());");
-            w.WriteLine("}");
-            w.WriteLine("finally");
-            w.WriteLine("{");
-            w.WriteLine("    if (__added)");
-            w.WriteLine("        __h.DangerousRelease();");
-            w.WriteLine("}");
-        }
-        else if (result is { } rr)
-        {
-            w.WriteLine(rr.IsBool ? $"*result = {call} ? (byte)1 : (byte)0;" : $"*result = {call};");
-        }
-        else
-        {
-            w.WriteLine($"{call};");
+            case { Kind: ClassOverrideBridge.SlotKind.Class } cr:
+                // Swift takes the result +1.
+                if (cr.IsOptional)
+                {
+                    w.WriteLine($"var __o = {call};");
+                    w.WriteLine("if (__o is null)");
+                    w.WriteLine($"    *result = {IntPtrType}.Zero;");
+                    w.WriteLine("else");
+                    w.WriteLine("{");
+                    w.Indent++;
+                }
+                else
+                {
+                    w.WriteLine($"var __o = {call} ?? throw new global::System.InvalidOperationException(\"{CSharpMemberName(slot)} returned null to Swift, which requires an instance.\");");
+                }
+                // The handle stays open while Swift's reference is taken, even if another thread disposes __o.
+                w.WriteLine("var __h = __o.Payload;");
+                w.WriteLine("var __added = false;");
+                w.WriteLine("try");
+                w.WriteLine("{");
+                w.WriteLine("    __h.DangerousAddRef(ref __added);");
+                w.WriteLine("    *result = global::Swift.Runtime.Arc.Retain(__h.DangerousGetHandle());");
+                w.WriteLine("}");
+                w.WriteLine("finally");
+                w.WriteLine("{");
+                w.WriteLine("    if (__added)");
+                w.WriteLine("        __h.DangerousRelease();");
+                w.WriteLine("}");
+                if (cr.IsOptional)
+                {
+                    w.Indent--;
+                    w.WriteLine("}");
+                }
+                break;
+            case { Kind: ClassOverrideBridge.SlotKind.String } sr:
+                // Swift takes the UTF-8 over and frees it; an empty string allocates nothing.
+                w.WriteLine(sr.IsOptional
+                    ? $"var __s = {call};"
+                    : $"var __s = {call} ?? throw new global::System.InvalidOperationException(\"{CSharpMemberName(slot)} returned null to Swift, which requires a string.\");");
+                if (sr.IsOptional)
+                {
+                    w.WriteLine("if (__s is null)");
+                    w.WriteLine("{");
+                    w.WriteLine($"    *result = {IntPtrType}.Zero;");
+                    w.WriteLine("    *result_n = -1;");
+                    w.WriteLine("}");
+                    w.WriteLine("else");
+                    w.WriteLine("{");
+                    w.Indent++;
+                }
+                w.WriteLine("var __n = global::System.Text.Encoding.UTF8.GetByteCount(__s);");
+                w.WriteLine("var __b = __n == 0 ? null : (byte*)global::System.Runtime.InteropServices.NativeMemory.Alloc((nuint)__n);");
+                w.WriteLine("if (__n != 0)");
+                w.WriteLine("    global::System.Text.Encoding.UTF8.GetBytes(__s, new global::System.Span<byte>(__b, __n));");
+                w.WriteLine($"*result = ({IntPtrType})__b;");
+                w.WriteLine("*result_n = __n;");
+                if (sr.IsOptional)
+                {
+                    w.Indent--;
+                    w.WriteLine("}");
+                }
+                break;
+            case { IsOptional: true } or:
+                w.WriteLine($"var __v = {call};");
+                w.WriteLine("*result_h = __v.HasValue ? (byte)1 : (byte)0;");
+                w.WriteLine(or.IsBool
+                    ? "*result = __v.GetValueOrDefault() ? (byte)1 : (byte)0;"
+                    : "*result = __v.GetValueOrDefault();");
+                break;
+            case { } rr:
+                w.WriteLine(rr.IsBool ? $"*result = {call} ? (byte)1 : (byte)0;" : $"*result = {call};");
+                break;
+            default:
+                w.WriteLine($"{call};");
+                break;
         }
         w.WriteLine("return 0;");
         w.Indent--;

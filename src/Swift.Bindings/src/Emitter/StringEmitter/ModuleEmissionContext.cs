@@ -730,6 +730,18 @@ public sealed class ModuleEmissionContext
 
     internal void RecordClassOverrideHook(ClassOverrideHook hook) => _classOverrideHooks.Add(hook);
 
+    private readonly Dictionary<MethodDecl, ClassOverrideTwin> _classOverrideTwins = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>
+    /// Records the Swift export that runs Swift's implementation of <paramref name="method"/> on a
+    /// bridge instance: a copy of the member's own forward wrapper, so the C# call can pass it the
+    /// forward call's arguments unchanged. Written into the module only if the member is hooked.
+    /// </summary>
+    internal void RecordClassOverrideTwin(MethodDecl method, ClassOverrideTwin twin) => _classOverrideTwins[method] = twin;
+
+    internal bool TryGetClassOverrideTwin(MethodDecl method, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out ClassOverrideTwin? twin) =>
+        _classOverrideTwins.TryGetValue(method, out twin);
+
     private readonly List<(MethodDecl Constructor, IReadOnlyList<int> Narrowed)> _nativeIntConstructorForwarders = new();
 
     /// <summary>

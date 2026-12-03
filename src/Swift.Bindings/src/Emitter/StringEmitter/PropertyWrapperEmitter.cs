@@ -444,159 +444,178 @@ public static class PropertyWrapperEmitter
                 swiftWriter, propertyDecl, symbolName, moduleQualifiedName, parentTypeDecl!);
         }
 
-        // Emit the @_cdecl function
-        swiftWriter.WriteLine();
-        swiftWriter.WriteLines($$"""
-            // Property getter @_cdecl wrapper for {{moduleQualifiedName}}.{{propertyDecl.Name}}.
-            // Routes through C calling convention to avoid CallConvSwift crash on NativeAOT.
-            """);
+        WriteGetter(swiftWriter, symbolName, swiftFuncName, twinCallee: null);
 
-        // Add @MainActor when wrapping @MainActor-isolated properties.
-        bool needsMainActor = WrapperValidation.NeedsMainActorAnnotation(
-            env.ParentDecl, propertyDecl.IsMainActorIsolated, propertyDecl.IsNonisolated);
-        WrapperEmitterHelpers.EmitCdeclAnnotation(swiftWriter, symbolName, needsMainActor,
-            WrapperEmitterHelpers.MergeAvailability(propertyDecl.AvailabilityAnnotations, env.ParentDecl));
-        swiftWriter.WriteLine($"public func {swiftFuncName}({swiftParamString}){returnClause} {{");
-        swiftWriter.Indent++;
-
-        // Reconstruct self. A mutating getter reads straight through the self pointer, so it
-        // binds no `obj` at all (see isMutatingGetter above); a noncopyable parent does the same
-        // because it cannot be copied into a binding. The generic-class-parent route casts to a
-        // protocol existential, which is a reference and writes back on its own.
-        bool readsSelfThroughPointer = isMutatingGetter && !isNonCopyableParent;
-        if (!isStatic)
+        // A getter a C# subclass can override also gets a copy for the bridge: the same function
+        // calling the bridge's `super` requirement, which a C# override's base call reaches.
+        if (isClass && !isStatic && !isGenericClassParent && !isLsr && !isNonCopyableParent && !isMutatingGetter
+            && !env.MethodDecl.Throws
+            && ClassOverrideBridge.TryGetSuperRoute(swiftWriter, env, ctx, symbolName) is { } superRoute)
         {
-            if (isGenericClassParent && protocolName != null)
-            {
-                SelfReconstructionEmitter.EmitProtocolCast(swiftWriter, protocolName);
-            }
-            else if (!readsSelfThroughPointer)
-            {
-                EmitSelfReconstruction(swiftWriter, isClass, moduleQualifiedName, isNonCopyableParent);
-            }
+            ClassOverrideBridge.RecordTwin(ctx, env.MethodDecl, symbolName, superRoute, twinWriter =>
+                WriteGetter(twinWriter, superRoute.EntryPoint,
+                    $"_sbw_get_{propertyDecl.Name}_{EmitterUtility.DeterministicHash8(superRoute.EntryPoint)}",
+                    superRoute.Callee("obj")));
         }
-
-        // Get property value
-        // For noncopyable types, use inline pointer borrow instead of obj (no let binding = no copy)
-        string propAccess;
-        if (isStatic)
-            propAccess = $"{moduleQualifiedName}.{NameProvider.ParserNameToSwift(propertyDecl)}";
-        else if (isNonCopyableParent || readsSelfThroughPointer)
-            propAccess = $"self_.assumingMemoryBound(to: {moduleQualifiedName}.self).pointee.{NameProvider.ParserNameToSwift(propertyDecl)}";
-        else
-            propAccess = $"obj.{NameProvider.ParserNameToSwift(propertyDecl)}";
-
-        // `get throws`: reading the property is a throwing expression, and the whole read +
-        // return has to sit inside a do/catch that hands the error back through errorOut. Every
-        // branch below consumes propAccess as an expression, so the `try` rides along with it.
-        bool getterThrows = env.MethodDecl.Throws;
-        if (getterThrows)
-        {
-            propAccess = $"try {propAccess}";
-            ThrowingWrapperErrorContractEmitter.EmitInitialization(swiftWriter);
-            swiftWriter.WriteLine("do {");
-            swiftWriter.Indent++;
-        }
-
-        // Emit return based on type category
-        if (isString)
-        {
-            // LocalizedStringResource getter: resolve the resource to a String (iOS 16+) before
-            // it rides the SBW_Utf8Slice path.
-            EmitStringGetterBody(swiftWriter, isLsr ? $"Swift.String(localized: {propAccess})" : propAccess);
-        }
-        else if (isDecomposedOptionalGetter)
-        {
-            // Decomposed Optional getter: write inner payload to resultPtr, hasValue flag to hasValuePtr.
-            // Avoids initializeMemory(as: Optional<T>.self) which uses VWT InitializeWithCopy — crashes Mono
-            // for complex enum / non-frozen struct payloads.
-            var innerSpec = ((NamedTypeSpec)propertyDecl.SwiftTypeSpec).GenericParameters[0];
-            var innerSwiftType = ExistentialBypassEmitter.RenderModuleQualifiedSwiftTypeSpec(innerSpec);
-            // Protocol existential metatypes need "any" prefix and parentheses: (any Protocol).self.
-            // Inner may be ProtocolListTypeSpec (rendered with "any" by bypass emitter) or
-            // NamedTypeSpec for a protocol (needs "any" added manually).
-            bool isExistentialInner = innerSwiftType.StartsWith("any ") ||
-                innerSpec is ProtocolListTypeSpec ||
-                (env.TypeDatabase.TryGetTypeRecord(innerSpec, out var innerTR) &&
-                 (innerTR.Kind == TypeRecordKind.Protocol || innerTR.Kind == TypeRecordKind.Existential));
-            var innerMetatype = isExistentialInner
-                ? (innerSwiftType.StartsWith("any ") ? $"({innerSwiftType}).self" : $"(any {innerSwiftType}).self")
-                : $"{innerSwiftType}.self";
-            swiftWriter.WriteLine($"let result = {propAccess}");
-            swiftWriter.WriteLines($$"""
-                if let value = result {
-                    resultPtr.initializeMemory(as: {{innerMetatype}}, repeating: value, count: 1)
-                    {{OptionalMarshalClassifier.SwiftWriteHasValue("hasValuePtr", true)}}
-                } else {
-                    {{OptionalMarshalClassifier.SwiftWriteHasValue("hasValuePtr", false)}}
-                }
-                """);
-        }
-        else if (needsResultPtr)
-        {
-            // Optional<BlittablePrimitive>: write value and tag byte separately to avoid
-            // initializeMemory(as: Optional<Int32>.self) which produces incorrect tag bytes
-            // on some runtimes (the tag byte for None reads as 0 instead of 1).
-            if (WrapperValidation.IsOptionalType(propertyDecl.SwiftTypeSpec) &&
-                propertyDecl.SwiftTypeSpec is NamedTypeSpec optNts && optNts.GenericParameters.Count == 1 &&
-                optNts.GenericParameters[0] is NamedTypeSpec innerNts &&
-                CdeclParamMapper.IsBlittablePrimitiveSwiftType(innerNts.Name))
-            {
-                var rawType = CdeclParamMapper.GetSwiftRawValueType(innerNts.Name);
-                var tagOffset = OptionalMarshalClassifier.GetSwiftTagByteOffsetString(innerNts.Name) ?? "8";
-                swiftWriter.WriteLine($"let result = {propAccess}");
-                swiftWriter.WriteLines($$"""
-                    let tagPtr = resultPtr.assumingMemoryBound(to: Swift.UInt8.self).advanced(by: {{tagOffset}})
-                    if let val = result {
-                        resultPtr.assumingMemoryBound(to: {{rawType}}.self).pointee = val
-                        tagPtr.pointee = 0
-                    } else {
-                        tagPtr.pointee = 1
-                    }
-                    """);
-            }
-            else
-            {
-                // Non-frozen struct, complex enum, or Optional<closure>: write to result buffer
-                var qualifiedPropertyType = ExistentialBypassEmitter.RenderModuleQualifiedSwiftTypeSpec(propertyDecl.SwiftTypeSpec);
-                // Strip @escaping/@Sendable — parameter attributes, not valid in metatype position.
-                // No-op for non-closure types.
-                qualifiedPropertyType = qualifiedPropertyType.Replace("@escaping ", "").Replace("@Sendable ", "");
-                // Closure types and existential types need parentheses before .self:
-                // () -> FinalCounter.self is parsed as () -> (FinalCounter.self) — invalid.
-                // (any Protocol).self prevents .self from binding to only the last protocol.
-                bool needsParens = qualifiedPropertyType.StartsWith("any ") ||
-                                   propertyDecl.SwiftTypeSpec is ClosureTypeSpec;
-                var metatype = needsParens ? $"({qualifiedPropertyType}).self" : $"{qualifiedPropertyType}.self";
-                swiftWriter.WriteLine($"let result = {propAccess}");
-                swiftWriter.WriteLine($"resultPtr.initializeMemory(as: {metatype}, repeating: result, count: 1)");
-            }
-        }
-        else
-        {
-            EmitDirectGetterReturn(swiftWriter, propAccess, propertyDecl.SwiftTypeSpec, env.TypeDatabase, returnMapping);
-        }
-
-        if (getterThrows)
-        {
-            swiftWriter.Indent--;
-            swiftWriter.WriteLines("""
-                } catch {
-                    errorOut.pointee = Swift.Unmanaged.passRetained(error as Swift.AnyObject).toOpaque()
-                """);
-            // A getter that writes its value through resultPtr returns Void, so the catch block
-            // falls off the end. A direct-return getter needs a sentinel of the declared @_cdecl
-            // return type; managed code never reads it, because errorPtr came back non-null.
-            if (!needsResultPtr)
-                CdeclReturnRenderer.WriteErrorSentinel(swiftWriter, returnMapping);
-            swiftWriter.WriteLine("}");
-        }
-
-        swiftWriter.Indent--;
-        swiftWriter.WriteLine("}");
 
         // NOTE: Invoke thunk for closure property returns is emitted by PropertyHandler.EmitPropertyClosureInvokeThunkIfNeeded()
         // after calling this method. Do NOT emit it here to avoid duplicate @_cdecl symbols.
+
+        void WriteGetter(SwiftWriter swiftWriter, string symbolName, string swiftFuncName, string? twinCallee)
+        {
+            // Emit the @_cdecl function
+            swiftWriter.WriteLine();
+            swiftWriter.WriteLines($$"""
+                // Property getter @_cdecl wrapper for {{moduleQualifiedName}}.{{propertyDecl.Name}}.
+                // Routes through C calling convention to avoid CallConvSwift crash on NativeAOT.
+                """);
+
+            // Add @MainActor when wrapping @MainActor-isolated properties.
+            bool needsMainActor = WrapperValidation.NeedsMainActorAnnotation(
+                env.ParentDecl, propertyDecl.IsMainActorIsolated, propertyDecl.IsNonisolated);
+            WrapperEmitterHelpers.EmitCdeclAnnotation(swiftWriter, symbolName, needsMainActor,
+                WrapperEmitterHelpers.MergeAvailability(propertyDecl.AvailabilityAnnotations, env.ParentDecl));
+            swiftWriter.WriteLine($"public func {swiftFuncName}({swiftParamString}){returnClause} {{");
+            swiftWriter.Indent++;
+
+            // Reconstruct self. A mutating getter reads straight through the self pointer, so it
+            // binds no `obj` at all (see isMutatingGetter above); a noncopyable parent does the same
+            // because it cannot be copied into a binding. The generic-class-parent route casts to a
+            // protocol existential, which is a reference and writes back on its own.
+            bool readsSelfThroughPointer = isMutatingGetter && !isNonCopyableParent;
+            if (!isStatic)
+            {
+                if (isGenericClassParent && protocolName != null)
+                {
+                    SelfReconstructionEmitter.EmitProtocolCast(swiftWriter, protocolName);
+                }
+                else if (!readsSelfThroughPointer)
+                {
+                    EmitSelfReconstruction(swiftWriter, isClass, moduleQualifiedName, isNonCopyableParent);
+                }
+            }
+
+            // Get property value
+            // For noncopyable types, use inline pointer borrow instead of obj (no let binding = no copy)
+            string propAccess;
+            if (isStatic)
+                propAccess = $"{moduleQualifiedName}.{NameProvider.ParserNameToSwift(propertyDecl)}";
+            else if (isNonCopyableParent || readsSelfThroughPointer)
+                propAccess = $"self_.assumingMemoryBound(to: {moduleQualifiedName}.self).pointee.{NameProvider.ParserNameToSwift(propertyDecl)}";
+            else
+                propAccess = twinCallee != null
+                    ? $"{twinCallee}()"
+                    : $"obj.{NameProvider.ParserNameToSwift(propertyDecl)}";
+
+            // `get throws`: reading the property is a throwing expression, and the whole read +
+            // return has to sit inside a do/catch that hands the error back through errorOut. Every
+            // branch below consumes propAccess as an expression, so the `try` rides along with it.
+            bool getterThrows = env.MethodDecl.Throws;
+            if (getterThrows)
+            {
+                propAccess = $"try {propAccess}";
+                ThrowingWrapperErrorContractEmitter.EmitInitialization(swiftWriter);
+                swiftWriter.WriteLine("do {");
+                swiftWriter.Indent++;
+            }
+
+            // Emit return based on type category
+            if (isString)
+            {
+                // LocalizedStringResource getter: resolve the resource to a String (iOS 16+) before
+                // it rides the SBW_Utf8Slice path.
+                EmitStringGetterBody(swiftWriter, isLsr ? $"Swift.String(localized: {propAccess})" : propAccess);
+            }
+            else if (isDecomposedOptionalGetter)
+            {
+                // Decomposed Optional getter: write inner payload to resultPtr, hasValue flag to hasValuePtr.
+                // Avoids initializeMemory(as: Optional<T>.self) which uses VWT InitializeWithCopy — crashes Mono
+                // for complex enum / non-frozen struct payloads.
+                var innerSpec = ((NamedTypeSpec)propertyDecl.SwiftTypeSpec).GenericParameters[0];
+                var innerSwiftType = ExistentialBypassEmitter.RenderModuleQualifiedSwiftTypeSpec(innerSpec);
+                // Protocol existential metatypes need "any" prefix and parentheses: (any Protocol).self.
+                // Inner may be ProtocolListTypeSpec (rendered with "any" by bypass emitter) or
+                // NamedTypeSpec for a protocol (needs "any" added manually).
+                bool isExistentialInner = innerSwiftType.StartsWith("any ") ||
+                    innerSpec is ProtocolListTypeSpec ||
+                    (env.TypeDatabase.TryGetTypeRecord(innerSpec, out var innerTR) &&
+                     (innerTR.Kind == TypeRecordKind.Protocol || innerTR.Kind == TypeRecordKind.Existential));
+                var innerMetatype = isExistentialInner
+                    ? (innerSwiftType.StartsWith("any ") ? $"({innerSwiftType}).self" : $"(any {innerSwiftType}).self")
+                    : $"{innerSwiftType}.self";
+                swiftWriter.WriteLine($"let result = {propAccess}");
+                swiftWriter.WriteLines($$"""
+                    if let value = result {
+                        resultPtr.initializeMemory(as: {{innerMetatype}}, repeating: value, count: 1)
+                        {{OptionalMarshalClassifier.SwiftWriteHasValue("hasValuePtr", true)}}
+                    } else {
+                        {{OptionalMarshalClassifier.SwiftWriteHasValue("hasValuePtr", false)}}
+                    }
+                    """);
+            }
+            else if (needsResultPtr)
+            {
+                // Optional<BlittablePrimitive>: write value and tag byte separately to avoid
+                // initializeMemory(as: Optional<Int32>.self) which produces incorrect tag bytes
+                // on some runtimes (the tag byte for None reads as 0 instead of 1).
+                if (WrapperValidation.IsOptionalType(propertyDecl.SwiftTypeSpec) &&
+                    propertyDecl.SwiftTypeSpec is NamedTypeSpec optNts && optNts.GenericParameters.Count == 1 &&
+                    optNts.GenericParameters[0] is NamedTypeSpec innerNts &&
+                    CdeclParamMapper.IsBlittablePrimitiveSwiftType(innerNts.Name))
+                {
+                    var rawType = CdeclParamMapper.GetSwiftRawValueType(innerNts.Name);
+                    var tagOffset = OptionalMarshalClassifier.GetSwiftTagByteOffsetString(innerNts.Name) ?? "8";
+                    swiftWriter.WriteLine($"let result = {propAccess}");
+                    swiftWriter.WriteLines($$"""
+                        let tagPtr = resultPtr.assumingMemoryBound(to: Swift.UInt8.self).advanced(by: {{tagOffset}})
+                        if let val = result {
+                            resultPtr.assumingMemoryBound(to: {{rawType}}.self).pointee = val
+                            tagPtr.pointee = 0
+                        } else {
+                            tagPtr.pointee = 1
+                        }
+                        """);
+                }
+                else
+                {
+                    // Non-frozen struct, complex enum, or Optional<closure>: write to result buffer
+                    var qualifiedPropertyType = ExistentialBypassEmitter.RenderModuleQualifiedSwiftTypeSpec(propertyDecl.SwiftTypeSpec);
+                    // Strip @escaping/@Sendable — parameter attributes, not valid in metatype position.
+                    // No-op for non-closure types.
+                    qualifiedPropertyType = qualifiedPropertyType.Replace("@escaping ", "").Replace("@Sendable ", "");
+                    // Closure types and existential types need parentheses before .self:
+                    // () -> FinalCounter.self is parsed as () -> (FinalCounter.self) — invalid.
+                    // (any Protocol).self prevents .self from binding to only the last protocol.
+                    bool needsParens = qualifiedPropertyType.StartsWith("any ") ||
+                                       propertyDecl.SwiftTypeSpec is ClosureTypeSpec;
+                    var metatype = needsParens ? $"({qualifiedPropertyType}).self" : $"{qualifiedPropertyType}.self";
+                    swiftWriter.WriteLine($"let result = {propAccess}");
+                    swiftWriter.WriteLine($"resultPtr.initializeMemory(as: {metatype}, repeating: result, count: 1)");
+                }
+            }
+            else
+            {
+                EmitDirectGetterReturn(swiftWriter, propAccess, propertyDecl.SwiftTypeSpec, env.TypeDatabase, returnMapping);
+            }
+
+            if (getterThrows)
+            {
+                swiftWriter.Indent--;
+                swiftWriter.WriteLines("""
+                    } catch {
+                        errorOut.pointee = Swift.Unmanaged.passRetained(error as Swift.AnyObject).toOpaque()
+                    """);
+                // A getter that writes its value through resultPtr returns Void, so the catch block
+                // falls off the end. A direct-return getter needs a sentinel of the declared @_cdecl
+                // return type; managed code never reads it, because errorPtr came back non-null.
+                if (!needsResultPtr)
+                    CdeclReturnRenderer.WriteErrorSentinel(swiftWriter, returnMapping);
+                swiftWriter.WriteLine("}");
+            }
+
+            swiftWriter.Indent--;
+            swiftWriter.WriteLine("}");
+        }
     }
 
     /// <summary>
@@ -780,65 +799,83 @@ public static class PropertyWrapperEmitter
                 swiftWriter, propertyDecl, symbolName, moduleQualifiedName, parentTypeDecl!);
         }
 
-        // Emit the @_cdecl function
-        swiftWriter.WriteLine();
-        swiftWriter.WriteLines($$"""
-            // Property setter @_cdecl wrapper for {{moduleQualifiedName}}.{{propertyDecl.Name}}.
-            // Routes through C calling convention to avoid CallConvSwift crash on NativeAOT.
-            """);
+        WriteSetter(swiftWriter, symbolName, swiftFuncName, twinCallee: null);
 
-        // Add @MainActor when wrapping @MainActor-isolated properties.
-        bool needsMainActorSetter = WrapperValidation.NeedsMainActorAnnotation(
-            env.ParentDecl, propertyDecl.IsMainActorIsolated, propertyDecl.IsNonisolated);
-        // Prefer the setter-specific availability list when the ABI JSON tightens the
-        // setter above the property level (e.g. WorkoutKit.PowerThresholdAlert.metric
-        // setter is iOS 17.4 while the getter is iOS 17.0). Falls back to the property
-        // availability when the setter has no extra restrictions.
-        var setterAvailForWrapper = propertyDecl.SetterAvailabilityAnnotations is { Count: > 0 }
-            ? propertyDecl.SetterAvailabilityAnnotations
-            : propertyDecl.AvailabilityAnnotations;
-        WrapperEmitterHelpers.EmitCdeclAnnotation(swiftWriter, symbolName, needsMainActorSetter,
-            WrapperEmitterHelpers.MergeAvailability(setterAvailForWrapper, env.ParentDecl));
-        swiftWriter.WriteLine($"public func {swiftFuncName}({swiftParamString}) {{");
-        swiftWriter.Indent++;
-
-        // Emit reconstruction lines
-        foreach (var line in reconstructionLines)
+        // A setter a C# subclass can override also gets a copy for the bridge: the same function
+        // calling the bridge's `super` requirement, which a C# override's base call reaches.
+        if (isClass && !isStatic && !isGenericClassParent && !isLsr
+            && ClassOverrideBridge.TryGetSuperRoute(swiftWriter, env, ctx, symbolName) is { } superRoute)
         {
-            swiftWriter.WriteLine(line);
+            ClassOverrideBridge.RecordTwin(ctx, env.MethodDecl, symbolName, superRoute, twinWriter =>
+                WriteSetter(twinWriter, superRoute.EntryPoint,
+                    $"_sbw_set_{propertyDecl.Name}_{EmitterUtility.DeterministicHash8(superRoute.EntryPoint)}",
+                    superRoute.Callee("obj")));
         }
 
-        // Get the value expression (may be reconstructed with suffix "Val" or "Opt" depending on path)
-        // LocalizedStringResource setter: wrap the reconstructed String back into a resource (iOS 16+).
-        string valueExpr = isLsr ? "Foundation.LocalizedStringResource(stringLiteral: newValue)" :
-            isString ? "newValue" :
-            (cdeclCallArgValueExpr ?? (reconstructionLines.Count > 0 ? "newValueVal" : "newValue"));
+        void WriteSetter(SwiftWriter swiftWriter, string symbolName, string swiftFuncName, string? twinCallee)
+        {
+            // Emit the @_cdecl function
+            swiftWriter.WriteLine();
+            swiftWriter.WriteLines($$"""
+                // Property setter @_cdecl wrapper for {{moduleQualifiedName}}.{{propertyDecl.Name}}.
+                // Routes through C calling convention to avoid CallConvSwift crash on NativeAOT.
+                """);
 
-        // Emit assignment
-        if (isStatic)
-        {
-            swiftWriter.WriteLine($"{moduleQualifiedName}.{NameProvider.ParserNameToSwift(propertyDecl)} = {valueExpr}");
-        }
-        else if (isGenericClassParent && protocolName != null)
-        {
-            // Generic class: use protocol-based type erasure
-            SelfReconstructionEmitter.EmitProtocolCast(swiftWriter, protocolName, isMutable: true);
-            swiftWriter.WriteLine($"obj.{NameProvider.ParserNameToSwift(propertyDecl)} = {valueExpr}");
-        }
-        else if (isClass)
-        {
-            // Class: reconstruct from Unmanaged, assign property
-            swiftWriter.WriteLine($"let obj = Swift.Unmanaged<{moduleQualifiedName}>.fromOpaque(self_).takeUnretainedValue()");
-            swiftWriter.WriteLine($"obj.{NameProvider.ParserNameToSwift(propertyDecl)} = {valueExpr}");
-        }
-        else
-        {
-            // Struct: mutate through pointer
-            swiftWriter.WriteLine($"self_.assumingMemoryBound(to: {moduleQualifiedName}.self).pointee.{NameProvider.ParserNameToSwift(propertyDecl)} = {valueExpr}");
-        }
+            // Add @MainActor when wrapping @MainActor-isolated properties.
+            bool needsMainActorSetter = WrapperValidation.NeedsMainActorAnnotation(
+                env.ParentDecl, propertyDecl.IsMainActorIsolated, propertyDecl.IsNonisolated);
+            // Prefer the setter-specific availability list when the ABI JSON tightens the
+            // setter above the property level (e.g. WorkoutKit.PowerThresholdAlert.metric
+            // setter is iOS 17.4 while the getter is iOS 17.0). Falls back to the property
+            // availability when the setter has no extra restrictions.
+            var setterAvailForWrapper = propertyDecl.SetterAvailabilityAnnotations is { Count: > 0 }
+                ? propertyDecl.SetterAvailabilityAnnotations
+                : propertyDecl.AvailabilityAnnotations;
+            WrapperEmitterHelpers.EmitCdeclAnnotation(swiftWriter, symbolName, needsMainActorSetter,
+                WrapperEmitterHelpers.MergeAvailability(setterAvailForWrapper, env.ParentDecl));
+            swiftWriter.WriteLine($"public func {swiftFuncName}({swiftParamString}) {{");
+            swiftWriter.Indent++;
 
-        swiftWriter.Indent--;
-        swiftWriter.WriteLine("}");
+            // Emit reconstruction lines
+            foreach (var line in reconstructionLines)
+            {
+                swiftWriter.WriteLine(line);
+            }
+
+            // Get the value expression (may be reconstructed with suffix "Val" or "Opt" depending on path)
+            // LocalizedStringResource setter: wrap the reconstructed String back into a resource (iOS 16+).
+            string valueExpr = isLsr ? "Foundation.LocalizedStringResource(stringLiteral: newValue)" :
+                isString ? "newValue" :
+                (cdeclCallArgValueExpr ?? (reconstructionLines.Count > 0 ? "newValueVal" : "newValue"));
+
+            // Emit assignment
+            if (isStatic)
+            {
+                swiftWriter.WriteLine($"{moduleQualifiedName}.{NameProvider.ParserNameToSwift(propertyDecl)} = {valueExpr}");
+            }
+            else if (isGenericClassParent && protocolName != null)
+            {
+                // Generic class: use protocol-based type erasure
+                SelfReconstructionEmitter.EmitProtocolCast(swiftWriter, protocolName, isMutable: true);
+                swiftWriter.WriteLine($"obj.{NameProvider.ParserNameToSwift(propertyDecl)} = {valueExpr}");
+            }
+            else if (isClass)
+            {
+                // Class: reconstruct from Unmanaged, assign property
+                swiftWriter.WriteLine($"let obj = Swift.Unmanaged<{moduleQualifiedName}>.fromOpaque(self_).takeUnretainedValue()");
+                swiftWriter.WriteLine(twinCallee != null
+                    ? $"{twinCallee}({valueExpr})"
+                    : $"obj.{NameProvider.ParserNameToSwift(propertyDecl)} = {valueExpr}");
+            }
+            else
+            {
+                // Struct: mutate through pointer
+                swiftWriter.WriteLine($"self_.assumingMemoryBound(to: {moduleQualifiedName}.self).pointee.{NameProvider.ParserNameToSwift(propertyDecl)} = {valueExpr}");
+            }
+
+            swiftWriter.Indent--;
+            swiftWriter.WriteLine("}");
+        }
     }
 
     /// <summary>

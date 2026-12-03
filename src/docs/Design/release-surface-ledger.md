@@ -463,8 +463,10 @@ Behaviour that changes for existing bindings:
   non-generic `open` class) that overrides a dispatched member allocates a generated Swift
   subclass instead of the bound class. Constructing the bound class itself is unchanged.
 - Dispatched members: synchronous, non-throwing `open` instance methods and `open` instance
-  properties (both accessors or neither) whose parameters and result are scalars or a bound
-  pure-Swift class of the same module. Everything else stays forward-only, and SB1004 keeps
+  properties (both accessors or neither) whose parameters and result are scalars, `String`, a
+  bound pure-Swift class of the same module, or an optional of one of these. Members and
+  initializers with default arguments, and overrides of a defaulted member, are dispatched too.
+  Everything else stays forward-only, and SB1004 keeps
   warning about overrides of it; the bound class's `SwiftDispatchedOverridesAttribute` lists the
   dispatched members, each qualified by the class declaring it (`Lib.Host.Transform(System.Int32)`),
   and the constructors that allocate the generated subclass. SB1004 no longer warns about an
@@ -491,15 +493,33 @@ Behaviour that changes for existing bindings:
   also still runs. Once the reference is released, such calls throw `ObjectDisposedException`.
 - A subclass constructor that reaches a bridge-allocating constructor through its generated `int`
   or `uint` convenience overload builds a dispatching instance, and SB1004 accepts it as such.
-- A property Swift declares as `Int` or `UInt` is dispatched through the `int` or `uint` the
-  binding projects it as. A value Swift assigns that `int` or `uint` cannot hold fails the checked
-  conversion the property's getter already uses, and in a call from Swift that ends the process.
+- A property Swift declares as `Int` or `UInt` (or `Int?`, `UInt?`) is dispatched through the
+  `int` or `uint` (`int?`, `uint?`) the binding projects it as. A value Swift assigns that the C#
+  type cannot hold fails the checked conversion the property's getter already uses, and in a call
+  from Swift that ends the process.
+- A `String` Swift passes an override arrives as a managed copy; one the override returns is
+  handed to Swift, which owns it. A Swift `nil` arrives as `null`, and `null` returned for an
+  optional reaches Swift as `nil`. An override that returns `null` for a non-optional `String`
+  ends the process with a message naming the member.
+- A shorter C# overload the binding projects for a defaulted parameter reaches the override
+  through Swift's dynamic dispatch, as Swift's own call that omits the argument does, and a shorter
+  constructor allocates the generated subclass too. An override that calls a shorter overload of
+  itself through `base` reaches itself again, as any C# override does when its base class's
+  overload forwards to the virtual member; `base` with every argument reaches Swift's
+  implementation.
 
 In the BindingTests corpus, 19 classes get a bridge: the new `ClassOverrideDispatch.swift` fixture
 (`OverrideHost`, `OverrideHostChild`, `OverrideCounter`, `OverrideGauge`, `OverrideFarewell`, and
 the `OverrideShadowRoot`/`Middle`/`Leaf` chain whose leaf's overrides are `new`), `SubtypeCircle`,
 and 10 existing open classes of the collision fixtures, whose C# overrides Swift did not reach
 before.
+
+Widening the dispatched shapes to `String`, optionals and default arguments adds 11 more: the
+fixture's `OverrideLabeler` and `OverrideLabelerChild`, and 9 existing open classes
+(`Animal`, `MarkerCompositionAsset`, `OpenBaseClass`, `SubtypeNameRoot`, `SubtypeNameMiddle`,
+`SubtypeShape`, `CollisionOverrideDerivedSecondDefaulted`, and the dependency module's
+`DependencyBaseEntity` and `DependencyMidEntity`). No member's signature or virtual-ness changes;
+the API manifest only gains the fixture's new members.
 
 ### Carriers for `any Encodable` and `any Decodable`
 

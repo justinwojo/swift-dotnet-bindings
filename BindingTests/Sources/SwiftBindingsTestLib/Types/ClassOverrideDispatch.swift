@@ -275,8 +275,8 @@ open class OverrideShadowRoot {
     open var level: Int32 { 1 }
 }
 
-/// Declares a different Swift member under each of the root's C# names, with a result type the
-/// override bridge does not carry.
+/// Declares a different Swift member under each of the root's C# names and parameters, with a
+/// different result type: the bridge carries both members as separate slots.
 open class OverrideShadowMiddle: OverrideShadowRoot {
     public override init() { super.init() }
 
@@ -304,4 +304,165 @@ public enum OverrideShadowDriver {
     public static func levelAsRoot(_ value: OverrideShadowRoot) -> Int32 { value.level }
     public static func middleTally(_ value: OverrideShadowMiddle, _ x: Int32) -> String { value.Tally(x) }
     public static func middleLevel(_ value: OverrideShadowMiddle) -> String { value.Level }
+}
+
+// MARK: - Hooks that take or return String or Optionals, or have default arguments
+//
+// The hook shapes a typical library declares: text in and out, an optional argument or result, and
+// a trailing parameter with a default. Swift's own calls of each must reach a C# override, the
+// override's base call must reach Swift's implementation, and a call that leaves a defaulted
+// argument to Swift must dispatch exactly like one that passes it.
+
+/// An open class whose hooks carry `String` and Optionals, some with default arguments. Each final
+/// member reaches one hook through Swift's own dispatch.
+open class OverrideLabeler {
+    nonisolated(unsafe) private static var liveCount: Int32 = 0
+    private static let lock = NSLock()
+
+    /// A default the binding cannot spell in C#: Swift evaluates it at each call that omits it.
+    public static var defaultSuffix: String { "!" }
+
+    public let prefix: String
+
+    /// Every Swift implementation that ran, in order, by its first letter.
+    public private(set) var swiftTrace: String = ""
+
+    /// A designated initializer with a defaulted `String` the binding can spell in C#.
+    public init(prefix: String = "swift") {
+        self.prefix = prefix
+        OverrideLabeler.lock.lock(); OverrideLabeler.liveCount += 1; OverrideLabeler.lock.unlock()
+    }
+
+    /// A designated initializer whose default the binding cannot spell in C#.
+    public init(code: Int32, suffix: String = OverrideLabeler.defaultSuffix) {
+        self.prefix = "code\(code)\(suffix)"
+        OverrideLabeler.lock.lock(); OverrideLabeler.liveCount += 1; OverrideLabeler.lock.unlock()
+    }
+
+    /// A convenience initializer with a default the binding cannot spell in C#.
+    public convenience init(repeating text: String, times: Int32 = OverrideLabeler.defaultTimes) {
+        self.init(prefix: String(repeating: text, count: Int(times)))
+    }
+
+    public static var defaultTimes: Int32 { 2 }
+
+    /// A designated initializer that keeps an optional and leaves a default to Swift.
+    public init(tag: Int64?, times: Int32 = OverrideLabeler.defaultTimes) {
+        self.prefix = "\(tag.map(String.init) ?? "nil")x\(times)"
+        OverrideLabeler.lock.lock(); OverrideLabeler.liveCount += 1; OverrideLabeler.lock.unlock()
+    }
+
+    /// A convenience initializer that keeps an optional `String` and leaves a default to Swift.
+    public convenience init(note: String?, loud: Bool, times: Int32 = OverrideLabeler.defaultTimes) {
+        self.init(prefix: String(repeating: loud ? (note ?? "nil").uppercased() : (note ?? "nil"), count: Int(times)))
+    }
+
+    deinit {
+        OverrideLabeler.lock.lock(); OverrideLabeler.liveCount -= 1; OverrideLabeler.lock.unlock()
+    }
+
+    /// How many labelers, of any subclass, are alive.
+    public static var live: Int32 {
+        lock.lock(); defer { lock.unlock() }
+        return liveCount
+    }
+
+    public final func clearTrace() { swiftTrace = "" }
+
+    /// Text in, text out. Swift's implementation wraps the text in the prefix.
+    open func decorate(_ text: String) -> String {
+        swiftTrace += "D"
+        return "\(prefix)<\(text)>"
+    }
+
+    /// A stored `String` property Swift's own code reads and writes through dynamic dispatch.
+    open var title: String = "untitled"
+
+    /// A stored optional `String` property.
+    open var subtitle: String? = nil
+
+    /// A stored optional scalar property.
+    open var badge: Int32? = nil
+
+    /// A designated initializer that takes optionals.
+    public init(code: Int32?, note: String?) {
+        self.prefix = "\(code.map(String.init) ?? "nil")/\(note ?? "nil")"
+        OverrideLabeler.lock.lock(); OverrideLabeler.liveCount += 1; OverrideLabeler.lock.unlock()
+    }
+
+    /// An optional scalar in, an optional `String` out: `nil` both ways.
+    open func name(for code: Int32?) -> String? {
+        swiftTrace += "N"
+        return code.map { "code-\($0)" }
+    }
+
+    /// An optional `String` in, an optional scalar out.
+    open func length(of text: String?) -> Int32? {
+        swiftTrace += "L"
+        return text.map { Int32($0.utf8.count) }
+    }
+
+    /// An optional bound class in and out. Swift's implementation hands the argument back.
+    open func partner(_ other: OverrideLabeler?) -> OverrideLabeler? {
+        swiftTrace += "P"
+        return other
+    }
+
+    /// An optional bound class in, a scalar out.
+    open func inspect(_ other: OverrideLabeler?) -> Int32 {
+        swiftTrace += "I"
+        return other == nil ? -1 : Int32(other!.prefix.utf8.count)
+    }
+
+    /// An optional scalar in, nothing out.
+    open func mark(_ code: Int32?) {
+        swiftTrace += code.map { "M\($0)" } ?? "M-"
+    }
+
+    /// A trailing default the binding spells in C#.
+    open func configure(title: String, animated: Bool = true) -> String {
+        swiftTrace += "C"
+        return "\(title):\(animated)"
+    }
+
+    /// A trailing default the binding cannot spell in C#: its shorter C# overload leaves it to Swift.
+    open func stamp(_ text: String, suffix: String = OverrideLabeler.defaultSuffix) -> String {
+        swiftTrace += "S"
+        return text + suffix
+    }
+
+    public final func runDecorate(_ text: String) -> String { decorate(text) }
+    public final func readTitle() -> String { title }
+    public final func appendTitle(_ text: String) { title += text }
+    public final func readSubtitle() -> String? { subtitle }
+    public final func writeSubtitle(_ value: String?) { subtitle = value }
+    public final func readBadge() -> Int32? { badge }
+    public final func writeBadge(_ value: Int32?) { badge = value }
+    public final func runName(_ code: Int32?) -> String? { name(for: code) }
+    public final func runLength(_ text: String?) -> Int32? { length(of: text) }
+    public final func runPartner(_ other: OverrideLabeler?) -> OverrideLabeler? { partner(other) }
+    public final func runInspect(_ other: OverrideLabeler?) -> Int32 { inspect(other) }
+    public final func runMark(_ code: Int32?) { mark(code) }
+    /// Calls `configure` leaving `animated` to its default.
+    public final func runConfigure(_ title: String) -> String { configure(title: title) }
+    public final func runConfigure(_ title: String, animated: Bool) -> String { configure(title: title, animated: animated) }
+    /// Calls `stamp` leaving `suffix` to its default.
+    public final func runStamp(_ text: String) -> String { stamp(text) }
+    public final func runStamp(_ text: String, suffix: String) -> String { stamp(text, suffix: suffix) }
+
+    /// Round-trips `text` through `decorate` `count` times and returns how many results matched
+    /// `expected`: a leak probe's loop, kept in Swift so each pass is one reverse-dispatched call.
+    public final func decorateRepeatedly(_ text: String, count: Int32, expected: String) -> Int32 {
+        var matches: Int32 = 0
+        for _ in 0..<count where decorate(text) == expected { matches += 1 }
+        return matches
+    }
+}
+
+/// A bound subclass that overrides a defaulted hook without repeating its default.
+open class OverrideLabelerChild: OverrideLabeler {
+    /// Swift's implementation marks the base result.
+    open override func stamp(_ text: String, suffix: String) -> String {
+        "child:" + super.stamp(text, suffix: suffix)
+    }
 }

@@ -603,109 +603,126 @@ public static class MethodWrapperEmitter
                 swiftWriter, methodDecl, env, symbolName, moduleQualifiedSwiftName);
         }
 
-        // Emit the @_cdecl function
-        swiftWriter.WriteLine();
-        var wrapperTarget = string.IsNullOrEmpty(moduleQualifiedSwiftName)
-            ? $"free function {methodDecl.Name}"
-            : $"{moduleQualifiedSwiftName}.{methodDecl.Name}";
-        swiftWriter.WriteLines($$"""
-            // Method @_cdecl wrapper for {{wrapperTarget}}.
-            // Routes method through C calling convention to avoid CallConvSwift crash on NativeAOT.
-            """);
+        WriteWrapperFunction(swiftWriter, symbolName, swiftFuncName, callExpr);
 
-        // Add @MainActor when wrapping @MainActor-isolated members.
-        // Swift 6 requires the caller to share the isolation context, even at
-        // -strict-concurrency=minimal. @MainActor on @_cdecl is a compile-time
-        // constraint only (no ABI change). The C# consumer manages thread affinity.
-        bool needsMainActor = WrapperValidation.NeedsMainActorAnnotation(
-            parentTypeDecl ?? (BaseDecl?)parentModuleDecl, methodDecl.IsMainActorIsolated, methodDecl.IsNonisolated);
-        WrapperEmitterHelpers.EmitCdeclAnnotation(swiftWriter, symbolName, needsMainActor,
-            WrapperEmitterHelpers.MergeAvailability(methodDecl.AvailabilityAnnotations, parentTypeDecl));
-
-        swiftWriter.WriteLine($"public func {swiftFuncName}({swiftParamString}){returnClause} {{");
-        swiftWriter.Indent++;
-
-        // Emit parameter reconstruction lines
-        foreach (var line in reconstructionLines)
+        // A slot a C# subclass can override also gets a copy for the bridge: the same function
+        // calling the bridge's `super` requirement, which a C# override's base call reaches.
+        if (silgenTarget == null && isClass && !isStatic && !throws && !methodDecl.HasVariadicParameter
+            && !isGenericClassParent && !isLsrReturn && selfRef == "obj"
+            && ClassOverrideBridge.TryGetSuperRoute(swiftWriter, env, ctx, symbolName) is { } superRoute)
         {
-            swiftWriter.WriteLine(line);
+            ClassOverrideBridge.RecordTwin(ctx, methodDecl, symbolName, superRoute, twinWriter =>
+                WriteWrapperFunction(twinWriter, superRoute.EntryPoint,
+                    $"_sbw_method_{EmitterUtility.DeterministicHash8(superRoute.EntryPoint)}",
+                    $"{superRoute.Callee(selfRef)}({callArgString})"));
         }
-
-        // Emit closure adapter lines (reconstruct native Swift closures from Cdecl func ptrs)
-        foreach (var line in closureAdapterLines)
-        {
-            swiftWriter.WriteLine(line);
-        }
-
-        // Emit inout write-back via defer. Must run after call completes (or throws)
-        // but before function returns. defer ensures correct ordering even with early returns.
-        if (writeBackLines.Count > 0)
-        {
-            if (writeBackLines.Count == 1)
-            {
-                swiftWriter.WriteLine($"defer {{ {writeBackLines[0]} }}");
-            }
-            else
-            {
-                swiftWriter.WriteLine("defer {");
-                swiftWriter.Indent++;
-                foreach (var writeBack in writeBackLines)
-                {
-                    swiftWriter.WriteLine(writeBack);
-                }
-                swiftWriter.Indent--;
-                swiftWriter.WriteLine("}");
-            }
-        }
-
-        // Reconstruct self for instance methods
-        if (!isStatic)
-        {
-            if (isGenericClassParent && protocolName != null)
-            {
-                // Generic parent class: use AnyObject + protocol cast for type erasure
-                SelfReconstructionEmitter.EmitProtocolCast(swiftWriter, protocolName, isMutable: false);
-            }
-            else
-            {
-                EmitSelfReconstruction(swiftWriter, isClass, isMutating, moduleQualifiedSwiftName, isNonCopyableParent);
-            }
-        }
-
-        // Emit the body based on method characteristics
-        if (throws)
-        {
-            // When the silgen target handles the result buffer, the call is effectively void
-            // from this wrapper's perspective — the silgen function writes to _resultBuf directly.
-            EmitThrowingMethodBody(swiftWriter, callExpr, returnTypeSpec, returnMapping,
-                silgenHandlesResult ? false : needsResultPtr,
-                silgenHandlesResult ? true : isVoidReturn,
-                silgenHandlesResult ? false : isString,
-                env.TypeDatabase);
-        }
-        else if (silgenHandlesResult)
-        {
-            // The @_silgen_name function writes to _resultBuf directly — just call it.
-            swiftWriter.WriteLine(callExpr);
-        }
-        else
-        {
-            EmitNonThrowingResultBody(swiftWriter, callExpr, returnTypeSpec, returnMapping,
-                needsResultPtr, isVoidReturn, isString, env.TypeDatabase);
-        }
-
-        // For mutating struct methods, write back the mutated value
-        if (!isStatic && isMutating && !isClass)
-        {
-            // The struct was loaded from self_ pointer; mutations happened on obj.
-            // Write back the mutated value.
-            // (Handled inline by using through-pointer access for mutating methods)
-        }
-
-        swiftWriter.Indent--;
-        swiftWriter.WriteLine("}");
 
         EmitClosureReturnInvokeThunkIfNeeded(swiftWriter, env, ctx, symbolName, returnTypeSpec, needsResultPtr);
+
+        void WriteWrapperFunction(SwiftWriter swiftWriter, string symbolName, string swiftFuncName, string callExpr)
+        {
+            // Emit the @_cdecl function
+            swiftWriter.WriteLine();
+            var wrapperTarget = string.IsNullOrEmpty(moduleQualifiedSwiftName)
+                ? $"free function {methodDecl.Name}"
+                : $"{moduleQualifiedSwiftName}.{methodDecl.Name}";
+            swiftWriter.WriteLines($$"""
+                // Method @_cdecl wrapper for {{wrapperTarget}}.
+                // Routes method through C calling convention to avoid CallConvSwift crash on NativeAOT.
+                """);
+
+            // Add @MainActor when wrapping @MainActor-isolated members.
+            // Swift 6 requires the caller to share the isolation context, even at
+            // -strict-concurrency=minimal. @MainActor on @_cdecl is a compile-time
+            // constraint only (no ABI change). The C# consumer manages thread affinity.
+            bool needsMainActor = WrapperValidation.NeedsMainActorAnnotation(
+                parentTypeDecl ?? (BaseDecl?)parentModuleDecl, methodDecl.IsMainActorIsolated, methodDecl.IsNonisolated);
+            WrapperEmitterHelpers.EmitCdeclAnnotation(swiftWriter, symbolName, needsMainActor,
+                WrapperEmitterHelpers.MergeAvailability(methodDecl.AvailabilityAnnotations, parentTypeDecl));
+
+            swiftWriter.WriteLine($"public func {swiftFuncName}({swiftParamString}){returnClause} {{");
+            swiftWriter.Indent++;
+
+            // Emit parameter reconstruction lines
+            foreach (var line in reconstructionLines)
+            {
+                swiftWriter.WriteLine(line);
+            }
+
+            // Emit closure adapter lines (reconstruct native Swift closures from Cdecl func ptrs)
+            foreach (var line in closureAdapterLines)
+            {
+                swiftWriter.WriteLine(line);
+            }
+
+            // Emit inout write-back via defer. Must run after call completes (or throws)
+            // but before function returns. defer ensures correct ordering even with early returns.
+            if (writeBackLines.Count > 0)
+            {
+                if (writeBackLines.Count == 1)
+                {
+                    swiftWriter.WriteLine($"defer {{ {writeBackLines[0]} }}");
+                }
+                else
+                {
+                    swiftWriter.WriteLine("defer {");
+                    swiftWriter.Indent++;
+                    foreach (var writeBack in writeBackLines)
+                    {
+                        swiftWriter.WriteLine(writeBack);
+                    }
+                    swiftWriter.Indent--;
+                    swiftWriter.WriteLine("}");
+                }
+            }
+
+            // Reconstruct self for instance methods
+            if (!isStatic)
+            {
+                if (isGenericClassParent && protocolName != null)
+                {
+                    // Generic parent class: use AnyObject + protocol cast for type erasure
+                    SelfReconstructionEmitter.EmitProtocolCast(swiftWriter, protocolName, isMutable: false);
+                }
+                else
+                {
+                    EmitSelfReconstruction(swiftWriter, isClass, isMutating, moduleQualifiedSwiftName, isNonCopyableParent);
+                }
+            }
+
+            // Emit the body based on method characteristics
+            if (throws)
+            {
+                // When the silgen target handles the result buffer, the call is effectively void
+                // from this wrapper's perspective — the silgen function writes to _resultBuf directly.
+                EmitThrowingMethodBody(swiftWriter, callExpr, returnTypeSpec, returnMapping,
+                    silgenHandlesResult ? false : needsResultPtr,
+                    silgenHandlesResult ? true : isVoidReturn,
+                    silgenHandlesResult ? false : isString,
+                    env.TypeDatabase);
+            }
+            else if (silgenHandlesResult)
+            {
+                // The @_silgen_name function writes to _resultBuf directly — just call it.
+                swiftWriter.WriteLine(callExpr);
+            }
+            else
+            {
+                EmitNonThrowingResultBody(swiftWriter, callExpr, returnTypeSpec, returnMapping,
+                    needsResultPtr, isVoidReturn, isString, env.TypeDatabase);
+            }
+
+            // For mutating struct methods, write back the mutated value
+            if (!isStatic && isMutating && !isClass)
+            {
+                // The struct was loaded from self_ pointer; mutations happened on obj.
+                // Write back the mutated value.
+                // (Handled inline by using through-pointer access for mutating methods)
+            }
+
+            swiftWriter.Indent--;
+            swiftWriter.WriteLine("}");
+        }
     }
 
     /// <summary>
