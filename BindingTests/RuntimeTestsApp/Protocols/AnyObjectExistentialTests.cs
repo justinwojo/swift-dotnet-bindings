@@ -155,6 +155,11 @@ public class AnyObjectExistentialTests : TestBase
 
     public async Task TestAsyncResultAndArgument()
     {
+        // An async member runs in a Swift task that holds its own references (the argument, and
+        // the receiver with the object it stores) and drops them when the task is torn down,
+        // which can land on a cooperative-pool thread after the awaited result has already
+        // reached C#. So the count is read once those releases settle: a drain only waits for
+        // releases, so a reference the call really leaked still keeps the count above baseline.
         int baseline = AnyObjectLaneToken.LiveCount;
         using (var token = new AnyObjectLaneToken(60))
         using (var sink = new AnyObjectLaneSink(token))
@@ -164,7 +169,8 @@ public class AnyObjectExistentialTests : TestBase
             Release(result);
             AssertTrue(await sink.HoldsAsync(token), "an async method reads its argument as the object C# passed");
         }
-        AssertEqual(baseline, AnyObjectLaneToken.LiveCount, "the async calls leaked no reference");
+        LifetimeTracker.AssertCounterDrainsTo(() => AnyObjectLaneToken.LiveCount, baseline,
+            "the async calls leaked no reference");
     }
 
     public void TestValueTypeStoredObject()

@@ -1462,7 +1462,7 @@ namespace BindingsGeneration
                 // Nil payload represents cancellation or a missing typed refinement.
                 // Check the dynamic type before allocating/retaining any payload; the
                 // managed receiver uses the message for a noncancellation nil payload.
-                var payload = typedErrorIsClassDirectAsync
+                var payload = ErrorRegistryHelperEmitter.PayloadIsObject(typedErrorShapeAsync)
                     ? $"let _ptr = Swift.Unmanaged.passRetained(_typedError as Swift.AnyObject).toOpaque()\n" +
                       $"{indent}    errorMessage.withCString {{ _msgPtr in\n" +
                       $"{indent}        errorCallback(Swift.UnsafeRawPointer(_ptr), 0, _msgPtr, 0, _sbwTask, 0)\n" +

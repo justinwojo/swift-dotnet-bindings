@@ -72,6 +72,163 @@ public class TypedThrowsEmitterTests
         Assert.DoesNotContain("SwiftException<", csOutput);
     }
 
+    // The extractor names the error type (`as? E`, `MemoryLayout<E>`), so an error type introduced
+    // after the deployment target needs its floor on the extractor, or the wrapper fails to compile
+    // ("only available in iOS 17.0 or newer") and the whole module goes with it.
+    [Theory]
+    [InlineData(ErrorDeclaration.Floored, "TestModule.FlooredError")]
+    [InlineData(ErrorDeclaration.NestedInFlooredType, "TestModule.Host.Failure")]
+    [InlineData(ErrorDeclaration.OtherModule, "OtherModule.FarError")]
+    public void SyncMethod_TypedErrorNewerThanTheDeploymentTarget_ExtractorCarriesTheErrorTypesFloor(
+        ErrorDeclaration declaration, string errorTypeName)
+    {
+        var (_, swiftOutput) = GenerateThrowingMethod(
+            isAsync: false,
+            hasTypedThrows: true,
+            errorTypeName: errorTypeName,
+            errorDeclaration: declaration,
+            errorFloor: new[]
+            {
+                new AvailabilityAnnotation("iOS", "17.0", null, null, false, false, null, null),
+                new AvailabilityAnnotation("macOS", "14.0", null, null, false, false, null, null),
+            });
+
+        var extractor = ExtractorDeclaration(swiftOutput, errorTypeName);
+        Assert.Contains("@available(iOS 17.0, *)", extractor);
+        Assert.Contains("@available(macOS 14.0, *)", extractor);
+    }
+
+    [Fact]
+    public void SyncMethod_UnflooredTypedError_ExtractorCarriesNoFloor_EvenFromAFlooredMember()
+    {
+        // The member's floor is its own: the extractor is shared by every member throwing the type.
+        var (_, swiftOutput) = GenerateThrowingMethod(
+            isAsync: false,
+            hasTypedThrows: true,
+            errorTypeName: "TestModule.PlainError",
+            errorDeclaration: ErrorDeclaration.Floored,
+            errorFloor: null,
+            memberFloor: new[] { new AvailabilityAnnotation("iOS", "18.0", null, null, false, false, null, null) });
+
+        Assert.DoesNotContain("@available", ExtractorDeclaration(swiftOutput, "TestModule.PlainError"));
+    }
+
+    [Fact]
+    public void SyncMethod_TypedErrorWithNoRecordedFloor_ExtractorTakesTheMembersFloor()
+    {
+        // A dependency database that predates persisted floors says nothing about the type; Swift
+        // let the member name it, so the member's floor is at or above the type's.
+        var (_, swiftOutput) = GenerateThrowingMethod(
+            isAsync: false,
+            hasTypedThrows: true,
+            errorTypeName: "OtherModule.FarError",
+            errorDeclaration: ErrorDeclaration.OtherModule,
+            errorFloor: null,
+            memberFloor: new[] { new AvailabilityAnnotation("iOS", "18.0", null, null, false, false, null, null) });
+
+        Assert.Contains("@available(iOS 18.0, *)", ExtractorDeclaration(swiftOutput, "OtherModule.FarError"));
+    }
+
+    // The extractor copies the error out of the Swift error box, which the caller releases before
+    // the exception reaches managed code, so the copy must own whatever the error references.
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void SyncMethod_ClassTypedError_ExtractorHandsOverTheRetainedObject(int syncErrorRoute)
+    {
+        var (csOutput, swiftOutput) = GenerateThrowingMethod(
+            isAsync: false, hasTypedThrows: true, classError: true, syncErrorRoute: syncErrorRoute);
+
+        var extractor = ExtractorBody(swiftOutput, "TestModule.ParseError");
+        Assert.Contains("Swift.Unmanaged.passRetained(typedError as Swift.AnyObject).toOpaque()", extractor);
+        Assert.DoesNotContain("MemoryLayout", extractor);
+        // No carrier buffer to free; a failed marshal balances the retain instead.
+        Assert.Contains("Arc.Release(_typedErrorPtr)", csOutput);
+        Assert.DoesNotContain("SBW_Free(_typedErrorPtr)", csOutput);
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    [InlineData(2, false)]
+    [InlineData(0, true)]
+    [InlineData(1, true)]
+    [InlineData(2, true)]
+    public void SyncMethod_ValueTypedError_ExtractorCopiesThroughTheValueWitness(int syncErrorRoute, bool frozenStructError)
+    {
+        var (csOutput, swiftOutput) = GenerateThrowingMethod(
+            isAsync: false, hasTypedThrows: true, frozenStructError: frozenStructError, syncErrorRoute: syncErrorRoute);
+
+        var extractor = ExtractorBody(swiftOutput, "TestModule.ParseError");
+        Assert.Contains("initializeMemory(as: TestModule.ParseError.self, repeating: typedError, count: 1)", extractor);
+        Assert.DoesNotContain("copyMemory", extractor);
+        if (frozenStructError)
+        {
+            // The wrapper copies from the carrier, which still holds its own retains.
+            Assert.Contains("DestroyWireBufferRetains<TestModule.ParseError>(_typedErrorPtr); " +
+                "SBW_Free(_typedErrorPtr);", csOutput);
+        }
+        else
+        {
+            // The wrapper adopts the carrier, so it is freed only when the marshal fails.
+            Assert.Contains("catch { if (_typedErrorPtr != IntPtr.Zero) SBW_Free(_typedErrorPtr); throw; }", csOutput);
+            Assert.DoesNotContain("DestroyWireBufferRetains", csOutput);
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void SyncMethod_PlatformObjCTypedError_AdoptedAsThePlatformObject(int syncErrorRoute)
+    {
+        var (csOutput, swiftOutput) = GenerateThrowingMethod(
+            isAsync: false, hasTypedThrows: true, objcError: true, syncErrorRoute: syncErrorRoute);
+
+        Assert.Contains("Swift.Unmanaged.passRetained(typedError as Swift.AnyObject).toOpaque()",
+            ExtractorBody(swiftOutput, "TestModule.ParseError"));
+        // The platform binding's peer adopts the retain; a failure releases it as an
+        // Objective-C object, never with the native-Swift-only release.
+        Assert.Contains("ObjCNativeFromPayload<TestModule.ParseError>(_typedErrorPtr, owns: true)", csOutput);
+        Assert.Contains("Arc.UnknownObjectRelease(_typedErrorPtr)", csOutput);
+        Assert.DoesNotContain("MarshalFromSwift<TestModule.ParseError>", csOutput);
+        Assert.DoesNotContain("Arc.Release(", csOutput);
+    }
+
+    [Fact]
+    public void AsyncMethod_PlatformObjCTypedError_AdoptedAsThePlatformObject()
+    {
+        var (csOutput, swiftOutput) = GenerateThrowingMethod(isAsync: true, hasTypedThrows: true, objcError: true);
+
+        Assert.Contains("Swift.Unmanaged.passRetained(_typedError as Swift.AnyObject)", swiftOutput);
+        Assert.Contains("ObjCNativeFromPayload<TestModule.ParseError>(errorPtr, owns: true)", csOutput);
+        Assert.Contains("Arc.UnknownObjectRelease(errorPtr)", csOutput);
+        Assert.DoesNotContain("MarshalFromSwift<TestModule.ParseError>", csOutput);
+        Assert.DoesNotContain("Arc.Release(", csOutput);
+    }
+
+    // The extractor from its comment line through the end of its body.
+    private static string ExtractorBody(string swiftOutput, string errorTypeName)
+    {
+        var start = swiftOutput.IndexOf($"// Typed error extractor for {errorTypeName}", StringComparison.Ordinal);
+        Assert.True(start >= 0, "the extractor was emitted");
+        var end = swiftOutput.IndexOf("\n}\n", start, StringComparison.Ordinal);
+        Assert.True(end > start, "the extractor has a body");
+        return swiftOutput[start..end];
+    }
+
+    // The extractor's comment line through the end of its signature: its attributes and nothing else.
+    private static string ExtractorDeclaration(string swiftOutput, string errorTypeName)
+    {
+        var start = swiftOutput.IndexOf($"// Typed error extractor for {errorTypeName}", StringComparison.Ordinal);
+        Assert.True(start >= 0, "the extractor was emitted");
+        var end = swiftOutput.IndexOf("public func SBW_ExtractTypedError_", start, StringComparison.Ordinal);
+        Assert.True(end > start, "the extractor has a signature");
+        return swiftOutput[start..end];
+    }
+
     #endregion
 
     #region Failable Constructor Typed Throws
@@ -287,11 +444,11 @@ public class TypedThrowsEmitterTests
 
         // The error type is registered as complex enum (Kind=Enum, no SimpleEnum flag).
         // Should use catch block, not finally, for SBW_Free.
-        Assert.Contains("catch { SBW_Free(_typedErrorPtr); throw; }", csOutput);
+        Assert.Contains("catch { if (_typedErrorPtr != IntPtr.Zero) SBW_Free(_typedErrorPtr); throw; }", csOutput);
         // The throw new SwiftException must be AFTER the try-catch, not inside it.
         // Split at MarshalFromSwift — the catch should come before the throw SwiftException.
         var afterMarshal = csOutput.Substring(csOutput.IndexOf("MarshalFromSwift"));
-        var catchIndex = afterMarshal.IndexOf("catch { SBW_Free(_typedErrorPtr)");
+        var catchIndex = afterMarshal.IndexOf("catch { if (_typedErrorPtr != IntPtr.Zero) SBW_Free(_typedErrorPtr)");
         var throwExceptionIndex = afterMarshal.IndexOf("throw new SwiftException");
         Assert.True(catchIndex < throwExceptionIndex,
             "catch { SBW_Free } should come before throw new SwiftException (not wrap it)");
@@ -350,7 +507,12 @@ public class TypedThrowsEmitterTests
         bool isFreeFunction = false,
         bool classError = false,
         int syncErrorRoute = 0,
-        bool useCascade = false)
+        bool useCascade = false,
+        ErrorDeclaration errorDeclaration = ErrorDeclaration.None,
+        IReadOnlyList<AvailabilityAnnotation> errorFloor = null,
+        IReadOnlyList<AvailabilityAnnotation> memberFloor = null,
+        bool frozenStructError = false,
+        bool objcError = false)
     {
         // Each invocation owns a fresh emission context, including parallel oracle calls.
 
@@ -416,6 +578,8 @@ public class TypedThrowsEmitterTests
             }
         };
 
+        DeclareErrorType(moduleDecl, errorTypeName, errorDeclaration, errorFloor);
+
         var methodDecl = new MethodDecl
         {
             Name = "parse",
@@ -433,7 +597,8 @@ public class TypedThrowsEmitterTests
             WrapperStrategy = syncErrorRoute == 1 ? WrapperStrategy.CdeclMethod
                 : syncErrorRoute == 2 ? WrapperStrategy.NativeThunk : WrapperStrategy.None,
             IsSynthesizedAccessor = false,
-            ThrownErrorType = hasTypedThrows ? TypeSpecParser.Parse(errorTypeName) : null
+            ThrownErrorType = hasTypedThrows ? TypeSpecParser.Parse(errorTypeName) : null,
+            AvailabilityAnnotations = memberFloor?.ToList()
         };
 
         var typeDatabase = new TypeDatabase();
@@ -469,15 +634,26 @@ public class TypedThrowsEmitterTests
         {
             var errorSwiftName = SwiftTypeName.FromModuleQualifiedName(errorTypeName);
             var errorSimpleName = errorTypeName.Split('.').Last();
-            module.RegisterType(
+            var errorModule = errorSwiftName.Module == "TestModule"
+                ? module
+                : new ModuleTypeDatabase(errorSwiftName.Module, "/fake/other");
+            if (errorModule != module)
+                typeDatabase.AddModuleDatabase(errorModule);
+            errorModule.RegisterType(
                 errorSwiftName,
                 new TypeRecord
                 {
-                    CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", errorSimpleName),
+                    CSharpTypeName = CSharpTypeName.FromNamespaceAndName(errorSwiftName.Module, errorSimpleName),
                     SwiftTypeName = errorSwiftName,
                     MetadataAccessor = $"$s10TestModule{errorSimpleName}OMa",
-                    Flags = TypeRecordFlags.None,
-                    Kind = classError ? TypeRecordKind.Class : TypeRecordKind.Enum
+                    Flags = frozenStructError
+                        ? TypeRecordFlags.Frozen | TypeRecordFlags.RequiresMemoryManagement
+                        : objcError ? TypeRecordFlags.ObjCBridged | TypeRecordFlags.RequiresMemoryManagement
+                        : TypeRecordFlags.None,
+                    Kind = classError || objcError ? TypeRecordKind.Class
+                        : frozenStructError ? TypeRecordKind.Struct : TypeRecordKind.Enum,
+                    // Another module's type carries its ancestor-merged floor on its record.
+                    AvailabilityAnnotations = errorDeclaration == ErrorDeclaration.OtherModule ? errorFloor : null
                 });
         }
 
@@ -504,6 +680,47 @@ public class TypedThrowsEmitterTests
         handler.Emit(csWriter, swiftWriter, env, conductor, context);
 
         return (csStringWriter.ToString(), swiftStringWriter.ToString());
+    }
+
+    /// <summary>Where the thrown error type is declared, for the extractor-floor tests.</summary>
+    public enum ErrorDeclaration
+    {
+        /// <summary>No declaration: only the type record (the original helper shape).</summary>
+        None,
+        /// <summary>Declared in the member's module, carrying the floor itself.</summary>
+        Floored,
+        /// <summary>Declared in the member's module, unannotated, nested in a type carrying the floor.</summary>
+        NestedInFlooredType,
+        /// <summary>Declared in another module: only its type record, which carries the floor.</summary>
+        OtherModule,
+    }
+
+    private static void DeclareErrorType(
+        ModuleDecl moduleDecl, string errorTypeName, ErrorDeclaration declaration,
+        IReadOnlyList<AvailabilityAnnotation> floor)
+    {
+        if (declaration is ErrorDeclaration.None or ErrorDeclaration.OtherModule)
+            return;
+        EnumDecl Enum(string qualifiedName, BaseDecl parent, IReadOnlyList<AvailabilityAnnotation> annotations) => new()
+        {
+            Name = qualifiedName.Split('.').Last(),
+            SwiftTypeName = SwiftTypeName.FromModuleQualifiedName(qualifiedName),
+            MangledName = "", MetadataAccessor = "", IsFrozen = false,
+            Cases = new List<EnumCaseDecl>(), Conformances = new List<TypeConformance>(),
+            Properties = new List<PropertyDecl>(), Methods = new List<MethodDecl>(), Types = new List<TypeDecl>(),
+            Operators = new List<OperatorDecl>(), Subscripts = new List<SubscriptDecl>(),
+            GenericParameters = new List<GenericArgumentDecl>(), ParentDecl = parent, ModuleDecl = moduleDecl,
+            AvailabilityAnnotations = annotations?.ToList(),
+        };
+        if (declaration == ErrorDeclaration.Floored)
+        {
+            moduleDecl.Types.Add(Enum(errorTypeName, moduleDecl, floor));
+            return;
+        }
+        var hostName = errorTypeName[..errorTypeName.LastIndexOf('.')];
+        var host = Enum(hostName, moduleDecl, floor);
+        host.Types.Add(Enum(errorTypeName, host, null));
+        moduleDecl.Types.Add(host);
     }
 
     private static (string CsOutput, string SwiftOutput) GenerateThrowingFailableConstructor(

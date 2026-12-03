@@ -17,22 +17,28 @@ import Foundation
 // moves.
 
 /// A class instance whose lifetime is observable from C#. It is Sendable so it can also cross as
-/// `any AnyObject & Sendable`; the tests touch the live count from one thread at a time.
+/// `any AnyObject & Sendable`. The count is lock-guarded: an async member's task holds its own
+/// reference and can drop it on a cooperative-pool thread while C# creates the next token on
+/// another, and an unguarded increment racing that decrement loses one of them for good.
 public final class AnyObjectLaneToken: @unchecked Sendable {
-    private static var live: Int32 = 0
+    nonisolated(unsafe) private static var live: Int32 = 0
+    private static let lock = NSLock()
 
     public let identifier: Int32
 
     public init(identifier: Int32) {
         self.identifier = identifier
-        Self.live += 1
+        Self.lock.lock(); Self.live += 1; Self.lock.unlock()
     }
 
     deinit {
-        Self.live -= 1
+        Self.lock.lock(); Self.live -= 1; Self.lock.unlock()
     }
 
-    public static var liveCount: Int32 { live }
+    public static var liveCount: Int32 {
+        lock.lock(); defer { lock.unlock() }
+        return live
+    }
 }
 
 /// The identifier of a token, -1 for any other object.

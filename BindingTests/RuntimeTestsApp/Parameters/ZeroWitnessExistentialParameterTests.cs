@@ -97,7 +97,9 @@ public class ZeroWitnessExistentialParameterTests : TestBase
             for (int i = 0; i < 8; i++)
                 AssertEqual("ZeroWitnessParamToken:token#8", await sink.AcceptAnyAsync(token), $"iter {i}: async class instance round-trips");
         }
-        ForceGC();
-        AssertEqual(baseline, ZeroWitnessParamToken.LiveCount, "async call releases its boxed retain");
+        // Each call's Swift task drops its copy when it is torn down, which can land after the
+        // awaited result reached C#; the drain waits for those releases and nothing else.
+        LifetimeTracker.AssertCounterDrainsTo(() => ZeroWitnessParamToken.LiveCount, baseline,
+            "async call releases its boxed retain");
     }
 }

@@ -1308,6 +1308,72 @@ namespace BindingsGeneration.Tests
         }
 
         [Fact]
+        public void Template_PlatformLimitedAppleFramework_ScaffoldsOnlyThePlatformsItIsOn()
+        {
+            // An Apple framework on iOS and tvOS only. Scaffolded for every platform, the macOS and
+            // Mac Catalyst target frameworks would fail the build (SWIFTBIND013: not in that SDK), so
+            // --platform must keep exactly the platforms named and drop the rest.
+            const string appleFramework = "DeviceDiscoveryUI";
+            SkipUnless(MsbuildAvailable.Value, "dotnet msbuild not available");
+            if (OperatingSystem.IsMacOS())
+                AssertFrameworkIsOnlyOnIosAndTvos(appleFramework);
+
+            var template = Path.Combine(FindRepoRoot(), "src", "Swift.Bindings.Templates", "content", "swift-binding");
+            var hive = Path.Combine(_tempDir, "template-hive");
+            var installed = RunDotnet($"new install \"{template}\" --debug:custom-hive \"{hive}\"");
+            Assert.True(installed.ExitCode == 0, installed.StdOut + installed.StdErr);
+            var cases = new[]
+            {
+                (Arguments: "--platform tvos", Element: "TargetFramework", Expected: "net10.0-tvos"),
+                (Arguments: "--platform tvos --platform ios", Element: "TargetFrameworks", Expected: "net10.0-ios;net10.0-tvos"),
+                (Arguments: "--framework net11.0 --platform ios --platform tvos", Element: "TargetFrameworks", Expected: "net11.0-ios;net11.0-tvos"),
+            };
+            for (var index = 0; index < cases.Length; index++)
+            {
+                var destination = Path.Combine(_tempDir, "platform-limited-" + index);
+                var created = RunDotnet($"new swift-binding -n Example -o \"{destination}\" --appleFramework {appleFramework} {cases[index].Arguments} --debug:custom-hive \"{hive}\"");
+                Assert.True(created.ExitCode == 0, created.StdOut + created.StdErr);
+                var path = Path.Combine(destination, "Example.csproj");
+                var project = System.Xml.Linq.XDocument.Load(path);
+
+                var framework = Assert.Single(project.Descendants(), e => e.Name.LocalName is "TargetFramework" or "TargetFrameworks");
+                Assert.Equal(cases[index].Element, framework.Name.LocalName);
+                Assert.Equal(cases[index].Expected, framework.Value);
+                var target = Assert.Single(project.Descendants(), e => e.Name.LocalName == "SwiftAppleFrameworkTarget");
+                Assert.Equal(appleFramework, target.Attribute("Include")?.Value);
+
+                // The dropped platforms leave no target framework behind anywhere in the project,
+                // conditions included.
+                var text = File.ReadAllText(path);
+                Assert.DoesNotContain("-macos", text);
+                Assert.DoesNotContain("-maccatalyst", text);
+            }
+        }
+
+        // The test's premise, read from whichever SDKs are installed rather than assumed: the
+        // framework ships in the iOS and tvOS SDKs and in neither the macOS SDK nor its Mac Catalyst
+        // overlay. The template does not read the SDKs, so a missing one only narrows this check.
+        private static void AssertFrameworkIsOnlyOnIosAndTvos(string name)
+        {
+            string? SdkPath(string sdk)
+            {
+                var result = RunProcess("xcrun", $"--sdk {sdk} --show-sdk-path");
+                return result.ExitCode == 0 && result.StdOut.Trim().Length > 0 ? result.StdOut.Trim() : null;
+            }
+            bool Ships(string root) => Directory.Exists(Path.Combine(root, "System", "Library", "Frameworks", name + ".framework"));
+
+            if (SdkPath("iphoneos") is { } ios)
+                Assert.True(Ships(ios), $"{name} is in the iOS SDK");
+            if (SdkPath("appletvos") is { } tvos)
+                Assert.True(Ships(tvos), $"{name} is in the tvOS SDK");
+            if (SdkPath("macosx") is { } mac)
+            {
+                Assert.False(Ships(mac), $"{name} is not in the macOS SDK");
+                Assert.False(Ships(Path.Combine(mac, "System", "iOSSupport")), $"{name} is not in the Mac Catalyst SDK");
+            }
+        }
+
+        [Fact]
         public void AppleFrameworkMissingFromThePlatformSdk_NamesTheTargetFrameworkToRemove()
         {
             SkipUnless(MsbuildAvailable.Value, "dotnet msbuild not available");

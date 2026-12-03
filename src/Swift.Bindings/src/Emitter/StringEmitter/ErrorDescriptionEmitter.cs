@@ -162,7 +162,13 @@ public static class ErrorDescriptionEmitter
     /// <param name="moduleName">The module name for symbol namespacing.</param>
     /// <param name="swiftErrorTypeName">The fully-qualified Swift error type (e.g., "SwiftBindingsTestLib.ParseError").</param>
     /// <param name="ctx">The per-module emission context.</param>
-    public static void EmitTypedErrorExtractorIfNeeded(SwiftWriter swiftWriter, string moduleName, string swiftErrorTypeName, ModuleEmissionContext? ctx = null)
+    /// <param name="availability">
+    /// The error type's availability floor (see <see cref="TypedErrorExtractorAvailability"/>). The
+    /// extractor names the type, so a type introduced after the deployment target needs the floor
+    /// on the extractor or the wrapper does not compile.
+    /// </param>
+    public static void EmitTypedErrorExtractorIfNeeded(SwiftWriter swiftWriter, string moduleName, string swiftErrorTypeName, ModuleEmissionContext? ctx = null,
+        IReadOnlyList<AvailabilityAnnotation>? availability = null, bool isClassError = false)
     {
         ctx ??= ModuleEmissionContext.CreateImplicitFallback();
         if (!ctx.TryAddTypedErrorExtractor(swiftErrorTypeName))
@@ -171,24 +177,74 @@ public static class ErrorDescriptionEmitter
         var safeSuffix = MakeSafeSymbolSuffix(swiftErrorTypeName);
         var symbol = GetExtractorSymbolName(moduleName, swiftErrorTypeName);
 
+        // The caller releases the error box once this returns, so the payload must own its
+        // references: a class error goes over as the object itself, retained; any other type is
+        // copied into a fresh buffer through its value witness, which retains what it holds.
+        var handOver = isClassError
+            ? "return Swift.Unmanaged.passRetained(typedError as Swift.AnyObject).toOpaque()"
+            : $"""
+              let buf = Swift.UnsafeMutableRawPointer.allocate(
+                      byteCount: Swift.max(Swift.MemoryLayout<{swiftErrorTypeName}>.size, 1),
+                      alignment: Swift.MemoryLayout<{swiftErrorTypeName}>.alignment)
+                  buf.initializeMemory(as: {swiftErrorTypeName}.self, repeating: typedError, count: 1)
+                  return buf
+              """;
+
+        swiftWriter.WriteLine($"// Typed error extractor for {swiftErrorTypeName} (C2)");
+        WrapperEmitterHelpers.EmitSwiftAvailability(swiftWriter, availability);
         swiftWriter.WriteLines($$"""
-            // Typed error extractor for {{swiftErrorTypeName}} (C2)
             @_cdecl("{{symbol}}")
             public func SBW_ExtractTypedError_{{safeSuffix}}(_ error: Swift.UnsafeRawPointer) -> Swift.UnsafeMutableRawPointer? {
                 let errorObj = Swift.Unmanaged<Swift.AnyObject>.fromOpaque(error).takeUnretainedValue()
                 guard let typedError = errorObj as? {{swiftErrorTypeName}} else {
                     return nil
                 }
-                let size = Swift.MemoryLayout<{{swiftErrorTypeName}}>.size
-                let alignment = Swift.MemoryLayout<{{swiftErrorTypeName}}>.alignment
-                let buf = Swift.UnsafeMutableRawPointer.allocate(byteCount: Swift.max(size, 1), alignment: alignment)
-                Swift.withUnsafePointer(to: typedError) { src in
-                    buf.copyMemory(from: Swift.UnsafeRawPointer(src), byteCount: size)
-                }
-                return buf
+                {{handOver}}
             }
 
             """);
+    }
+
+    /// <summary>
+    /// The availability floor the typed-error extractor for <paramref name="swiftErrorTypeName"/>
+    /// needs: the error type's own annotations merged with every enclosing type's. A type declared
+    /// in the member's module is read from its declaration; one from another module from its type
+    /// record, which persists the ancestor-merged list. When neither yields annotations (a module
+    /// database that predates them), the throwing member's own merged floor stands in: Swift only
+    /// lets the member name the type where the type is available, so that floor is never below it.
+    /// The extractor is shared by every member throwing the type, and is called only after one of
+    /// them threw, so a floor at or above the type's never gates a call that could happen.
+    /// </summary>
+    internal static IReadOnlyList<AvailabilityAnnotation>? TypedErrorExtractorAvailability(
+        string swiftErrorTypeName, MethodDecl member, BaseDecl? memberParent, ITypeDatabase typeDatabase)
+    {
+        var memberFloor = WrapperEmitterHelpers.MergeAvailabilityFromAncestors(member.AvailabilityAnnotations, memberParent);
+        if (!SwiftTypeName.TryFromModuleQualifiedName(swiftErrorTypeName, out var errorTypeName))
+            return memberFloor;
+        var module = member.ModuleDecl;
+        if (module != null && string.Equals(module.Name, errorTypeName.Module, StringComparison.Ordinal)
+            && FindTypeDecl(module.Types, errorTypeName.ModuleQualifiedName) is { } errorDecl)
+        {
+            return WrapperEmitterHelpers.MergeAvailabilityFromAncestors(null, errorDecl);
+        }
+        if (typeDatabase.TryGetTypeRecord(errorTypeName, out var record)
+            && record.AvailabilityAnnotations is { Count: > 0 } recorded)
+        {
+            return recorded;
+        }
+        return memberFloor;
+
+        static TypeDecl? FindTypeDecl(IEnumerable<TypeDecl> types, string moduleQualifiedName)
+        {
+            foreach (var type in types)
+            {
+                if (string.Equals(type.SwiftTypeName.ModuleQualifiedName, moduleQualifiedName, StringComparison.Ordinal))
+                    return type;
+                if (FindTypeDecl(type.Types, moduleQualifiedName) is { } nested)
+                    return nested;
+            }
+            return null;
+        }
     }
 
     /// <summary>

@@ -185,9 +185,8 @@ public static class ErrorRegistryHelperEmitter
     /// falls back to untyped <see cref="Swift.Runtime.SwiftException"/>.
     /// </summary>
     /// <param name="typeDatabase">Drives per-id buffer ownership selection. When
-    /// available, the dispatch body emits one of three shapes (value-copy,
-    /// buffer-owned-by-SafeHandle, class-pointer-direct) per type, mirroring
-    /// <c>typedErrorTransfersOwnershipAsync</c> in <see cref="WrapperEmitter"/>.
+    /// available, the dispatch body picks each type's <see cref="ErrorPayloadShape"/>,
+    /// the same per-shape contract the sync and async typed-throws paths use.
     /// May be null for legacy callers (tests); when null, all entries default to
     /// value-copy ownership semantics — safe for the simple-enum fixtures unit
     /// tests use, and never wired without a real database in production.</param>
@@ -394,14 +393,17 @@ public static class ErrorRegistryHelperEmitter
     ///   <item><see cref="ClassPointerDirect"/> — Swift class conforming to
     ///         <c>Error</c>; wire is a +1 retained class pointer (no carrier
     ///         buffer); <c>NewFromPayload</c> takes ownership of the retain.</item>
+    ///   <item><see cref="ObjCObjectDirect"/> — a platform Objective-C class (<c>NSError</c>);
+    ///         the wire is the +1 retained object, which the platform binding's peer adopts.</item>
     /// </list>
     /// </summary>
-    private enum CascadePayloadShape
+    internal enum ErrorPayloadShape
     {
         ValueCopy,
         BufferOwnedBySafeHandle,
         BufferCopiedNeedsVwtDestroy,
         ClassPointerDirect,
+        ObjCObjectDirect,
     }
 
     /// <summary>
@@ -522,7 +524,7 @@ public static class ErrorRegistryHelperEmitter
                 conditionLine = $"if let _typed = error as? {swiftTypeName} {{";
 
             sb.AppendLine($"{indent}{conditionLine}");
-            if (shape == CascadePayloadShape.ClassPointerDirect)
+            if (PayloadIsObject(shape))
             {
                 // Class-shaped error: hand a +1 retained class pointer directly.
                 // No carrier buffer is allocated; the wire `errorPtr` IS the class
@@ -590,7 +592,15 @@ public static class ErrorRegistryHelperEmitter
             idx++;
             var csharpQualifiedName = ToCSharpFullyQualifiedName(swiftTypeName, moduleName, resolvedNamespace);
             var shape = ClassifyShape(swiftTypeName, typeDatabase);
+            // A type with an OS floor (or an unavailable platform) carries the matching platform
+            // attributes in C#, so naming it here draws CA1416. The Swift cascade produces this id
+            // only inside its `#available` / `#if` gate, so the case runs only where the type exists.
+            var availability = ctx.GetErrorTypeAvailability(swiftTypeName);
+            var gated = BuildSwiftAvailableCondition(availability) != null
+                || BuildSwiftUnavailablePlatformGuard(availability) != null;
 
+            if (gated)
+                sb.AppendLine("#pragma warning disable CA1416 // reached only where the Swift cascade's availability gate passed");
             sb.AppendLine($"{indent}case {idx}:");
             sb.AppendLine($"{indent}{{");
             // Per-case ownership pattern mirrors WrapperEmitter.Async.cs's typed-throws emit.
@@ -613,16 +623,9 @@ public static class ErrorRegistryHelperEmitter
             sb.AppendLine($"{indent}    {csharpQualifiedName} _typed;");
             sb.AppendLine($"{indent}    try");
             sb.AppendLine($"{indent}    {{");
-            sb.AppendLine($"{indent}        _typed = ({csharpQualifiedName})global::Swift.Runtime.InteropServices.SwiftMarshal.MarshalFromSwift<{csharpQualifiedName}>(errorPtr);");
+            sb.AppendLine($"{indent}        _typed = {PayloadMarshalExpression(shape, csharpQualifiedName, "errorPtr")};");
             sb.AppendLine($"{indent}    }}");
-            if (shape == CascadePayloadShape.ValueCopy)
-                sb.AppendLine($"{indent}    finally {{ if (errorPtr != IntPtr.Zero) SBW_Free(errorPtr); }}");
-            else if (shape == CascadePayloadShape.BufferOwnedBySafeHandle)
-                sb.AppendLine($"{indent}    catch {{ if (errorPtr != IntPtr.Zero) SBW_Free(errorPtr); throw; }}");
-            else if (shape == CascadePayloadShape.BufferCopiedNeedsVwtDestroy)
-                sb.AppendLine($"{indent}    finally {{ if (errorPtr != IntPtr.Zero) {{ global::Swift.Runtime.InteropServices.SwiftMarshal.DestroyWireBufferRetains<{csharpQualifiedName}>(errorPtr); SBW_Free(errorPtr); }} }}");
-            else // ClassPointerDirect
-                sb.AppendLine($"{indent}    catch {{ if (errorPtr != IntPtr.Zero) global::Swift.Runtime.Arc.Release(errorPtr); throw; }}");
+            sb.AppendLine($"{indent}    {PayloadCleanupClause(shape, csharpQualifiedName, "errorPtr", "SBW_Free")}");
             // The sync arm also hands the live error box to the exception, so a typed sync throw has
             // the same ErrorHandle parity — and the same release-exactly-once-on-finalization
             // ownership — as the untyped one. The async arm has no box to hand over: its wire
@@ -633,28 +636,31 @@ public static class ErrorRegistryHelperEmitter
                 sb.AppendLine($"{indent}    result = new global::Swift.Runtime.SwiftException<{csharpQualifiedName}>(_typed, errorMessage);");
             sb.AppendLine($"{indent}    break;");
             sb.AppendLine($"{indent}}}");
+            if (gated)
+                sb.AppendLine("#pragma warning restore CA1416");
         }
         return sb.ToString().TrimEnd();
     }
 
     /// <summary>
-    /// Layer 5 per-id buffer ownership selector. Mirrors
-    /// <c>typedErrorTransfersOwnershipAsync</c> in <see cref="WrapperEmitter"/>
-    /// so the cascade dispatcher stays semantically in lockstep with the
-    /// typed-throws path:
+    /// Layer 5 per-id buffer ownership selector, shared with the sync and async
+    /// typed-throws paths so the cascade dispatcher stays in lockstep with them:
     /// <list type="bullet">
-    ///   <item>Class types → <see cref="CascadePayloadShape.ClassPointerDirect"/>:
+    ///   <item>Class types → <see cref="ErrorPayloadShape.ClassPointerDirect"/>:
     ///         Swift's <c>NewFromPayload(handle)</c> for a generated class wrapper
     ///         expects the raw class pointer, not a buffer holding it. Class-shaped
     ///         errors hand a +1 retained class pointer over the wire instead of an
     ///         allocated value buffer.</item>
+    ///   <item>Platform Objective-C classes → <see cref="ErrorPayloadShape.ObjCObjectDirect"/>:
+    ///         the same +1 retained object, adopted by the platform binding's peer and
+    ///         released as an Objective-C object if marshalling fails.</item>
     ///   <item>Complex enums, non-frozen structs →
-    ///         <see cref="CascadePayloadShape.BufferOwnedBySafeHandle"/>: the
+    ///         <see cref="ErrorPayloadShape.BufferOwnedBySafeHandle"/>: the
     ///         generated <c>NewFromPayloadCore</c> wraps the supplied IntPtr in a
     ///         <c>SwiftSafeHandle</c>, so on successful marshal the SafeHandle owns
     ///         the wire buffer; freeing here would double-free with its finalizer.</item>
     ///   <item>Frozen-with-memory structs (<c>IsFrozenStructProjectedAsClass</c>) →
-    ///         <see cref="CascadePayloadShape.BufferCopiedNeedsVwtDestroy"/>: the
+    ///         <see cref="ErrorPayloadShape.BufferCopiedNeedsVwtDestroy"/>: the
     ///         frozen-struct <c>NewFromPayload</c> does an
     ///         <c>InitializeWithCopy</c> into a fresh <c>NativeMemory.Alloc</c>
     ///         buffer (owned by the constructed SafeHandle), leaving the original
@@ -662,7 +668,7 @@ public static class ErrorRegistryHelperEmitter
     ///         (VWT <c>Destroy</c>) and the carrier (<c>SBW_Free</c>) in
     ///         <c>finally</c>.</item>
     ///   <item>Everything else (simple enums, plain frozen structs) →
-    ///         <see cref="CascadePayloadShape.ValueCopy"/>: <c>MarshalFromSwift</c>
+    ///         <see cref="ErrorPayloadShape.ValueCopy"/>: <c>MarshalFromSwift</c>
     ///         reads bytes by value; the buffer is owned by us and freed in
     ///         <c>finally</c>.</item>
     /// </list>
@@ -670,31 +676,78 @@ public static class ErrorRegistryHelperEmitter
     /// <remarks>
     /// When <paramref name="typeDatabase"/> is null (legacy / unit-test callers
     /// that don't have a TypeDatabase), the answer defaults to
-    /// <see cref="CascadePayloadShape.ValueCopy"/>. Production callers always
+    /// <see cref="ErrorPayloadShape.ValueCopy"/>. Production callers always
     /// pass a non-null database; the null path is only reached by simple-enum
     /// unit fixtures whose marshal is genuinely value-copy.
     /// </remarks>
-    private static CascadePayloadShape ClassifyShape(string moduleQualifiedName, ITypeDatabase? typeDatabase)
+    private static ErrorPayloadShape ClassifyShape(string moduleQualifiedName, ITypeDatabase? typeDatabase)
     {
         if (typeDatabase is null)
-            return CascadePayloadShape.ValueCopy;
+            return ErrorPayloadShape.ValueCopy;
         var swiftTypeName = SwiftTypeName.FromModuleQualifiedName(moduleQualifiedName);
         if (!typeDatabase.TryGetTypeRecord(swiftTypeName, out var record))
-            return CascadePayloadShape.ValueCopy;
+            return ErrorPayloadShape.ValueCopy;
+        return ClassifyPayloadShape(record);
+    }
+
+    /// <summary>
+    /// The wire shape of an error payload of this type, shared by the cascade dispatcher and the
+    /// synchronous typed-throws extractor so the Swift side that fills the wire and the C# side
+    /// that releases it agree.
+    /// </summary>
+    internal static ErrorPayloadShape ClassifyPayloadShape(TypeRecord record)
+    {
         if (record.Kind == TypeRecordKind.Class)
-            return CascadePayloadShape.ClassPointerDirect;
+            return MarshallingHelpers.IsObjCBridged(record)
+                ? ErrorPayloadShape.ObjCObjectDirect
+                : ErrorPayloadShape.ClassPointerDirect;
         bool isFrozenStructAsClass = record.Kind == TypeRecordKind.Struct &&
             MarshallingHelpers.IsFrozenStructProjectedAsClass(record);
         if (isFrozenStructAsClass)
-            return CascadePayloadShape.BufferCopiedNeedsVwtDestroy;
+            return ErrorPayloadShape.BufferCopiedNeedsVwtDestroy;
         bool isComplexEnum = record.Kind == TypeRecordKind.Enum &&
             !record.Flags.HasFlag(TypeRecordFlags.SimpleEnum);
         bool isNonFrozenStruct = record.Kind == TypeRecordKind.Struct &&
             !MarshallingHelpers.IsTypeFrozen(record);
         if (isComplexEnum || isNonFrozenStruct)
-            return CascadePayloadShape.BufferOwnedBySafeHandle;
-        return CascadePayloadShape.ValueCopy;
+            return ErrorPayloadShape.BufferOwnedBySafeHandle;
+        return ErrorPayloadShape.ValueCopy;
     }
+
+    /// <summary>
+    /// The <c>catch</c> / <c>finally</c> clause that follows <c>MarshalFromSwift</c> of an error
+    /// payload, releasing exactly what the payload's shape left on the wire: a by-value buffer
+    /// always; an adopted buffer only when the marshal fails; a copied-from buffer's retains and
+    /// allocation always; a retained object only when the marshal fails.
+    /// </summary>
+    internal static string PayloadCleanupClause(ErrorPayloadShape shape, string csharpType, string pointer, string freeFunction)
+        => shape switch
+        {
+            ErrorPayloadShape.ValueCopy =>
+                $"finally {{ if ({pointer} != IntPtr.Zero) {freeFunction}({pointer}); }}",
+            ErrorPayloadShape.BufferOwnedBySafeHandle =>
+                $"catch {{ if ({pointer} != IntPtr.Zero) {freeFunction}({pointer}); throw; }}",
+            ErrorPayloadShape.BufferCopiedNeedsVwtDestroy =>
+                $"finally {{ if ({pointer} != IntPtr.Zero) {{ global::Swift.Runtime.InteropServices.SwiftMarshal.DestroyWireBufferRetains<{csharpType}>({pointer}); {freeFunction}({pointer}); }} }}",
+            ErrorPayloadShape.ObjCObjectDirect =>
+                $"catch {{ if ({pointer} != IntPtr.Zero) global::Swift.Runtime.Arc.UnknownObjectRelease({pointer}); throw; }}",
+            _ => // ClassPointerDirect
+                $"catch {{ if ({pointer} != IntPtr.Zero) global::Swift.Runtime.Arc.Release({pointer}); throw; }}",
+        };
+
+    /// <summary>
+    /// The expression that turns an error payload of this shape into its C# value. A platform
+    /// Objective-C object becomes the platform binding's own peer, adopting the retain; every other
+    /// shape goes through <c>MarshalFromSwift</c>.
+    /// </summary>
+    internal static string PayloadMarshalExpression(ErrorPayloadShape shape, string csharpType, string pointer)
+        => shape == ErrorPayloadShape.ObjCObjectDirect
+            ? $"global::Swift.Runtime.InteropServices.SwiftMarshal.ObjCNativeFromPayload<{csharpType}>({pointer}, owns: true)!"
+            : $"({csharpType})global::Swift.Runtime.InteropServices.SwiftMarshal.MarshalFromSwift<{csharpType}>({pointer})";
+
+    /// <summary>True when the payload is a retained object rather than a buffer: nothing to free.</summary>
+    internal static bool PayloadIsObject(ErrorPayloadShape shape)
+        => shape is ErrorPayloadShape.ClassPointerDirect or ErrorPayloadShape.ObjCObjectDirect;
 
     /// <summary>
     /// Maps a Swift module-qualified name (e.g. <c>StoreKit.SKError</c>) to its C#

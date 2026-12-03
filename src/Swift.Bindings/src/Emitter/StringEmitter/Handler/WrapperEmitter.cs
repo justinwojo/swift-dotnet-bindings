@@ -30,25 +30,9 @@ namespace BindingsGeneration
         private readonly bool useTypedErrorCallback;
         private readonly string? typedThrowsSwiftErrorType;  // e.g., "SwiftBindingsTestLib.ParseError"
         private readonly string? typedThrowsCSharpErrorType;  // e.g., "ParseError"
-        private readonly bool typedErrorTransfersOwnershipAsync; // true when MarshalFromSwift takes ownership of error buffer
-        // True when the typed error type is `IsFrozenStructProjectedAsClass` — frozen
-        // struct with reference-typed fields. The frozen-struct `NewFromPayload` does an
-        // `InitializeWithCopy` into a fresh `NativeMemory.Alloc` buffer (owned by the
-        // SafeHandle), leaving the wire carrier with `+1` retains on its heap fields.
-        // The cleanup must run a VWT `Destroy` on the wire buffer (release the retains)
-        // before `SBW_Free` (release the carrier). Mutually exclusive with the other
-        // typed-error shapes — this flag implies `typedErrorTransfersOwnershipAsync`
-        // should NOT be set, since the SafeHandle owns the COPY, not the wire carrier.
-        private readonly bool typedErrorRequiresVwtDestroyAsync;
-        // True when the typed error type is a Swift class. Mirrors the cascade
-        // dispatcher's `CascadePayloadShape.ClassPointerDirect`: the wire is a +1
-        // retained class pointer (no carrier buffer) — Swift emits
-        // `Unmanaged.passRetained(error as! T as AnyObject).toOpaque()`, and C#'s
-        // `MarshalFromSwift<T>` constructs the SwiftObject taking ownership of the
-        // retain. There is nothing to `SBW_Free` (no buffer); on marshal failure C#
-        // calls `Arc.Release(errorPtr)` to balance the retain. Mutually exclusive
-        // with the other typed-error shapes.
-        private readonly bool typedErrorIsClassDirectAsync;
+        // What the async typed-error callback carries, and so what C# releases after marshalling
+        // it: the same per-shape contract as the cascade dispatcher and the sync extractor.
+        private readonly ErrorRegistryHelperEmitter.ErrorPayloadShape typedErrorShapeAsync;
         // Plain-throws → typed-exception cascade: true when this is a plain-throws
         // async method (Throws but not HasTypedThrows) AND the module has registered error
         // types via ErrorEnumRegistryEmitter. Drives the 6-param cascade-dispatch wire format.
@@ -248,29 +232,8 @@ namespace BindingsGeneration
                     typedThrowsCSharpErrorType = errorTypeRecord.CSharpTypeName.FullyQualifiedName;
                     useTypedErrorCallback = true;
 
-                    // Per-shape ownership: parallels the cascade dispatcher's
-                    // `CascadePayloadShape` selector in <see cref="ErrorRegistryHelperEmitter"/>.
-                    // Four mutually-exclusive shapes:
-                    //   - frozen-with-memory struct → VWT `Destroy` + `SBW_Free` in finally
-                    //     (the generated frozen-struct `NewFromPayload` copies into a fresh
-                    //     buffer, leaving the wire carrier with +1 retains on heap fields).
-                    //   - class error → `Arc.Release` on marshal failure; no buffer at all
-                    //     (Swift hands a +1 retained class pointer; C#'s `NewFromPayload`
-                    //     takes ownership of the retain on success).
-                    //   - complex enum / non-frozen struct → `SBW_Free` only on marshal
-                    //     failure (success transfers buffer ownership to the SafeHandle).
-                    //   - simple enum / plain frozen struct → `SBW_Free` in finally
-                    //     (marshal copies bytes by value).
-                    bool isComplexEnum = errorTypeRecord.Kind == TypeRecordKind.Enum &&
-                        !errorTypeRecord.Flags.HasFlag(TypeRecordFlags.SimpleEnum);
-                    bool isNonFrozenStruct = errorTypeRecord.Kind == TypeRecordKind.Struct &&
-                        !MarshallingHelpers.IsTypeFrozen(errorTypeRecord);
-                    bool isFrozenStructAsClass = errorTypeRecord.Kind == TypeRecordKind.Struct &&
-                        MarshallingHelpers.IsFrozenStructProjectedAsClass(errorTypeRecord);
-                    bool isClassError = errorTypeRecord.Kind == TypeRecordKind.Class;
-                    typedErrorRequiresVwtDestroyAsync = isFrozenStructAsClass;
-                    typedErrorIsClassDirectAsync = isClassError;
-                    typedErrorTransfersOwnershipAsync = isComplexEnum || isNonFrozenStruct;
+                    // Per-shape ownership, shared with the cascade dispatcher.
+                    typedErrorShapeAsync = ErrorRegistryHelperEmitter.ClassifyPayloadShape(errorTypeRecord);
                 }
             }
 
@@ -313,9 +276,7 @@ namespace BindingsGeneration
                 useTypedErrorCallback,
                 typedThrowsSwiftErrorType,
                 typedThrowsCSharpErrorType,
-                typedErrorTransfersOwnershipAsync,
-                typedErrorRequiresVwtDestroyAsync,
-                typedErrorIsClassDirectAsync,
+                typedErrorShapeAsync,
                 _emissionContext,
                 this);
 
@@ -1820,8 +1781,14 @@ namespace BindingsGeneration
         {
             if (_syncPlan.SwiftError?.SwiftErrorTypeName == null) return;
             var moduleName = _env.MethodDecl.ModuleDecl?.Name ?? "";
+            var isClassError = _env.MethodDecl.ThrownErrorType is { } thrown
+                && _env.TypeDatabase.TryGetTypeRecord(thrown, out var errorRecord)
+                && ErrorRegistryHelperEmitter.PayloadIsObject(ErrorRegistryHelperEmitter.ClassifyPayloadShape(errorRecord));
             ErrorDescriptionEmitter.EmitTypedErrorExtractorIfNeeded(
-                swiftWriter, moduleName, _syncPlan.SwiftError.SwiftErrorTypeName, _emissionContext);
+                swiftWriter, moduleName, _syncPlan.SwiftError.SwiftErrorTypeName, _emissionContext,
+                ErrorDescriptionEmitter.TypedErrorExtractorAvailability(
+                    _syncPlan.SwiftError.SwiftErrorTypeName, _env.MethodDecl, _env.ParentDecl, _env.TypeDatabase),
+                isClassError);
         }
 
         /// <summary>

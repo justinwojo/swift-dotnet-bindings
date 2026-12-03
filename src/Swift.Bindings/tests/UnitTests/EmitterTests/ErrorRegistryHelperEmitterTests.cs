@@ -215,6 +215,38 @@ public class ErrorRegistryHelperEmitterTests
         Assert.Null(ErrorRegistryHelperEmitter.GetSyncDispatchHelperReference(null, new ModuleEmissionContext()));
     }
 
+    [Fact]
+    public void EmitCSharpRegistry_FlooredErrorType_ItsCasesAloneAreExemptFromThePlatformAnalyzer()
+    {
+        // A floored error type carries [SupportedOSPlatform] in C#, so naming it in the dispatcher
+        // draws CA1416, an error in a consumer that treats warnings as errors. Swift produces the
+        // id only inside its #available gate, so both dispatchers' cases for it are exempt; an
+        // unfloored type's cases keep the analyzer, as do a deprecated type's, which Swift does
+        // not gate.
+        var ctx = new ModuleEmissionContext();
+        ctx.ResolvedNamespace = "TestModule";
+        ctx.RegisterErrorTypeId("TestModule.FlooredError",
+            new[] { new AvailabilityAnnotation("iOS", "17.0", null, null, false, false, null, null) });
+        ctx.RegisterErrorTypeId("TestModule.PlainError");
+        ctx.RegisterErrorTypeId("TestModule.DeprecatedError",
+            new[] { new AvailabilityAnnotation("iOS", null, "16.0", null, false, false, null, null) });
+
+        var output = EmitCSharpRegistry(ctx, moduleName: "TestModule", wrapperLib: "TestWrapper");
+
+        var exempt = System.Text.RegularExpressions.Regex.Matches(
+            output, @"#pragma warning disable CA1416[^\n]*\n(?<body>.*?)#pragma warning restore CA1416",
+            System.Text.RegularExpressions.RegexOptions.Singleline);
+        Assert.Equal(2, exempt.Count); // the async and the sync dispatcher
+        Assert.All(exempt, m =>
+        {
+            Assert.Contains("global::TestModule.FlooredError", m.Groups["body"].Value);
+            Assert.DoesNotContain("global::TestModule.PlainError", m.Groups["body"].Value);
+            Assert.DoesNotContain("global::TestModule.DeprecatedError", m.Groups["body"].Value);
+        });
+        Assert.Contains("global::TestModule.PlainError", output);
+        Assert.Contains("global::TestModule.DeprecatedError", output);
+    }
+
     private static string EmitCSharpRegistry(ModuleEmissionContext ctx, string moduleName, string wrapperLib)
     {
         var output = new StringWriter();

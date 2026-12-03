@@ -33,22 +33,27 @@ public struct ZeroWitnessParamPoint {
 }
 
 /// Class instance whose lifetime is observable from C#: a boxed reference the caller fails to
-/// release keeps it alive, and one released twice crashes.
+/// release keeps it alive, and one released twice crashes. The count is lock-guarded because an
+/// async member's task can drop its reference on a cooperative-pool thread.
 public final class ZeroWitnessParamToken {
-    private static var live: Int32 = 0
+    nonisolated(unsafe) private static var live: Int32 = 0
+    private static let lock = NSLock()
 
     public let identifier: Int32
 
     public init(identifier: Int32) {
         self.identifier = identifier
-        Self.live += 1
+        Self.lock.lock(); Self.live += 1; Self.lock.unlock()
     }
 
     deinit {
-        Self.live -= 1
+        Self.lock.lock(); Self.live -= 1; Self.lock.unlock()
     }
 
-    public static var liveCount: Int32 { live }
+    public static var liveCount: Int32 {
+        lock.lock(); defer { lock.unlock() }
+        return live
+    }
 }
 
 extension ZeroWitnessParamToken: CustomStringConvertible {

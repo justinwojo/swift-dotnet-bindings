@@ -46,21 +46,10 @@ namespace BindingsGeneration
         private readonly bool _useTypedErrorCallback;
         private readonly string? _typedThrowsSwiftErrorType;
         private readonly string? _typedThrowsCSharpErrorType;
-        private readonly bool _typedErrorTransfersOwnershipAsync;
-        // Frozen-with-memory parity flag: true when the typed error type is
-        // `IsFrozenStructProjectedAsClass`. The cleanup needs VWT `Destroy` + `SBW_Free`
-        // because the frozen-struct `NewFromPayload` copies into a fresh `NativeMemory`
-        // buffer and leaves the wire carrier holding +1 retains. Mutually exclusive with
-        // `_typedErrorTransfersOwnershipAsync` — the other ownership-transfer shapes
-        // hand the wire buffer to the SafeHandle directly.
-        private readonly bool _typedErrorRequiresVwtDestroyAsync;
-        // Class-direct parity flag: true when the typed error type is a Swift class.
-        // Wire is a +1 retained class pointer (no carrier buffer); on success C#'s
-        // `MarshalFromSwift<T>` constructs the SwiftObject taking ownership of the
-        // retain, on marshal failure C# calls `Arc.Release(errorPtr)` to balance it.
-        // Mutually exclusive with `_typedErrorTransfersOwnershipAsync` and
-        // `_typedErrorRequiresVwtDestroyAsync` — there's no buffer to `SBW_Free`.
-        private readonly bool _typedErrorIsClassDirectAsync;
+        // What the typed-error callback carries (see ErrorRegistryHelperEmitter.ErrorPayloadShape).
+        private readonly ErrorRegistryHelperEmitter.ErrorPayloadShape _typedErrorShapeAsync;
+        // A retained object rather than a buffer: nothing for C# to free.
+        private bool TypedErrorIsObjectAsync => ErrorRegistryHelperEmitter.PayloadIsObject(_typedErrorShapeAsync);
         private readonly ModuleEmissionContext _emissionContext;
         private readonly IAsyncTupleHelpers _tupleHelpers;
 
@@ -77,9 +66,7 @@ namespace BindingsGeneration
             bool useTypedErrorCallback,
             string? typedThrowsSwiftErrorType,
             string? typedThrowsCSharpErrorType,
-            bool typedErrorTransfersOwnershipAsync,
-            bool typedErrorRequiresVwtDestroyAsync,
-            bool typedErrorIsClassDirectAsync,
+            ErrorRegistryHelperEmitter.ErrorPayloadShape typedErrorShapeAsync,
             ModuleEmissionContext emissionContext,
             IAsyncTupleHelpers tupleHelpers)
         {
@@ -89,9 +76,7 @@ namespace BindingsGeneration
             _useTypedErrorCallback = useTypedErrorCallback;
             _typedThrowsSwiftErrorType = typedThrowsSwiftErrorType;
             _typedThrowsCSharpErrorType = typedThrowsCSharpErrorType;
-            _typedErrorTransfersOwnershipAsync = typedErrorTransfersOwnershipAsync;
-            _typedErrorRequiresVwtDestroyAsync = typedErrorRequiresVwtDestroyAsync;
-            _typedErrorIsClassDirectAsync = typedErrorIsClassDirectAsync;
+            _typedErrorShapeAsync = typedErrorShapeAsync;
             _emissionContext = emissionContext;
             _tupleHelpers = tupleHelpers;
 
@@ -1676,7 +1661,7 @@ namespace BindingsGeneration
             // SBW_Free runs inside the dispatcher helper's `finally` so no extra free here.
             // Class-direct typed throws emit nil errorPtr on cancellation (no buffer / no
             // retain) so there's nothing to clean up — skip the SBW_Free call.
-            var freeErrorInCancellation = (_useTypedErrorCallback && !_typedErrorIsClassDirectAsync)
+            var freeErrorInCancellation = (_useTypedErrorCallback && !TypedErrorIsObjectAsync)
                 ? "\n                                        if (errorPtr != IntPtr.Zero) SBW_Free(errorPtr);"
                 : "";
             var cancellationBlock = $$"""
@@ -1700,37 +1685,11 @@ namespace BindingsGeneration
 
             if (_useTypedErrorCallback)
             {
-                // Per-shape cleanup mirrors the cascade dispatcher's `CascadePayloadShape`
-                // selector in <see cref="ErrorRegistryHelperEmitter"/>:
-                //
-                // - frozen-with-memory struct (`_typedErrorRequiresVwtDestroyAsync`):
-                //   `NewFromPayload` copies into a fresh buffer, so the wire carrier still
-                //   holds +1 retains. `finally { VWT-destroy + SBW_Free }` to release both
-                //   the retains and the carrier on every successful marshal.
-                //
-                // - class error (`_typedErrorIsClassDirectAsync`): wire is a +1 retained
-                //   class pointer (no carrier buffer). `MarshalFromSwift<T>` constructs a
-                //   SwiftObject taking ownership of the retain on success. On marshal
-                //   failure C# calls `Arc.Release` to balance the retain — never `SBW_Free`
-                //   (no allocation to free, and the symbol isn't even imported for this
-                //   shape; see freePInvokeDecl below).
-                //
-                // - complex enum / non-frozen struct (`_typedErrorTransfersOwnershipAsync`):
-                //   `NewFromPayload` wraps the wire buffer directly into the SafeHandle, so
-                //   the SafeHandle's release path runs the destroy. Free only on marshal
-                //   failure to avoid double-free with the SafeHandle's finalizer.
-                //
-                // - simple enum / plain frozen struct: marshal copies bytes by value; the
-                //   buffer is owned by us. Free in `finally`.
-                string asyncErrorFreeBlock;
-                if (_typedErrorRequiresVwtDestroyAsync)
-                    asyncErrorFreeBlock = $"finally {{ if (errorPtr != IntPtr.Zero) {{ global::Swift.Runtime.InteropServices.SwiftMarshal.DestroyWireBufferRetains<{_typedThrowsCSharpErrorType}>(errorPtr); SBW_Free(errorPtr); }} }}";
-                else if (_typedErrorIsClassDirectAsync)
-                    asyncErrorFreeBlock = "catch { if (errorPtr != IntPtr.Zero) global::Swift.Runtime.Arc.Release(errorPtr); throw; }";
-                else if (_typedErrorTransfersOwnershipAsync)
-                    asyncErrorFreeBlock = "catch { SBW_Free(errorPtr); throw; }";
-                else
-                    asyncErrorFreeBlock = "finally { SBW_Free(errorPtr); }";
+                // Per-shape marshal and cleanup, shared with the cascade dispatcher.
+                var asyncErrorMarshal = ErrorRegistryHelperEmitter.PayloadMarshalExpression(
+                    _typedErrorShapeAsync, _typedThrowsCSharpErrorType!, "errorPtr");
+                var asyncErrorFreeBlock = ErrorRegistryHelperEmitter.PayloadCleanupClause(
+                    _typedErrorShapeAsync, _typedThrowsCSharpErrorType!, "errorPtr", "SBW_Free");
                 // The typed wire may carry no payload when Swift's dynamic error
                 // does not match the declared refinement. Never unmarshal a nil pointer.
                 var createTypedOrUntypedException = $$"""
@@ -1745,7 +1704,7 @@ namespace BindingsGeneration
                         {{_typedThrowsCSharpErrorType}} typedError;
                         try
                         {
-                            typedError = ({{_typedThrowsCSharpErrorType}})SwiftMarshal.MarshalFromSwift<{{_typedThrowsCSharpErrorType}}>(errorPtr);
+                            typedError = {{asyncErrorMarshal}};
                         }
                         {{asyncErrorFreeBlock}}
                         exception = new SwiftException<{{_typedThrowsCSharpErrorType}}>(typedError, errorMessage);
@@ -1816,7 +1775,7 @@ namespace BindingsGeneration
             // declaration so the helper class doesn't import an unused symbol. Other
             // typed-throws shapes still need it. Cascade frees inside the per-module helper;
             // untyped never allocates payload memory.
-            var freePInvokeDecl = (_useTypedErrorCallback && !_typedErrorIsClassDirectAsync)
+            var freePInvokeDecl = (_useTypedErrorCallback && !TypedErrorIsObjectAsync)
                 ? GetFreePInvokeDeclIfNeeded()
                 : "";
             const string delegateParams = "IntPtr, nint, IntPtr, int, IntPtr, int, void";

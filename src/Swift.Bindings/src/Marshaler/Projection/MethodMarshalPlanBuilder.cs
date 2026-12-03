@@ -1572,33 +1572,15 @@ internal class MethodMarshalPlanBuilder
         string? syncTypedErrorType = null;
         string? swiftErrorTypeName = null;
         string? typedErrorSafeSuffix = null;
-        // Determine if the typed error type transfers ownership to SafeHandle during MarshalFromSwift.
-        // Complex enums and non-frozen structs are projected as C# classes — MarshalFromSwift
-        // creates a SafeHandle wrapping the buffer pointer, taking ownership. SBW_Free must NOT
-        // be called afterward (double-free → SIGSEGV on GC finalizer thread).
-        bool typedErrorTransfersOwnership = false;
+        // What the extractor leaves on the wire, and so what C# releases after marshalling it.
+        var typedErrorShape = ErrorRegistryHelperEmitter.ErrorPayloadShape.ValueCopy;
         if (_env.MethodDecl.HasTypedThrows &&
             _env.TypeDatabase.TryGetTypeRecord(_env.MethodDecl.ThrownErrorType!, out var syncErrorTypeRecord))
         {
             syncTypedErrorType = syncErrorTypeRecord.CSharpTypeName.FullyQualifiedName;
             swiftErrorTypeName = _env.MethodDecl.ThrownErrorType!.ToString();
             typedErrorSafeSuffix = ErrorDescriptionEmitter.MakeSafeSymbolSuffix(swiftErrorTypeName);
-
-            // MarshalFromSwift<T> takes ownership of the buffer for any type projected as a
-            // C# class (SafeHandle wraps the pointer). This includes:
-            // - Complex enums (non-SimpleEnum) → EnumSafeHandle
-            // - Non-frozen structs → ClassWithOpaquePayload / SafeHandle
-            // - Frozen structs with RequiresMemoryManagement → FrozenStructProjectedAsClass / SafeHandle
-            // - Swift classes → SwiftClassHandle
-            // For these, SBW_Free must NOT be called (double-free when SafeHandle finalizes).
-            bool isComplexEnum = syncErrorTypeRecord.Kind == TypeRecordKind.Enum &&
-                !syncErrorTypeRecord.Flags.HasFlag(TypeRecordFlags.SimpleEnum);
-            bool isNonFrozenStruct = syncErrorTypeRecord.Kind == TypeRecordKind.Struct &&
-                !MarshallingHelpers.IsTypeFrozen(syncErrorTypeRecord);
-            bool isFrozenStructAsClass = syncErrorTypeRecord.Kind == TypeRecordKind.Struct &&
-                MarshallingHelpers.IsFrozenStructProjectedAsClass(syncErrorTypeRecord);
-            bool isClass = syncErrorTypeRecord.Kind == TypeRecordKind.Class;
-            typedErrorTransfersOwnership = isComplexEnum || isNonFrozenStruct || isFrozenStructAsClass || isClass;
+            typedErrorShape = ErrorRegistryHelperEmitter.ClassifyPayloadShape(syncErrorTypeRecord);
         }
 
         // When inside a generic type, error helper P/Invokes are in the PInvoke helper class.
@@ -1613,41 +1595,26 @@ internal class MethodMarshalPlanBuilder
         string errorCheckCode;
         if (syncTypedErrorType != null)
         {
+            // The throw stays outside the try so rethrowing the SwiftException cannot reach a
+            // catch clause that releases the payload the exception now owns.
+            var typedErrorMarshal = ErrorRegistryHelperEmitter.PayloadMarshalExpression(
+                typedErrorShape, syncTypedErrorType, "_typedErrorPtr");
+            var typedErrorCleanup = ErrorRegistryHelperEmitter.PayloadCleanupClause(
+                typedErrorShape, syncTypedErrorType, "_typedErrorPtr", $"{hp}SBW_Free");
+            var typedErrorBlock = $$"""
+                    {
+                            {{syncTypedErrorType}} _typedError;
+                            try
+                            {
+                                _typedError = {{typedErrorMarshal}};
+                            }
+                            {{typedErrorCleanup}}
+                            throw new SwiftException<{{syncTypedErrorType}}>(_typedError, _errorMessage);
+                        }
+            """;
             if (usesExplicitErrorPointer)
             {
-                // C2: Typed throws via @_cdecl out-pointer
-                // For complex enums/non-frozen structs, MarshalFromSwift takes ownership of the buffer
-                // (SafeHandle wraps the pointer). Only free on exception to avoid double-free on GC.
-                // IMPORTANT: The throw must be OUTSIDE the try-catch so that re-throwing the
-                // SwiftException doesn't trigger the catch handler that frees the buffer.
-                string typedErrorBlock;
-                if (typedErrorTransfersOwnership)
-                {
-                    typedErrorBlock = $$"""
-                            {
-                                    {{syncTypedErrorType}} _typedError;
-                                    try
-                                    {
-                                        _typedError = ({{syncTypedErrorType}})SwiftMarshal.MarshalFromSwift<{{syncTypedErrorType}}>(_typedErrorPtr);
-                                    }
-                                    catch { {{hp}}SBW_Free(_typedErrorPtr); throw; }
-                                    throw new SwiftException<{{syncTypedErrorType}}>(_typedError, _errorMessage);
-                                }
-                    """;
-                }
-                else
-                {
-                    typedErrorBlock = $$"""
-                            {
-                                    try
-                                    {
-                                        var _typedError = ({{syncTypedErrorType}})SwiftMarshal.MarshalFromSwift<{{syncTypedErrorType}}>(_typedErrorPtr);
-                                        throw new SwiftException<{{syncTypedErrorType}}>(_typedError, _errorMessage);
-                                    }
-                                    finally { {{hp}}SBW_Free(_typedErrorPtr); }
-                                }
-                    """;
-                }
+                // C2: Typed throws via @_cdecl out-pointer.
                 errorCheckCode = $$"""
                     if (errorPtr != IntPtr.Zero)
                     {
@@ -1670,38 +1637,6 @@ internal class MethodMarshalPlanBuilder
             else
             {
                 // C2: Typed throws — extract error value with nil-check fallback.
-                // SBW_ReleaseError is in the outermost finally, guaranteeing exactly-once release.
-                // For complex enums/non-frozen structs, MarshalFromSwift takes ownership of the buffer.
-                // IMPORTANT: The throw must be OUTSIDE the try-catch so that re-throwing the
-                // SwiftException doesn't trigger the catch handler that frees the buffer.
-                string typedErrorBlock2;
-                if (typedErrorTransfersOwnership)
-                {
-                    typedErrorBlock2 = $$"""
-                            {
-                                    {{syncTypedErrorType}} _typedError;
-                                    try
-                                    {
-                                        _typedError = ({{syncTypedErrorType}})SwiftMarshal.MarshalFromSwift<{{syncTypedErrorType}}>(_typedErrorPtr);
-                                    }
-                                    catch { {{hp}}SBW_Free(_typedErrorPtr); throw; }
-                                    throw new SwiftException<{{syncTypedErrorType}}>(_typedError, _errorMessage);
-                                }
-                    """;
-                }
-                else
-                {
-                    typedErrorBlock2 = $$"""
-                            {
-                                    try
-                                    {
-                                        var _typedError = ({{syncTypedErrorType}})SwiftMarshal.MarshalFromSwift<{{syncTypedErrorType}}>(_typedErrorPtr);
-                                        throw new SwiftException<{{syncTypedErrorType}}>(_typedError, _errorMessage);
-                                    }
-                                    finally { {{hp}}SBW_Free(_typedErrorPtr); }
-                                }
-                    """;
-                }
                 errorCheckCode = $$"""
                     if (swiftError.Value != null)
                     {
@@ -1712,7 +1647,7 @@ internal class MethodMarshalPlanBuilder
                             _errorMessage = SwiftMarshal.ReadErrorDescription({{hp}}SBW_GetErrorDescription(_errorPtr));
                             var _typedErrorPtr = {{hp}}SBW_ExtractTypedError_{{typedErrorSafeSuffix}}(_errorPtr);
                             if (_typedErrorPtr != IntPtr.Zero)
-                            {{typedErrorBlock2}}
+                            {{typedErrorBlock}}
                             throw new SwiftException(_errorMessage);
                         }
                         finally
