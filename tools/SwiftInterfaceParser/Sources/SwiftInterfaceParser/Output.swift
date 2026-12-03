@@ -116,7 +116,12 @@ import Foundation
 // kept). The isolation keys also cover subscripts and module-level variables, and a `nonisolated`
 // free function enters `nonisolatedMembers`. A v21 host leaves such a member unplaced, so a plain
 // overload beside an isolated `inout` namesake binds async, and an isolated subscript binds sync.
-let kSchemaVersion = 22
+// v23: `openDeclarations` records each class and class member declared `open`. The ABI descriptor's
+// `isOpen` marks plain `public` members of an open class too in some builds, and a consumer that
+// trusts it overrides members swiftc refuses to let another module override. A v22 host emits no
+// such key, so the consumer would read every member as not open and bridge nothing; pinning the
+// version makes the stale host fail fast instead.
+let kSchemaVersion = 23
 
 /// Top-level JSON document. Mirrors the .NET-side `InterfaceFactsJson` contract.
 ///
@@ -165,6 +170,9 @@ struct Facts: Encodable {
 
     // Initializers declared `init!`, keyed like typed throws.
     var implicitlyUnwrappedInitializers: [String]?
+
+    // Classes and class members declared `open`, keyed by owner path (see OpenDeclarationsWalker).
+    var openDeclarations: [String]?
 
     // Type & member collection.
     var publicTypeNames: [String]?

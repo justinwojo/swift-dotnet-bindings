@@ -989,7 +989,8 @@ namespace BindingsGeneration
                         extensionDefaultsIndex = new ProtocolExtensionDefaultsIndex(extensionMethods, decl.Protocols);
                         emissionContext.ExtensionDefaultsIndex = extensionDefaultsIndex;
 
-                        ProtocolExtensionEmitter.InjectExtensionMethods(decl, extensionMethods, typeDatabase, logger, emissionContext);
+                        ProtocolExtensionEmitter.InjectExtensionMethods(decl, extensionMethods, typeDatabase, logger, emissionContext,
+                            facts.AvailabilityAnnotations);
                     }
                 }
 
@@ -3282,9 +3283,9 @@ namespace BindingsGeneration
         }
 
         /// <summary>
-        /// The availability a dependency's declarations carry, read from its <c>.swiftinterface</c>
-        /// (<see cref="FrameworkDependencyInfo.SwiftInterfacePath"/>), with every other interface
-        /// fact empty (<see cref="SwiftInterfaceFacts.AvailabilityOnly"/>); empty when the slice
+        /// The availability and openness a dependency's declarations carry, read from its
+        /// <c>.swiftinterface</c> (<see cref="FrameworkDependencyInfo.SwiftInterfacePath"/>), with every
+        /// other interface fact empty (<see cref="SwiftInterfaceFacts.ForDependencyRead"/>); empty when the slice
         /// ships no interface. The ABI JSON records no availability, so without this a dependency
         /// read from its xcframework alone has no floors: a dependency enum's case added in a later
         /// OS gets no managed refusal in the bound module (<see cref="SimpleEnumCaseFloors"/>), and
@@ -3298,7 +3299,7 @@ namespace BindingsGeneration
         {
             if (string.IsNullOrWhiteSpace(dep.SwiftInterfacePath) || !File.Exists(dep.SwiftInterfacePath))
                 return SwiftInterfaceFacts.Empty;
-            return interfaceFactsAggregator().Aggregate(dep.SwiftInterfacePath, logger).AvailabilityOnly();
+            return interfaceFactsAggregator().Aggregate(dep.SwiftInterfacePath, logger).ForDependencyRead();
         }
 
         /// <summary>

@@ -66,8 +66,20 @@ internal static class ClassOverrideBridgeEmitter
             EmitSwiftBridge(swiftWriter, plan, plans, module);
 
         foreach (var plan in plans.Values)
+        {
+            using var scope = csWriter.BeginFragment(FragmentOwners.ForDeclId(ClassOverrideBridge.BridgeUnit(plan.Class)));
             EmitCSharpPart(csWriter, plan, plans, typeDatabase, library, module, emissionContext.NativeIntConstructorForwarders);
+        }
     }
+
+    /// <summary>
+    /// Opens the Swift fragment of a recovery unit of the bridge: a class's bridge
+    /// (<see cref="ClassOverrideBridge.BridgeUnit"/>) or one slot (<see cref="ClassOverrideBridge.SlotUnit"/>).
+    /// A wrapper that fails to compile in it withdraws that unit alone on the next attempt, and the
+    /// members it dispatched bind forward-only.
+    /// </summary>
+    private static BufferedSourceWriter.FragmentScope Owned(SwiftWriter w, DeclId unit) =>
+        w.BeginFragment(FragmentOwners.ForDeclId(unit, ArtifactRole.SwiftWrapper));
 
     private static Dictionary<ClassDecl, ClassPlan> BuildPlans(IReadOnlyList<ClassOverrideHook> hooks, ITypeDatabase typeDatabase)
     {
@@ -389,19 +401,24 @@ internal static class ClassOverrideBridgeEmitter
             return;
         var c = plan.Class;
         var proto = SuperProtocol(c);
-        w.WriteLine();
-        EmitAvailability(w, c.AvailabilityAnnotations, c.ParentDecl);
-        w.WriteLine($"protocol {proto}: Swift.AnyObject {{");
-        foreach (var (method, _) in plan.MethodHooks)
+        using (Owned(w, ClassOverrideBridge.BridgeUnit(c)))
         {
-            w.Write("    ");
-            EmitAvailabilityInline(w, method.AvailabilityAnnotations);
-            w.WriteLine($"func {SuperRequirement(c, method)}({SwiftRequirementParams(method)}){SwiftReturnClause(method)}");
+            w.WriteLine();
+            EmitAvailability(w, c.AvailabilityAnnotations, c.ParentDecl);
+            w.WriteLine($"protocol {proto}: Swift.AnyObject {{");
+            foreach (var (method, _) in plan.MethodHooks)
+            {
+                using var slot = Owned(w, ClassOverrideBridge.SlotUnit(method));
+                w.Write("    ");
+                EmitAvailabilityInline(w, method.AvailabilityAnnotations);
+                w.WriteLine($"func {SuperRequirement(c, method)}({SwiftRequirementParams(method)}){SwiftReturnClause(method)}");
+            }
+            w.WriteLine("}");
         }
-        w.WriteLine("}");
 
         foreach (var (method, _) in plan.MethodHooks)
         {
+            using var slot = Owned(w, ClassOverrideBridge.SlotUnit(method));
             if (plan.Exports.TryGetValue(method, out var export))
             {
                 WriteSwiftText(w, export.SwiftText);
@@ -444,6 +461,7 @@ internal static class ClassOverrideBridgeEmitter
         var conformances = new List<string> { c.SwiftTypeName.ModuleQualifiedName, BridgeProtocol(module) };
         conformances.AddRange(plan.SuperProtocols.Select(SuperProtocol));
 
+        using var bridgeScope = Owned(w, ClassOverrideBridge.BridgeUnit(c));
         w.WriteLine();
         w.WriteLine($"nonisolated(unsafe) private var {table}: Swift.UnsafeMutablePointer<Swift.UnsafeRawPointer?>? = nil");
         w.WriteLine();
@@ -472,6 +490,7 @@ internal static class ClassOverrideBridgeEmitter
                     continue;
                 var setter = plan.BridgeSlots.FindIndex(slot => Accessor(slot.Method) is { IsSetter: true } a && ReferenceEquals(a.Property, accessor.Property));
                 var type = Result(m)!;
+                using var propertySlot = Owned(w, ClassOverrideBridge.SlotUnit(m));
                 w.WriteLine();
                 EmitAvailability(w, m.AvailabilityAnnotations, null);
                 w.WriteLine($"override var {SwiftPropertyName(accessor)}: {type.SwiftType} {{");
@@ -495,6 +514,7 @@ internal static class ClassOverrideBridgeEmitter
                 continue;
             }
 
+            using var methodSlot = Owned(w, ClassOverrideBridge.SlotUnit(m));
             w.WriteLine();
             EmitAvailability(w, m.AvailabilityAnnotations, null);
             w.WriteLine($"override func {SwiftMemberName(m)}({SwiftDeclParams(m)}){SwiftReturnClause(m)} {{");
@@ -508,6 +528,7 @@ internal static class ClassOverrideBridgeEmitter
         {
             foreach (var (m, _) in plans[declaring].MethodHooks)
             {
+                using var superSlot = Owned(w, ClassOverrideBridge.SlotUnit(m));
                 w.WriteLine();
                 EmitAvailability(w, m.AvailabilityAnnotations, null);
                 w.WriteLine($"func {SuperRequirement(declaring, m)}({SwiftRequirementParams(m)}){SwiftReturnClause(m)} {{");

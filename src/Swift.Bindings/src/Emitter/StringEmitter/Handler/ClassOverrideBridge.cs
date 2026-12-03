@@ -246,7 +246,43 @@ internal static class ClassOverrideBridge
                 return false;
         }
         // A superclass the parser could not resolve leaves the chain unknown.
-        return classDecl.SuperclassUsr == null || classDecl.ResolvedSuperclass != null;
+        if (classDecl.SuperclassUsr != null && classDecl.ResolvedSuperclass == null)
+            return false;
+        return !IsWithdrawn(BridgeUnit(classDecl), classDecl, classDecl.ParentDecl);
+    }
+
+    /// <summary>
+    /// The recovery unit of <paramref name="classDecl"/>'s bridge subclass: its shell, its table, its
+    /// install and allocation exports, the C# dispatch part, and the protocol its super exports
+    /// reach Swift's implementations through.
+    /// </summary>
+    internal static DeclId BridgeUnit(ClassDecl classDecl) =>
+        DeclIdFactory.ForOverrideBridge(DeclIdFactory.ForType(classDecl));
+
+    /// <summary>
+    /// The recovery unit of the slot <paramref name="method"/> belongs to: the override and the super
+    /// export of a method, or of the property an accessor belongs to (Swift overrides a property as
+    /// a whole).
+    /// </summary>
+    internal static DeclId SlotUnit(MethodDecl method) =>
+        DeclIdFactory.ForOverrideBridge(GetSignature(method).Accessor is { } accessor
+            ? DeclIdFactory.ForProperty(accessor.Property)
+            : DeclIdFactory.ForMethod(method));
+
+    /// <summary>
+    /// True when an earlier attempt at this module withdrew <paramref name="unit"/> because the
+    /// wrapper failed to compile in its text, recording the skip row that says so. The declaration
+    /// itself still binds: only its C# override dispatch is gone, so a C# override of it is not
+    /// reached from Swift (SB1004 says so where one is declared).
+    /// </summary>
+    private static bool IsWithdrawn(DeclId unit, BaseDecl declaration, BaseDecl? parent)
+    {
+        if (!EmitterFaultGate.IsDenied(unit, out var details))
+            return false;
+        ReportCollector.RecordMemberSkipped(unit, parent ?? declaration.ParentDecl, SkipReason.EmitterFault,
+            // The recovery details lead, as on every withdrawal row: they name the compile plane.
+            $"{details} Its C# override dispatch is withdrawn; the member binds forward-only.");
+        return true;
     }
 
     /// <summary>
@@ -256,9 +292,10 @@ internal static class ClassOverrideBridge
     /// references to bound pure-Swift classes of the same module, or optionals of them.
     /// </summary>
     /// <remarks>
-    /// The one place slot eligibility is decided. Its <c>open</c> fact comes from the ABI
-    /// descriptor's <c>isOpen</c> key. Without <paramref name="typeDatabase"/> class references
-    /// are not recognised.
+    /// The one place slot eligibility is decided. Its <c>open</c> fact is the parser's, which takes
+    /// the ABI descriptor's <c>isOpen</c> only where the interface declares the member <c>open</c>.
+    /// A slot whose bridge text an earlier attempt withdrew (<see cref="SlotUnit"/>) is not one.
+    /// Without <paramref name="typeDatabase"/> class references are not recognised.
     /// <para>A defaulted parameter needs nothing more: the shorter C# overloads the binding
     /// projects for it are not virtual and call Swift's member through its dynamic dispatch, which
     /// reaches the bridge's slot and so the override, as Swift's own calls do.</para>
@@ -289,7 +326,10 @@ internal static class ClassOverrideBridge
         {
             return false;
         }
-        return TryResolveSignature(method, isConstructor: false, accessor, typeDatabase);
+        if (!TryResolveSignature(method, isConstructor: false, accessor, typeDatabase))
+            return false;
+        var unit = SlotUnit(method);
+        return !IsWithdrawn(unit, accessor?.Property ?? (BaseDecl)method, method.ParentDecl);
     }
 
     /// <summary>

@@ -20,13 +20,16 @@ public static class ProtocolExtensionEmitter
     /// <summary>
     /// Scans the module's conforming types, matches them to parsed protocol extension methods,
     /// and injects synthetic MethodDecl entries with corresponding Swift wrapper code.
+    /// <paramref name="availabilityAnnotations"/> is the interface's availability fact: a member
+    /// unavailable on the binding's platform is declined, since Swift refuses to name it.
     /// </summary>
     public static void InjectExtensionMethods(
         ModuleDecl moduleDecl,
         Dictionary<string, List<ProtocolExtensionMethodDecl>> protocolExtensionMethods,
         ITypeDatabase typeDatabase,
         ILogger logger,
-        ModuleEmissionContext? ctx = null)
+        ModuleEmissionContext? ctx = null,
+        IReadOnlyDictionary<string, List<AvailabilityAnnotation>>? availabilityAnnotations = null)
     {
         ctx ??= ModuleEmissionContext.CreateImplicitFallback();
         ReportUnextractedMembers(moduleDecl, protocolExtensionMethods, typeDatabase, logger, ctx);
@@ -62,7 +65,7 @@ public static class ProtocolExtensionEmitter
 
                 // A shape this path declines for every conformer alike is reported once, on the
                 // protocol that declares it.
-                var memberDecline = MemberLevelDecline(extMethod);
+                var memberDecline = MemberLevelDecline(extMethod, protocolQualifiedName, availabilityAnnotations);
                 if (memberDecline is { } declined)
                 {
                     if (!isRequirementDefault)
@@ -179,8 +182,17 @@ public static class ProtocolExtensionEmitter
     /// The shapes this path declines before looking at any conformer, with the reason each is
     /// reported under. Null when the member goes on to per-conformer injection.
     /// </summary>
-    private static (SkipReason Reason, string Details)? MemberLevelDecline(ProtocolExtensionMethodDecl extMethod)
+    private static (SkipReason Reason, string Details)? MemberLevelDecline(
+        ProtocolExtensionMethodDecl extMethod,
+        string protocolQualifiedName,
+        IReadOnlyDictionary<string, List<AvailabilityAnnotation>>? availabilityAnnotations)
     {
+        // An unavailable member (`@available(*, unavailable, renamed: …)`, or unavailable on the
+        // binding's platform) is reported like every other unavailable member: Swift refuses to name
+        // it, so a wrapper reaching it on a conformer fails to compile.
+        if (DescribeUnavailability(extMethod, protocolQualifiedName, availabilityAnnotations) is { } unavailability)
+            return (SkipReason.ModuleInternal, $"it {unavailability}; Swift refuses to name it");
+
         // Constrained extensions are injected only when the constraint names the one type the
         // member belongs to (`where Self == X`): that needs no type-system resolution, since the
         // member is X's alone. Any other constraint cannot be checked against a conformer without
@@ -197,6 +209,24 @@ public static class ProtocolExtensionEmitter
             return (SkipReason.ProtocolExtensionUncarried, "it uses typed throws, which the extension wrapper does not bridge");
 
         return null;
+    }
+
+    /// <summary>
+    /// Why the extension member <paramref name="extMethod"/> of <paramref name="extendedQualifiedName"/>
+    /// is unavailable on the binding's platform, read from the interface's availability fact (keyed
+    /// by the extended type's path below its module), or null when it is available there.
+    /// </summary>
+    internal static string? DescribeUnavailability(
+        ProtocolExtensionMethodDecl extMethod,
+        string extendedQualifiedName,
+        IReadOnlyDictionary<string, List<AvailabilityAnnotation>>? availabilityAnnotations)
+    {
+        if (availabilityAnnotations is not { Count: > 0 })
+            return null;
+        var firstDot = extendedQualifiedName.IndexOf('.');
+        var extendedPath = firstDot >= 0 ? extendedQualifiedName[(firstDot + 1)..] : extendedQualifiedName;
+        var annotations = ForeignTypeExtensionEmitter.LookupMemberAvailability(availabilityAnnotations, extendedPath, extMethod);
+        return AvailabilityHelpers.DescribeUnavailability(annotations, AppleTypeSurfaceIndex.AmbientPlatform ?? ApplePlatform.iOS);
     }
 
     /// <summary>

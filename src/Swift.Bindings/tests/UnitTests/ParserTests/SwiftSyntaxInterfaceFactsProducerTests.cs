@@ -2197,6 +2197,97 @@ public class SwiftSyntaxInterfaceFactsProducerTests(SwiftSyntaxInterfaceFactsPro
 
     #endregion
 
+    #region Open declarations — the interface's `open` modifier
+
+    [SkippableFact]
+    public void OpenDeclarations_RecordsOpenClassesAndClassMembersOnly()
+    {
+        var binaryPath = ResolveBinaryOrSkip(nameof(OpenDeclarations_RecordsOpenClassesAndClassMembersOnly));
+        var source = """
+            // swift-module-flags: -module-name Kit
+            open class Base {
+              open func speak()
+              public func hash(into hasher: inout Swift.Hasher)
+              open var name: Swift.String { get set }
+              public var count: Swift.Int { get set }
+              open var a: Swift.Int, b: Swift.Int
+              open class func make() -> Kit.Base
+              public static func shared() -> Kit.Base
+              open subscript(index: Swift.Int) -> Swift.Int { get set }
+              public subscript(key key: Swift.String) -> Swift.Int { get }
+              open init()
+              open class Inner {
+                open func run()
+              }
+              public class Sealed {
+                public func run()
+              }
+            }
+            public class Plain {
+              public func speak()
+            }
+            open class Derived : Kit.Base {
+              override public func speak()
+              override open var name: Swift.String { get set }
+            }
+            extension Kit.Base {
+              @objc open func fromExtension()
+              open class Nested {}
+            }
+            public struct Value {
+              public func speak()
+            }
+            """;
+        var path = WriteTempFile(source);
+        try
+        {
+            var result = new SwiftSyntaxInterfaceFactsProducer(binaryPath).Produce(path, NullLogger.Instance);
+            Assert.Contains(InterfaceFactKind.OpenDeclarations, result.CoveredFacts);
+            var keys = result.Facts.OpenDeclarations!;
+            Assert.Equal(
+                new[]
+                {
+                    "Base", "Base.Inner", "Base.Inner.run()", "Base.Nested", "Base.a", "Base.b", "Base.name",
+                    "Base.speak()", "Base.subscript(_:)", "Derived", "Derived.name", "static Base.make()",
+                },
+                keys.OrderBy(k => k, StringComparer.Ordinal));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [SkippableFact]
+    public void OpenDeclarations_OverloadsThatDisagree_KeyBySignature()
+    {
+        var binaryPath = ResolveBinaryOrSkip(nameof(OpenDeclarations_OverloadsThatDisagree_KeyBySignature));
+        var source = """
+            // swift-module-flags: -module-name Kit
+            open class Base {
+              open func take(_ value: Swift.Int)
+              public func take(_ value: Swift.String)
+              open func both(_ value: Swift.Int)
+              open func both(_ value: Swift.String)
+              open subscript(_ i: Swift.Int) -> Swift.Int { get }
+              public subscript(_ s: Swift.String) -> Swift.Int { get }
+            }
+            """;
+        var path = WriteTempFile(source);
+        try
+        {
+            var keys = new SwiftSyntaxInterfaceFactsProducer(binaryPath).Produce(path, NullLogger.Instance)
+                .Facts.OpenDeclarations!;
+            // The bare key would claim the public overload too, so only the open one's signature appears.
+            Assert.DoesNotContain("Base.take(_:)", keys);
+            Assert.Single(keys, k => k.StartsWith("Base.take(_:)|", StringComparison.Ordinal) && k.Contains("Int"));
+            Assert.DoesNotContain(keys, k => k.StartsWith("Base.take(_:)|", StringComparison.Ordinal) && k.Contains("String"));
+            Assert.Contains("Base.both(_:)", keys);
+            // Subscripts are keyed by labels alone; one public sibling leaves the key out.
+            Assert.DoesNotContain(keys, k => k.StartsWith("Base.subscript", StringComparison.Ordinal));
+        }
+        finally { File.Delete(path); }
+    }
+
+    #endregion
+
     #region Helpers
 
     /// <summary>

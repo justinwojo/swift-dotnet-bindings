@@ -168,13 +168,17 @@ internal partial class InterfaceFactsJsonContext : JsonSerializerContext
 ///   module-level variables, and a <c>nonisolated</c> free function enters
 ///   <c>nonisolatedMembers</c>. A v21 host leaves such a member unplaced, so a plain overload beside
 ///   an isolated <c>inout</c> namesake binds async, and an isolated subscript binds sync.</item>
+/// <item><b>v23</b> — <c>openDeclarations</c> added: each class and class member the interface
+///   declares <c>open</c>. The ABI descriptor's <c>isOpen</c> marks plain <c>public</c> members of an
+///   open class too, so openness is read from this fact alone. A v22 host emits no such key, and a
+///   v23 consumer would read every member as not open and override nothing.</item>
 /// </list>
 /// </summary>
 internal sealed class InterfaceFactsJson
 {
     /// <summary>Bump in lockstep with <c>kSchemaVersion</c> in
     /// <c>tools/SwiftInterfaceParser/Sources/SwiftInterfaceParser/Output.swift</c>.</summary>
-    public const int ExpectedSchemaVersion = 22;
+    public const int ExpectedSchemaVersion = 23;
 
     [JsonPropertyName("schemaVersion")]
     public int SchemaVersion { get; set; }
@@ -233,6 +237,10 @@ internal sealed class InterfaceFactsJsonPayload
     // Initializers declared `init!`.
     [JsonPropertyName("implicitlyUnwrappedInitializers")]
     public List<string>? ImplicitlyUnwrappedInitializers { get; set; }
+
+    // Classes and class members declared `open`.
+    [JsonPropertyName("openDeclarations")]
+    public List<string>? OpenDeclarations { get; set; }
 
     // Type & member collection.
     [JsonPropertyName("publicTypeNames")]

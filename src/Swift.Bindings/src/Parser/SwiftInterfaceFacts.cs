@@ -46,6 +46,15 @@ namespace BindingsGeneration
         /// absent. The ABI descriptor prints <c>init?</c> and <c>init!</c> alike.</summary>
         public required HashSet<string> ImplicitlyUnwrappedInitializers { get; init; }
 
+        /// <summary>Classes and class members the interface declares <c>open</c>, the only ones code
+        /// outside the module may subclass or override. Keys drop the module component: a class's
+        /// type path ("Outer.Inner"); a method "Owner.name(labels:)" ("static "-prefixed for a type
+        /// member), with |normalizedParamSignature when the overloads of one printed name disagree;
+        /// a property "Owner.name"; a subscript "Owner.subscript(labels:)". Empty when no interface
+        /// was read, so a member is open only when the interface says so: the ABI descriptor's
+        /// <c>isOpen</c> also marks plain <c>public</c> members of an open class.</summary>
+        public required HashSet<string> OpenDeclarations { get; init; }
+
         /// <summary>Per-enum-case associated-value labels. Key: "TypeName.caseName"
         /// (e.g., "Shape.circle"). Value: list of labels with <c>null</c> entries for
         /// unlabeled associated values.</summary>
@@ -397,19 +406,22 @@ namespace BindingsGeneration
         }
 
         /// <summary>
-        /// These facts reduced to availability (the annotations and their source positions), every
-        /// other fact empty. A dependency read for the bound module takes only its declarations'
-        /// floors from its interface: the bound module refuses what the running OS lacks from them
-        /// (a dependency enum's floored cases), while every other dependency decision stays the one
-        /// its ABI read makes, so the declarations it contributes do not otherwise change.
+        /// These facts reduced to what a dependency read takes from its interface, every other fact
+        /// empty: availability (the annotations and their source positions) and
+        /// <see cref="OpenDeclarations"/>. The bound module refuses what the running OS lacks from the
+        /// dependency's floors (a dependency enum's floored cases), and reads the dependency's classes
+        /// and members open exactly where the dependency's own binding does, so a subclass's override
+        /// of an inherited member agrees with the slot that binding projects. Every other dependency
+        /// decision stays the one its ABI read makes.
         /// </summary>
-        public SwiftInterfaceFacts AvailabilityOnly()
+        public SwiftInterfaceFacts ForDependencyRead()
         {
             var empty = Empty;
             return empty with
             {
                 AvailabilityAnnotations = AvailabilityAnnotations,
                 AvailabilityAnnotationPositions = AvailabilityAnnotationPositions,
+                OpenDeclarations = OpenDeclarations,
             };
         }
 
@@ -430,6 +442,7 @@ namespace BindingsGeneration
             ParameterNames = new Dictionary<string, List<string>>(),
             TypedThrowsErrors = new Dictionary<string, string>(),
             ImplicitlyUnwrappedInitializers = new HashSet<string>(),
+            OpenDeclarations = new HashSet<string>(),
             EnumCaseLabels = new Dictionary<string, List<string?>>(),
             EnumCaseRawValues = new Dictionary<string, string>(),
             PublicTypeNames = new HashSet<string>(),

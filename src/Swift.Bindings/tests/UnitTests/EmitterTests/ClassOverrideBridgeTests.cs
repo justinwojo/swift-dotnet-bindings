@@ -965,6 +965,138 @@ public class ClassOverrideBridgeTests
         Assert.Contains("override func transform(_ p0: TestModule.Product)", derivedBridge);
     }
 
+    // ==================== Recovery ====================
+
+    [Fact]
+    public void Module_BridgeAndEachSlot_AreRecoveryUnitsOfTheirOwn()
+    {
+        // A wrapper that fails to compile in the bridge text is charged to the slot or the bridge it
+        // failed in, never to the module, so the verify-recover loop can withdraw it alone.
+        var (module, typeDb) = CreateEnvironment();
+        var host = CreateClass("Host", module);
+        RegisterClass(typeDb, host);
+        var transform = AddMethod(host, "transform", "Swift.Int32", ("_", "x", "Swift.Int32"));
+        var level = AddProperty(host, "level", "Swift.Int32", settable: true);
+        var init = AddInit(host);
+        var context = new ModuleEmissionContext();
+        foreach (var hook in new[]
+                 {
+                     Hook(host, init), Hook(host, transform, "Transform"),
+                     Hook(host, level.Accessors[0].Method, "Level_Get"), Hook(host, level.Accessors[1].Method, "Level_Set"),
+                 })
+            context.RecordClassOverrideHook(hook);
+        var swiftText = new StringWriter();
+        var csText = new StringWriter();
+        var swiftWriter = new SwiftWriter(swiftText);
+        var csWriter = new CSharpWriter(csText);
+        ClassOverrideBridgeEmitter.EmitForModule(csWriter, swiftWriter, module, typeDb, context);
+        swiftWriter.Flush();
+        csWriter.Flush();
+        var swift = swiftText.ToString();
+        var cs = csText.ToString();
+        var root = FragmentOwners.ForModule(module);
+
+        (RecoveryUnitId Unit, bool Droppable) OwnerAt(BufferedSourceWriter writer, string text, string marker)
+        {
+            var offset = text.IndexOf(marker, StringComparison.Ordinal);
+            Assert.True(offset >= 0, $"'{marker}' was not emitted");
+            var tile = writer.Fragments.BuildTiling(text.Length, root).Single(t => t.Start <= offset && offset < t.End);
+            return RecoveryUnitClassifier.ClassifyArtifact(tile.Owner.Artifact);
+        }
+        RecoveryUnitId UnitOf(DeclId id) =>
+            RecoveryUnitClassifier.ClassifyArtifact(FragmentOwners.ForDeclId(id, ArtifactRole.SwiftWrapper).Artifact).Unit;
+
+        var transformSlot = OwnerAt(swiftWriter, swift, "override func transform(");
+        Assert.True(transformSlot.Droppable);
+        Assert.Equal(UnitOf(ClassOverrideBridge.SlotUnit(transform)), transformSlot.Unit);
+        Assert.Equal(transformSlot.Unit, OwnerAt(swiftWriter, swift, $"@_cdecl(\"{ClassOverrideBridge.SuperEntryPoint(host, transform)}\")").Unit);
+        var levelSlot = OwnerAt(swiftWriter, swift, "override var level");
+        Assert.True(levelSlot.Droppable);
+        Assert.Equal(UnitOf(ClassOverrideBridge.SlotUnit(level.Accessors[1].Method)), levelSlot.Unit);
+        var bridge = OwnerAt(swiftWriter, swift, "final class __SBOverride_Host");
+        Assert.True(bridge.Droppable);
+        Assert.Equal(UnitOf(ClassOverrideBridge.BridgeUnit(host)), bridge.Unit);
+        Assert.Equal(bridge.Unit, OwnerAt(swiftWriter, swift, "deinit { __sbOverrideBox").Unit);
+        Assert.NotEqual(bridge.Unit, transformSlot.Unit);
+        // Each is a unit the verify-recover loop withdraws on its own, rather than refusing the module.
+        Assert.True(BindingsGeneration.Diagnostics.WrapperRecoveryController.IsLeafRecoverable(bridge.Unit.Scope));
+        Assert.True(BindingsGeneration.Diagnostics.WrapperRecoveryController.IsLeafRecoverable(transformSlot.Unit.Scope));
+        Assert.True(BindingsGeneration.Diagnostics.WrapperRecoveryController.IsLeafRecoverable(levelSlot.Unit.Scope));
+        // The class itself is a unit of its own: withdrawing its bridge leaves it bound.
+        Assert.NotEqual(UnitOf(DeclIdFactory.ForType(host)), bridge.Unit);
+        Assert.True(OwnerAt(csWriter, cs, "SwiftDispatchedOverrides").Droppable);
+    }
+
+    [Fact]
+    public void WithdrawnSlot_BindsForwardOnly_AndTheBridgeKeepsItsOtherSlots()
+    {
+        var (module, typeDb) = CreateEnvironment();
+        var host = CreateClass("Host", module);
+        RegisterClass(typeDb, host);
+        var transform = AddMethod(host, "transform", "Swift.Int32", ("_", "x", "Swift.Int32"));
+        var scale = AddMethod(host, "scale", "Swift.Int32", ("_", "x", "Swift.Int32"));
+        var level = AddProperty(host, "level", "Swift.Int32", settable: true);
+        var init = AddInit(host);
+        Assert.True(ClassOverrideBridge.IsSwiftOverridable(transform));
+        Assert.True(ClassOverrideBridge.IsSwiftOverridable(level.Accessors[0].Method));
+
+        using var attempt = EmissionAttempt.Begin(WrapperDenylistSeed.Build(
+            new HashSet<RecoveryUnitId>
+            {
+                Unit(ClassOverrideBridge.SlotUnit(transform)),
+                Unit(ClassOverrideBridge.SlotUnit(level.Accessors[0].Method)),
+            },
+            static _ => EmitterFaultOrigin.RecoveryWithdrawal));
+
+        Assert.True(ClassOverrideBridge.IsBridgeEligible(host));
+        Assert.False(ClassOverrideBridge.IsSwiftOverridable(transform));
+        Assert.False(ClassOverrideBridge.IsSwiftOverridable(level.Accessors[0].Method));
+        Assert.False(ClassOverrideBridge.IsSwiftOverridable(level.Accessors[1].Method));
+        Assert.True(ClassOverrideBridge.IsSwiftOverridable(scale));
+
+        var (cs, swift) = Emit(module, typeDb, Hook(host, init), Hook(host, transform, "Transform"),
+            Hook(host, scale, "Scale"),
+            Hook(host, level.Accessors[0].Method, "Level_Get"), Hook(host, level.Accessors[1].Method, "Level_Set"));
+        Assert.DoesNotContain("override func transform(", swift);
+        Assert.DoesNotContain("override var level", swift);
+        Assert.Contains("override func scale(", swift);
+        // Only the slot that kept its dispatch is listed; the withdrawn ones bind forward-only.
+        Assert.Matches(@"SwiftDispatchedOverrides\(""TestModule\.Host\.Scale\(System\.Int32\)"", "".ctor\(\)""\)", cs);
+    }
+
+    [Fact]
+    public void WithdrawnBridge_LeavesTheClassForwardOnly()
+    {
+        var (module, typeDb) = CreateEnvironment();
+        var host = CreateClass("Host", module);
+        var transform = AddMethod(host, "transform", "Swift.Int32", ("_", "x", "Swift.Int32"));
+
+        using var attempt = EmissionAttempt.Begin(WrapperDenylistSeed.Build(
+            new HashSet<RecoveryUnitId> { Unit(ClassOverrideBridge.BridgeUnit(host)) },
+            static _ => EmitterFaultOrigin.RecoveryWithdrawal));
+
+        ReportCollector.Start(module);
+        try
+        {
+            Assert.False(ClassOverrideBridge.IsBridgeEligible(host));
+            var row = Assert.Single(ReportCollector.Complete()!.SkippedItems);
+            Assert.Equal(SkipReason.EmitterFault, row.Reason);
+            Assert.Contains("forward-only", row.Details);
+            // Attributed to the compile that failed, as every recovery withdrawal is.
+            Assert.Equal(RecoveryStage.SwiftCompile, SkipCauseClassifier.Classify(row.Reason, row.Details).Stage);
+        }
+        finally
+        {
+            ReportCollector.Reset();
+        }
+        // The member itself is untouched: only its dispatch went with the bridge.
+        Assert.True(ClassOverrideBridge.IsSwiftOverridable(transform));
+        Assert.True(transform.IsSwiftOverridable);
+    }
+
+    private static RecoveryUnitId Unit(DeclId id) =>
+        RecoveryUnitClassifier.ClassifyArtifact(FragmentOwners.ForDeclId(id, ArtifactRole.SwiftWrapper).Artifact).Unit;
+
     // ==================== Helpers ====================
 
     private static ClassOverrideHook Hook(ClassDecl c, MethodDecl m, string? csName = null, ClassOverrideExport? export = null) =>

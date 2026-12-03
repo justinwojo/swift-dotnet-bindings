@@ -104,6 +104,16 @@ public static class ForeignTypeExtensionEmitter
             {
                 var memberAvailability = LookupMemberAvailability(
                     availabilityAnnotations, availabilityTypeKey, extMethod);
+                // Swift refuses to name a member unavailable on the binding's platform, so a wrapper
+                // reaching it cannot compile; it is reported as every unavailable member is.
+                if (AvailabilityHelpers.DescribeUnavailability(memberAvailability,
+                        AppleTypeSurfaceIndex.AmbientPlatform ?? ApplePlatform.iOS) is { } unavailability)
+                {
+                    RecordWithdrawal(ctx, moduleDecl, foreignTypeQualifiedName, extMethod, typeDatabase, logger,
+                        $"Extension member of '{foreignTypeQualifiedName}' {unavailability}; Swift refuses to name it.",
+                        SkipReason.ModuleInternal);
+                    continue;
+                }
                 // Everything the member writes is owned by it, so a wrapper of it that does not compile
                 // is withdrawn with the member rather than charged to the module.
                 ctx.CurrentForeignExtOwner = DeclIdFactory.ForForeignExtensionMember(foreignTypeQualifiedName, extMethod);

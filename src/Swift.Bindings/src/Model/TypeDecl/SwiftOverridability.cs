@@ -10,9 +10,10 @@ namespace BindingsGeneration;
 /// its class is <c>open</c>, the member is not <c>final</c>, and it is not declared in an extension
 /// (an extension member is statically dispatched; only an <c>@objc</c> one can be overridden at all,
 /// through the Objective-C runtime). A <c>public</c> member, or any member of a <c>public</c> class,
-/// cannot be overridden outside the module. The facts come from the ABI descriptor, which records
-/// <c>isOpen</c> on each declaration and each accessor exactly where the compiler allows an outside
-/// override.
+/// cannot be overridden outside the module. The parser reads <c>IsOpen</c> from the ABI descriptor's
+/// <c>isOpen</c> on each declaration and accessor, confirmed by the interface's <c>open</c> modifier
+/// (<see cref="SwiftInterfaceFacts.OpenDeclarations"/>): a descriptor from some builds marks plain
+/// <c>public</c> members <c>isOpen</c> as well, so with no interface read a Swift declaration is not open.
 /// </para>
 /// <para>
 /// <see cref="IsSwiftOverridable(MethodDecl)"/> and its overloads are the single reading of that rule.

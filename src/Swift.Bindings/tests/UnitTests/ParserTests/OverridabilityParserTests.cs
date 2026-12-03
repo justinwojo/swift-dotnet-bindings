@@ -15,7 +15,11 @@ namespace BindingsGeneration.Tests;
 /// descriptor records: <c>isOpen</c> sits on each declaration and accessor exactly where an outside
 /// override is allowed (an <c>open</c> member of a <c>public</c> class reads false, an
 /// <c>open private(set)</c> property lists only its getter), and <c>init_kind</c> names designated and
-/// convenience initializers.
+/// convenience initializers. A Swift declaration is open only where the interface's <c>open</c>
+/// modifier (<see cref="SwiftInterfaceFacts.OpenDeclarations"/>) agrees: a descriptor from some builds
+/// marks plain <c>public</c> members <c>isOpen</c> too. Unless a test says otherwise, the interface
+/// declares <c>open</c> every declaration the tests name (<see cref="InterfaceOpen"/>), so the
+/// descriptor's key decides.
 /// </summary>
 public class OverridabilityParserTests
 {
@@ -133,6 +137,116 @@ public class OverridabilityParserTests
     }
 
     [Fact]
+    public void PublicMember_UnderALyingIsOpen_IsNotOpen()
+    {
+        // The descriptor marks a plain `public` member of an open class `isOpen`; the interface
+        // declares only the class `open`. Overriding the member outside the module is a swiftc error.
+        var facts = Open("Base");
+        var cls = ParseClass(isOpenClass: true, facts,
+            Method("speak", isOpen: true),
+            Property("name", isOpen: true, getterOpen: true, setterOpen: true),
+            Subscript(isOpen: true, final: false));
+        Assert.True(cls.IsOpen);
+        var method = cls.Methods.Single();
+        Assert.False(method.IsOpen);
+        Assert.False(method.IsSwiftOverridable);
+        var property = cls.Properties.Single();
+        Assert.False(property.IsOpen);
+        Assert.False(property.IsSwiftOverridable);
+        Assert.False(Getter(property).IsOpen);
+        Assert.False(Setter(property).IsOpen);
+        var subscript = cls.Subscripts.Single();
+        Assert.False(subscript.IsOpen);
+        Assert.All(subscript.Accessors, a => Assert.False(a.Method.IsOpen));
+    }
+
+    [Fact]
+    public void OpenMember_TheInterfaceDeclaresOpen_IsOpen()
+    {
+        var cls = ParseClass(isOpenClass: true, Open("Base", "Base.speak()", "Base.name", "Base.subscript(_:)"),
+            Method("speak", isOpen: true),
+            Property("name", isOpen: true, getterOpen: true, setterOpen: true),
+            Subscript(isOpen: true, final: false));
+        Assert.True(cls.Methods.Single().IsSwiftOverridable);
+        Assert.True(cls.Properties.Single().IsSwiftOverridable);
+        Assert.True(Setter(cls.Properties.Single()).IsOpen);
+        Assert.True(cls.Subscripts.Single().IsSwiftOverridable);
+    }
+
+    [Fact]
+    public void Class_UnderALyingIsOpen_IsNotOpen()
+    {
+        var cls = ParseClass(isOpenClass: true, Open("Base.speak()"), Method("speak", isOpen: true));
+        Assert.False(cls.IsOpen);
+        Assert.False(cls.Methods.Single().IsSwiftOverridable);
+    }
+
+    [Fact]
+    public void NoInterface_NothingIsOpen()
+    {
+        // With no interface read there is no record of `open`, and the descriptor's key alone is not
+        // trusted: the class binds with no overridable slot.
+        var cls = ParseClass(isOpenClass: true, SwiftInterfaceFacts.Empty, Method("speak", isOpen: true));
+        Assert.False(cls.IsOpen);
+        Assert.False(cls.Methods.Single().IsOpen);
+    }
+
+    [Fact]
+    public void InterfaceOpen_WithoutTheDescriptorsKey_IsNotOpen()
+    {
+        // Both have to agree: an `open` member of a `public` class reads isOpen false, and the
+        // interface still spells it `open`.
+        var cls = ParseClass(isOpenClass: true, Method("speak", isOpen: false));
+        Assert.False(cls.Methods.Single().IsOpen);
+    }
+
+    [Theory]
+    [InlineData("static Base.speak()", true)]
+    [InlineData("Base.speak()", false)]
+    public void TypeMember_IsKeyedStatic(string key, bool open)
+    {
+        var method = Method("speak", isOpen: true);
+        method.@static = true;
+        var parsed = ParseClass(isOpenClass: true, Open("Base", key), method).Methods.Single();
+        Assert.Equal(open, parsed.IsOpen);
+    }
+
+    [Fact]
+    public void OverloadedMember_IsKeyedBySignature()
+    {
+        // Overloads of one printed name that disagree are recorded under their parameter signature.
+        var open = MethodWithIntParameter("take", isOpen: true);
+        var parsed = ParseClass(isOpenClass: true, Open("Base", "Base.take(_:)|Int"), open).Methods.Single();
+        Assert.True(parsed.IsOpen);
+
+        var other = ParseClass(isOpenClass: true, Open("Base", "Base.take(_:)|String"), MethodWithIntParameter("take", isOpen: true)).Methods.Single();
+        Assert.False(other.IsOpen);
+    }
+
+    [Fact]
+    public void OverloadWithoutParameters_IsKeyedByItsEmptySignature()
+    {
+        // `open func speak()` beside a `public func speak() async`: the sync overload's key carries an
+        // empty signature, and that alone marks it open.
+        var parsed = ParseClass(isOpenClass: true, Open("Base", "Base.speak()|"), Method("speak", isOpen: true)).Methods.Single();
+        Assert.True(parsed.IsOpen);
+    }
+
+    [Fact]
+    public void ObjectiveCDeclaredMember_KeepsTheDescriptorsReading()
+    {
+        // A declaration Clang imports has no interface entry; its descriptor key stands.
+        var method = Method("speak", isOpen: true);
+        method.usr = "c:objc(cs)Base(im)speak";
+        var parsed = ParseClass(isOpenClass: true, Open("Base"), method).Methods.Single();
+        Assert.True(parsed.IsOpen);
+
+        var swiftObjC = Method("speak", isOpen: true);
+        swiftObjC.usr = "c:@M@TestModule@objc(cs)Base(im)speak";
+        Assert.False(ParseClass(isOpenClass: true, Open("Base"), swiftObjC).Methods.Single().IsOpen);
+    }
+
+    [Fact]
     public void DesignatedInitializer_ReadsDesignated()
     {
         var init = ParseClass(isOpenClass: true, Initializer("init(g:)", initKind: "Designated")).Methods.Single();
@@ -207,7 +321,7 @@ public class OverridabilityParserTests
         inner.Children = new[] { method };
         outer.Children = new[] { inner };
 
-        var result = ParseRoot(SwiftInterfaceFacts.Empty, outer);
+        var result = ParseRoot(InterfaceOpen, outer);
         var outerDecl = (ClassDecl)result.ModuleDecl.Types.Single();
         var innerDecl = (ClassDecl)outerDecl.Types.Single();
         Assert.False(outerDecl.IsOpen);
@@ -223,14 +337,21 @@ public class OverridabilityParserTests
     private static MethodDecl Setter(PropertyDecl property) =>
         property.Accessors.OfType<SetAccessorDecl>().SingleOrDefault()?.Method;
 
+    /// <summary>An interface that declares <c>open</c> every class and member these tests name.</summary>
+    private static SwiftInterfaceFacts InterfaceOpen => Open(
+        "Base", "Base.speak()", "Base.name", "Base.subscript(_:)", "Outer", "Outer.Inner", "Outer.Inner.speak()");
+
+    private static SwiftInterfaceFacts Open(params string[] keys) =>
+        SwiftInterfaceFacts.Empty with { OpenDeclarations = new HashSet<string>(keys, StringComparer.Ordinal) };
+
     private static ClassDecl ParseClass(bool isOpenClass, params Node[] members) =>
-        ParseClass(isOpenClass, SwiftInterfaceFacts.Empty, members);
+        ParseClass(isOpenClass, InterfaceOpen, members);
 
     private static ClassDecl ParseClass(bool isOpenClass, SwiftInterfaceFacts facts, params Node[] members) =>
         ParseClass(isOpenClass, facts, members, classAttributes: null);
 
     private static ClassDecl ParseClass(bool isOpenClass, Node member, string[] classAttributes) =>
-        ParseClass(isOpenClass, SwiftInterfaceFacts.Empty, new[] { member }, classAttributes);
+        ParseClass(isOpenClass, InterfaceOpen, new[] { member }, classAttributes);
 
     private static ClassDecl ParseClass(bool isOpenClass, SwiftInterfaceFacts facts, Node[] members, string[] classAttributes)
     {
@@ -270,6 +391,15 @@ public class OverridabilityParserTests
         method.PrintedName = $"{name}()";
         method.isOpen = isOpen;
         method.Children = new[] { Nominal("Void") };
+        return method;
+    }
+
+    private static Node MethodWithIntParameter(string name, bool isOpen)
+    {
+        var method = Node("Function", name, $"$s10TestModule4BaseC{name.Length}{name}yySiF", "Func");
+        method.PrintedName = $"{name}(_:)";
+        method.isOpen = isOpen;
+        method.Children = new[] { Nominal("Void"), Nominal("Int") };
         return method;
     }
 

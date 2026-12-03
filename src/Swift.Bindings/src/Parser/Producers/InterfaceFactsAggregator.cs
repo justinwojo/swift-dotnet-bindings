@@ -97,6 +97,7 @@ public sealed class InterfaceFactsAggregator
             ParameterNames = Pick(results, InterfaceFactKind.ParameterNames, p => p.ParameterNames, empty.ParameterNames),
             TypedThrowsErrors = Pick(results, InterfaceFactKind.TypedThrowsErrors, p => p.TypedThrowsErrors, empty.TypedThrowsErrors),
             ImplicitlyUnwrappedInitializers = Pick(results, InterfaceFactKind.ImplicitlyUnwrappedInitializers, p => p.ImplicitlyUnwrappedInitializers, empty.ImplicitlyUnwrappedInitializers),
+            OpenDeclarations = Pick(results, InterfaceFactKind.OpenDeclarations, p => p.OpenDeclarations, empty.OpenDeclarations),
             EnumCaseLabels = Pick(results, InterfaceFactKind.EnumCaseLabels, p => p.EnumCaseLabels, empty.EnumCaseLabels),
             EnumCaseRawValues = Pick(results, InterfaceFactKind.EnumCaseRawValues, p => p.EnumCaseRawValues, empty.EnumCaseRawValues),
             PublicTypeNames = Pick(results, InterfaceFactKind.PublicTypeNames, p => p.PublicTypeNames, empty.PublicTypeNames),

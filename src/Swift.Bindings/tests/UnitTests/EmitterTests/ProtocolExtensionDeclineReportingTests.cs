@@ -28,14 +28,15 @@ public class ProtocolExtensionDeclineReportingTests
         Dictionary<string, List<ProtocolExtensionMethodDecl>> extMethods,
         TypeDatabase typeDatabase,
         ModuleEmissionContext ctx,
-        bool installStandardSdk = true)
+        bool installStandardSdk = true,
+        Dictionary<string, List<AvailabilityAnnotation>>? availability = null)
     {
         // Another module's protocol is read from its interface in the run's SDK.
         using var sdk = installStandardSdk ? FakeSdkInterfaces.Standard() : null;
         ReportCollector.Start(moduleDecl);
         try
         {
-            ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx);
+            ProtocolExtensionEmitter.InjectExtensionMethods(moduleDecl, extMethods, typeDatabase, Logger, ctx, availability);
             return ReportCollector.Complete()!.SkippedItems.ToList();
         }
         finally
@@ -92,6 +93,49 @@ public class ProtocolExtensionDeclineReportingTests
         Assert.Equal(member.MethodName, row.Name);
         Assert.Equal("TestModule.Gadget", row.ContainingType);
         Assert.Equal(expected, row.Reason);
+    }
+
+    [Theory]
+    [InlineData("unavailable")]
+    [InlineData("unavailableOnIOS")]
+    [InlineData("available")]
+    public void UnavailableMember_IsReportedOnTheProtocol_AndBoundOnNoConformer(string availability)
+    {
+        // `@available(*, unavailable, renamed: "modelDebugOptions") public var debugModel` in a
+        // protocol extension: Swift refuses to name it, so a wrapper reaching it on a conformer fails
+        // to compile ("'debugModel' has been renamed to 'modelDebugOptions'").
+        var (moduleDecl, conformingType, typeDatabase) = CreateSetup("TestModule", "Widget", "Gadget");
+        var extMethods = CreateExtensionMethodDict("TestModule.Gadget",
+            CreateExtProperty("debugModel", "public var debugModel: Swift.Int32 { get }"));
+        var annotations = new List<AvailabilityAnnotation>
+        {
+            new("iOS", "13.0", null, null, false, false, null, null),
+        };
+        if (availability == "unavailable")
+            annotations.Add(new(null, null, null, null, false, true, null, "modelDebugOptions"));
+        else if (availability == "unavailableOnIOS")
+            annotations.Add(new("iOS", null, null, null, false, true, null, null));
+
+        var ctx = new ModuleEmissionContext();
+        var skipped = Inject(moduleDecl, extMethods, typeDatabase, ctx,
+            availability: new Dictionary<string, List<AvailabilityAnnotation>> { ["Gadget.debugModel"] = annotations });
+
+        if (availability == "available")
+        {
+            Assert.NotEmpty(conformingType.Methods);
+            Assert.Empty(skipped);
+            return;
+        }
+        Assert.Empty(conformingType.Methods);
+        Assert.Empty(ctx.ProtocolExtSwiftWrapperLines);
+        var row = Assert.Single(skipped);
+        Assert.Equal("debugModel", row.Name);
+        Assert.Equal("TestModule.Gadget", row.ContainingType);
+        // Reported as every other unavailable member is.
+        Assert.Equal(SkipReason.ModuleInternal, row.Reason);
+        Assert.Contains("unavailable", row.Details);
+        if (availability == "unavailable")
+            Assert.Contains("renamed to 'modelDebugOptions'", row.Details);
     }
 
     [Fact]

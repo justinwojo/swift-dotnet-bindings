@@ -3449,8 +3449,46 @@ namespace BindingsGeneration
             ApplyObjCProtocolConformances(decl);
             ApplyPosition(decl);
             PopulateDocumentation(decl, node);
+            if (decl.IsOpen && !IsDeclaredOpen(node, BuildTypeQualifiedPath(decl)))
+                decl.IsOpen = false;
             return decl;
         }
+
+        /// <summary>
+        /// Whether a declaration the ABI descriptor marks <c>isOpen</c> is <c>open</c> in the module's
+        /// interface (<see cref="SwiftInterfaceFacts.OpenDeclarations"/>), under <paramref name="key"/>
+        /// or any of <paramref name="alternateKeys"/>. The descriptor's key cannot be trusted alone: a
+        /// descriptor from some builds marks plain <c>public</c> members of an open class
+        /// <c>isOpen</c> too, and an outside subclass that overrides one fails swiftc's check
+        /// ("overriding non-open property outside of its defining module"). So a Swift declaration is
+        /// open only when both say so, and with no interface read it is not open. A declaration
+        /// written in Objective-C has no interface entry and keeps the descriptor's reading.
+        /// </summary>
+        private bool IsDeclaredOpen(Node node, string key, params string[] alternateKeys)
+        {
+            if (node.isOpen != true)
+                return false;
+            if (IsDeclaredInObjectiveC(node))
+                return true;
+            if (_facts.OpenDeclarations.Contains(key))
+                return true;
+            foreach (var alternate in alternateKeys)
+            {
+                if (_facts.OpenDeclarations.Contains(alternate))
+                    return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// A declaration Clang imports from Objective-C or C, which carries a Clang USR
+        /// (<c>c:objc(cs)…</c>, <c>c:@…</c>). A Swift <c>@objc</c> declaration's Clang USR is rooted at
+        /// its Swift module (<c>c:@M@Module@objc(cs)…</c>) and is not one.
+        /// </summary>
+        private static bool IsDeclaredInObjectiveC(Node node)
+            => node.usr is { } usr
+                && usr.StartsWith("c:", StringComparison.Ordinal)
+                && !usr.StartsWith("c:@M@", StringComparison.Ordinal);
 
         /// <summary>
         /// Creates a protocol declaration from a node.
@@ -3970,6 +4008,22 @@ namespace BindingsGeneration
             // parameter and an array-typed sibling print identically in the ABI descriptor, and only
             // the per-parameter variadic flag tells the two overloads' keys apart.
             var (parameterSignature, qualifiedSignature) = ApplySignatureKeyedFacts(methodDecl, parentDecl, node);
+            if (methodDecl.IsOpen && parentDecl is ClassDecl openParent)
+            {
+                var openKey = $"{BuildTypeQualifiedPath(openParent)}.{node.PrintedName}";
+                if (methodDecl.MethodType == MethodType.Static)
+                    openKey = $"static {openKey}";
+                var openSignature = ComputeAbiParamSignature(node,
+                    methodDecl.CSSignature.Skip(1).Select(p => IsVariadicArraySpec(p.SwiftTypeSpec)).ToList(),
+                    markInOut: true, markAsync: methodDecl.IsAsync && !methodDecl.IsAsyncByIsolation);
+                // The walker keys an overload by its signature even when that signature is empty.
+                methodDecl.IsOpen = IsDeclaredOpen(node, openKey, $"{openKey}|{openSignature}");
+            }
+            else if (methodDecl.IsOpen && !IsDeclaredInObjectiveC(node))
+            {
+                // Only a class member can be open.
+                methodDecl.IsOpen = false;
+            }
             // Member-level actor isolation from the swiftinterface. It waits for the parameter
             // signature because overloads that share their labels can differ in isolation (one
             // `nonisolated`, or one attributed to a global actor), and only the signature tells the
@@ -4494,6 +4548,13 @@ namespace BindingsGeneration
             return new SetAccessorDecl { Method = methodDecl };
         }
 
+        private static void ClearOpen(PropertyDecl property)
+        {
+            property.IsOpen = false;
+            foreach (var accessor in property.Accessors)
+                accessor.Method.IsOpen = false;
+        }
+
         private PropertyDecl CreatePropertyDecl(Node node, BaseDecl parentDecl, ModuleDecl moduleDecl)
         {
             var typeSpec = CreateTypeSpec(node.Children.ElementAt(0));
@@ -4547,6 +4608,21 @@ namespace BindingsGeneration
             {
                 foreach (var accessor in decl.Accessors)
                     accessor.Method.IsExtensionMethod = true;
+            }
+
+            // The interface decides openness for the property and its accessors alike: an accessor
+            // narrower than its property already reads apart on the descriptor's own key.
+            if (parentDecl is ClassDecl openPropertyParent)
+            {
+                var openKey = $"{BuildTypeQualifiedPath(openPropertyParent)}.{rawName}";
+                if (decl.IsStatic)
+                    openKey = $"static {openKey}";
+                if (!IsDeclaredOpen(node, openKey))
+                    ClearOpen(decl);
+            }
+            else if (!IsDeclaredInObjectiveC(node))
+            {
+                ClearOpen(decl);
             }
 
             // Propagate the storage's reference ownership to the accessor MethodDecls. Marshalling
@@ -4851,6 +4927,25 @@ namespace BindingsGeneration
 
             if (parentDecl is TypeDecl isolationParentType && interfacePrintedName is not null)
                 ApplySubscriptActorIsolation(decl, isolationParentType, interfacePrintedName, node);
+
+            if (parentDecl is ClassDecl openSubscriptParent)
+            {
+                var typePath = BuildTypeQualifiedPath(openSubscriptParent);
+                var staticPrefix = decl.IsStatic ? "static " : string.Empty;
+                // Read under the key the subscript's other interface facts are read under.
+                if (!IsDeclaredOpen(node, $"{staticPrefix}{typePath}.{interfacePrintedName}"))
+                {
+                    decl.IsOpen = false;
+                    foreach (var accessor in decl.Accessors)
+                        accessor.Method.IsOpen = false;
+                }
+            }
+            else if (!IsDeclaredInObjectiveC(node))
+            {
+                decl.IsOpen = false;
+                foreach (var accessor in decl.Accessors)
+                    accessor.Method.IsOpen = false;
+            }
 
             // Propagate extension flag to subscript accessor MethodDecls.
             if (node.isFromExtension == true)

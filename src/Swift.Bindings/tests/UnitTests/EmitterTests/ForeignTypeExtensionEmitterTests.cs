@@ -136,6 +136,47 @@ public class ForeignTypeExtensionEmitterTests
     }
 
     /// <summary>
+    /// A member Swift declares unavailable (unconditionally, or on the binding's platform) cannot be
+    /// named by a wrapper, so it is reported rather than bound; an available one still binds.
+    /// </summary>
+    [Theory]
+    [InlineData("unavailable")]
+    [InlineData("unavailableOnIOS")]
+    [InlineData("available")]
+    public void ProcessForeignTypeExtensions_UnavailableMember_ReportedNotBound(string availability)
+    {
+        var ctx = new ModuleEmissionContext();
+        var moduleDecl = EmitterTestHelpers.CreateEmptyModule();
+        var method = CreateExtMethod("refresh", "public func refresh()");
+        var annotations = new List<AvailabilityAnnotation> { new("iOS", "13.0", null, null, false, false, null, null) };
+        if (availability == "unavailable")
+            annotations.Add(new(null, null, null, null, false, true, null, "reload()"));
+        else if (availability == "unavailableOnIOS")
+            annotations.Add(new("iOS", null, null, null, false, true, null, null));
+
+        ReportCollector.Reset();
+        ReportCollector.Start(moduleDecl);
+        ForeignTypeExtensionEmitter.ProcessForeignTypeExtensions(
+            moduleDecl, new() { ["UIKit.UIView"] = new() { method } }, CreateTypeDatabase(), Logger, ctx,
+            new Dictionary<string, List<AvailabilityAnnotation>> { ["UIView.refresh()"] = annotations });
+        var report = ReportCollector.Complete()!;
+        ReportCollector.Reset();
+
+        if (availability == "available")
+        {
+            Assert.Equal(1, ctx.ForeignExtEmittedCount);
+            Assert.Empty(report.SkippedItems);
+            return;
+        }
+        Assert.Equal(0, ctx.ForeignExtEmittedCount);
+        var row = Assert.Single(report.SkippedItems);
+        Assert.Equal("refresh", row.Name);
+        Assert.Equal("UIKit.UIView", row.ContainingType);
+        Assert.Equal(SkipReason.ModuleInternal, row.Reason);
+        Assert.Contains("unavailable", row.Details);
+    }
+
+    /// <summary>
     /// A signature the per-kind binders cannot marshal (here a generic method) is reported against the
     /// member, whichever of their many internal gates declined it.
     /// </summary>

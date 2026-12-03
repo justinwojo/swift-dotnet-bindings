@@ -88,6 +88,9 @@ public enum InterfaceFactKind
     // Keys of initializers declared `init!`, shaped like TypedThrowsErrors's. The ABI descriptor
     // prints `init?` and `init!` alike (an `Optional` result), so only the interface tells them apart.
     ImplicitlyUnwrappedInitializers,
+    // Classes and class members declared `open`. The ABI descriptor's isOpen is not a reliable
+    // record of openness, so this fact is what admits a member to an outside override.
+    OpenDeclarations,
 }
 
 internal static class InterfaceFactKindHelpers

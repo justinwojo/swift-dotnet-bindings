@@ -212,6 +212,36 @@ public static class DeclIdFactory
     }
 
     /// <summary>
+    /// Identity for the C# override dispatch the module's Swift bridge gives
+    /// <paramref name="declaration"/>: a slot's when it names a method or property, the whole bridge
+    /// subclass's when it names a class. The bridge text is its own recovery unit, so a wrapper that
+    /// fails to compile in it withdraws the dispatch alone: the member binds forward-only and the
+    /// class keeps every other member. A class's bridge is identified as a member of the class: as a
+    /// type identity it would be the class's own type surface, which the verify-recover loop does not
+    /// withdraw alone.
+    /// </summary>
+    public static DeclId ForOverrideBridge(DeclId declaration)
+    {
+        const string qualifier = "override-bridge";
+        if (declaration.Kind == BindingItemKind.Type)
+        {
+            return DeclId.Create(
+                declaration.Module,
+                string.IsNullOrEmpty(declaration.DeclPath) ? declaration.Name : $"{declaration.DeclPath}.{declaration.Name}",
+                BindingItemKind.Method,
+                qualifier,
+                genericContext: declaration.GenericContext,
+                discriminator: qualifier);
+        }
+        return declaration with
+        {
+            Discriminator = string.IsNullOrEmpty(declaration.Discriminator)
+                ? qualifier
+                : $"{declaration.Discriminator};{qualifier}",
+        };
+    }
+
+    /// <summary>
     /// True when <paramref name="canonical"/> names one specialization of a member
     /// (<see cref="ForSpecialization"/>) rather than the member itself.
     /// </summary>
