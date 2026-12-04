@@ -560,6 +560,17 @@ jobs:
         with:
           profile: ${{ matrix.profile }}
 
+      # A cold SwiftInterfaceParser cache means a swift-syntax build of about 15 minutes on a
+      # hosted runner, and every release branch starts cold: Actions caches are scoped to the
+      # branch that saved them. This step takes that build, so the unit tests' budget is theirs.
+      - name: Build SwiftInterfaceParser
+        if: steps.toolchain.outputs.parser-cache-hit != 'true'
+        timeout-minutes: 30
+        run: >
+          bash build.sh --toolchain-profile "$TOOLCHAIN_PROFILE"
+          --dotnet-root "$SWIFT_BINDINGS_CI_DOTNET_ROOT" --developer-dir "$SWIFT_BINDINGS_CI_DEVELOPER_DIR"
+          -- compile-swift-interface-parser
+
       # net11-xcode27's unit tests run in net11-tvos-debug (see above).
       - name: Unit tests
         if: matrix.profile != 'net11-xcode27'
@@ -665,6 +676,17 @@ jobs:
         uses: ./.github/actions/toolchain-profile
         with:
           profile: net11-xcode27
+
+      # A cold SwiftInterfaceParser cache means a swift-syntax build of about 15 minutes on a
+      # hosted runner, and every release branch starts cold: Actions caches are scoped to the
+      # branch that saved them. This step takes that build, so the unit tests' budget is theirs.
+      - name: Build SwiftInterfaceParser
+        if: steps.toolchain.outputs.parser-cache-hit != 'true'
+        timeout-minutes: 30
+        run: >
+          bash build.sh --toolchain-profile "$TOOLCHAIN_PROFILE"
+          --dotnet-root "$SWIFT_BINDINGS_CI_DOTNET_ROOT" --developer-dir "$SWIFT_BINDINGS_CI_DEVELOPER_DIR"
+          -- compile-swift-interface-parser
 
       # The profile's unit tests, moved here from profile-gates' net11 leg. Nothing boots a
       # simulator before the build below, so they cost the tvOS lane no device time.
