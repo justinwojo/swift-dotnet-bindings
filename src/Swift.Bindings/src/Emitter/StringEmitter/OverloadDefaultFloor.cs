@@ -36,6 +36,15 @@ namespace BindingsGeneration;
 /// scope's own members (a trimmed or specialized clone) has no floor: the overload producers check
 /// their own candidates against the reserved set.</para>
 ///
+/// <para>A floor removes a contiguous run of call lengths from a member, because C# optional
+/// parameters only ever admit a contiguous range of argument counts: the shortest of those calls
+/// may be ones no sibling takes (a sibling that requires more arguments than the call supplies, or
+/// whose leading parameters provably take no argument this member's take). Those calls lose nothing to
+/// ambiguity, so <see cref="RecoverableArities"/> names them, and
+/// <see cref="DefaultParameterOverloadEmitter"/> gives the member a trimmed overload for each, whose
+/// Swift call leaves the omitted defaults to Swift. A call length a sibling's own Swift declaration
+/// also takes stays with the sibling, as the floor intends.</para>
+///
 /// <para>The floors are computed once per scope and emission attempt: a recovery retry can deny a
 /// member the previous attempt emitted, and its siblings then keep their defaults.</para>
 /// </summary>
@@ -43,7 +52,13 @@ internal static class OverloadDefaultFloor
 {
     // Keyed by the emission attempt (a recovery retry renders with a new poison list, so the emitting
     // set can change) or, outside the recovery loop, by the type database; then by scope.
-    private static readonly ConditionalWeakTable<object, ConditionalWeakTable<object, Dictionary<MethodDecl, int>>> _cache = new();
+    private static readonly ConditionalWeakTable<object, ConditionalWeakTable<object, Dictionary<MethodDecl, MemberFloor>>> _cache = new();
+
+    /// <summary>
+    /// One floored member: how many leading projected parameters must be required, and the shorter
+    /// argument counts the floor took from it that no sibling takes.
+    /// </summary>
+    private sealed record MemberFloor(int Required, IReadOnlySet<int> Recoverable);
 
     [ThreadStatic]
     private static HashSet<object>? _computing;
@@ -54,9 +69,31 @@ internal static class OverloadDefaultFloor
     /// default, whatever its Swift default maps to.
     /// </summary>
     internal static int RequiredFloor(MethodDecl decl, ITypeDatabase typeDatabase)
+        => FloorOf(decl, typeDatabase)?.Required ?? 0;
+
+    /// <summary>
+    /// The argument counts, below <paramref name="decl"/>'s <see cref="RequiredFloor"/> and at or
+    /// above the parameters its Swift defaults leave required, that a call to it could supply before
+    /// the floor and that no sibling in its overload set takes: no sibling accepts that many
+    /// arguments unless its leading parameters provably take none of the arguments this member's
+    /// leading parameters take. Each counts projected parameters as
+    /// <see cref="RequiredFloor"/> does; an async member's trailing <c>CancellationToken</c> is never
+    /// among them. Empty when the member has no floor.
+    ///
+    /// <para>A sibling's own Swift declaration decides "takes": its range runs from the parameters its
+    /// Swift defaults leave required to its full length, whatever floor it was given in turn. Two
+    /// members that both lost a call length to each other therefore both keep it lost, rather than
+    /// each winning it back through a trim that ties the other's.</para>
+    /// </summary>
+    internal static IReadOnlySet<int> RecoverableArities(MethodDecl decl, ITypeDatabase typeDatabase)
+        => FloorOf(decl, typeDatabase)?.Recoverable ?? EmptyArities;
+
+    private static readonly IReadOnlySet<int> EmptyArities = new HashSet<int>();
+
+    private static MemberFloor? FloorOf(MethodDecl decl, ITypeDatabase typeDatabase)
     {
         if (decl.IsAccessor || decl.IsSubscriptAccessor)
-            return 0;
+            return null;
         object? scope = decl.ParentDecl switch
         {
             ProtocolDecl => null,
@@ -66,14 +103,14 @@ internal static class OverloadDefaultFloor
             _ => null,
         };
         if (scope == null)
-            return 0;
+            return null;
 
         // Validating a sibling can build its signature, which asks for its floor in the same scope.
         // That inner question is answered from the natural tails (no floor), which is what the scope
         // computation itself reads.
         _computing ??= new HashSet<object>(ReferenceEqualityComparer.Instance);
         if (_computing.Contains(scope))
-            return 0;
+            return null;
         var perScope = _cache.GetValue((object?)EmissionAttempt.Current ?? typeDatabase, _ => new());
         if (!perScope.TryGetValue(scope, out var floors))
         {
@@ -88,7 +125,7 @@ internal static class OverloadDefaultFloor
             }
             floors = perScope.GetValue(scope, _ => floors);
         }
-        return floors.TryGetValue(decl, out var floor) ? floor : 0;
+        return floors.TryGetValue(decl, out var floor) ? floor : null;
     }
 
     /// <summary>
@@ -124,9 +161,9 @@ internal static class OverloadDefaultFloor
         return 0;
     }
 
-    private static Dictionary<MethodDecl, int> Compute(object scope, ITypeDatabase typeDatabase)
+    private static Dictionary<MethodDecl, MemberFloor> Compute(object scope, ITypeDatabase typeDatabase)
     {
-        var floors = new Dictionary<MethodDecl, int>(ReferenceEqualityComparer.Instance);
+        var floors = new Dictionary<MethodDecl, MemberFloor>(ReferenceEqualityComparer.Instance);
         IReadOnlyList<MethodDecl> members = scope switch
         {
             TypeDecl type => type.Methods,
@@ -199,10 +236,57 @@ internal static class OverloadDefaultFloor
 
         for (int i = 0; i < shapes.Count; i++)
         {
-            if (requiredCounts[i] > shapes[i].Shape.RequiredCount)
-                floors[shapes[i].Decl] = requiredCounts[i];
+            var natural = shapes[i].Shape;
+            if (requiredCounts[i] <= natural.RequiredCount)
+                continue;
+            // The calls the floor took: from what the Swift defaults leave required up to the floor.
+            // One stays lost when a sibling's Swift declaration takes that many arguments and the
+            // leading parameters of the two are not provably told apart: the call is that sibling's,
+            // or one argument list converts to both (`(long, int)` against `(int, long)`, or
+            // `(int a, bool b)` against `(bool b, int a)` called with named arguments) and a trim
+            // would tie it.
+            var recoverable = new HashSet<int>();
+            for (int k = natural.RequiredCount; k < requiredCounts[i]; k++)
+            {
+                bool taken = false;
+                for (int j = 0; j < shapes.Count && !taken; j++)
+                {
+                    var sibling = shapes[j].Shape;
+                    taken = j != i
+                        && string.Equals(sibling.Name, natural.Name, StringComparison.Ordinal)
+                        && sibling.RequiredCount <= k && k <= sibling.ParameterTypes.Count
+                        && !LeadingParametersSeparate(shapes[i].Decl, natural, shapes[j].Decl, sibling, k, typeDatabase);
+                }
+                if (!taken)
+                    recoverable.Add(k);
+            }
+            floors[shapes[i].Decl] = new MemberFloor(requiredCounts[i], recoverable);
         }
         return floors;
+    }
+
+    /// <summary>
+    /// True when no call that fills <paramref name="a"/>'s first <paramref name="count"/> parameters,
+    /// by position or by name, also fits <paramref name="b"/>
+    /// (<see cref="OverloadAmbiguityGuard.AreSeparated(IReadOnlyList{string}, IReadOnlyList{string}, IReadOnlyList{TypeSpec?}?, IReadOnlyList{TypeSpec?}?, ITypeDatabase?, IReadOnlyList{string?}?, IReadOnlyList{string?}?)"/>,
+    /// judged on the resolved Swift types). All of <paramref name="b"/>'s parameters are compared, not
+    /// only its first <paramref name="count"/>: a named argument reaches a parameter of
+    /// <paramref name="b"/> past that point when the ones before it are optional.
+    /// </summary>
+    private static bool LeadingParametersSeparate(MethodDecl a, OverloadAmbiguityGuard.OverloadShape aShape,
+        MethodDecl b, OverloadAmbiguityGuard.OverloadShape bShape, int count, ITypeDatabase typeDatabase)
+    {
+        if (count == 0)
+            return false;
+        static IReadOnlyList<T> Lead<T>(IReadOnlyList<T> list, int count) => list.Take(count).ToList();
+        int aArity = aShape.ParameterTypes.Count, bArity = bShape.ParameterTypes.Count;
+        return OverloadAmbiguityGuard.AreSeparated(
+            Lead(aShape.ParameterTypes, count), bShape.ParameterTypes,
+            Lead(OverloadAmbiguityGuard.ProjectedPositionSpecs(a, aArity), count),
+            OverloadAmbiguityGuard.ProjectedPositionSpecs(b, bArity),
+            typeDatabase,
+            Lead(OverloadAmbiguityGuard.ProjectedPositionNames(a, aArity), count),
+            OverloadAmbiguityGuard.ProjectedPositionNames(b, bArity));
     }
 
     /// <summary>

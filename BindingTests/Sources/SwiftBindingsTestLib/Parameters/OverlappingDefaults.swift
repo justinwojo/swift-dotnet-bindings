@@ -175,3 +175,58 @@ public final class OverlapLadder {
         return "four \(base)"
     }
 }
+
+// MARK: - A shorter call that only one overlapping declaration takes
+//
+// Two initializers that start with the same byte-array parameter: the first defaults everything
+// after it, the second requires a second byte array before its own defaults. Their second positions
+// (an optional byte array and a byte array) are one C# overload identity, so a two-argument call
+// reaches both, and both make the defaults that would let a caller stop there required. A
+// one-argument call reaches only the first initializer, in Swift and in C#, so it must stay
+// callable and receive Swift's defaults; a three-argument call parts the two at its third argument.
+// The same shape is repeated as instance methods, an async method and a free function.
+
+public enum OverlapSealMode: Int32 {
+    case combined
+    case detached
+}
+
+public final class OverlapSealer {
+    public let summary: String
+
+    public init(nonce: [UInt8], extra: [UInt8]? = nil, size: Int = 16, mode: OverlapSealMode = .detached) {
+        summary = "plain nonce=\(nonce.count) extra=\(extra.map { String($0.count) } ?? "nil") size=\(size) mode=\(mode)"
+    }
+
+    public convenience init(nonce: [UInt8], tag: [UInt8], extra: [UInt8]? = nil, mode: OverlapSealMode = .detached) {
+        self.init(tagged: "tagged nonce=\(nonce.count) tag=\(tag.count) extra=\(extra.map { String($0.count) } ?? "nil") mode=\(mode)")
+    }
+
+    private init(tagged summary: String) {
+        self.summary = summary
+    }
+
+    public func seal(_ nonce: [UInt8], extra: [UInt8]? = nil, size: Int = 16, mode: OverlapSealMode = .detached) -> String {
+        return "plain nonce=\(nonce.count) extra=\(extra.map { String($0.count) } ?? "nil") size=\(size) mode=\(mode)"
+    }
+
+    public func seal(_ nonce: [UInt8], tag: [UInt8], extra: [UInt8]? = nil, mode: OverlapSealMode = .detached) -> String {
+        return "tagged nonce=\(nonce.count) tag=\(tag.count) extra=\(extra.map { String($0.count) } ?? "nil") mode=\(mode)"
+    }
+
+    public func unseal(_ nonce: [UInt8], extra: [UInt8]? = nil, size: Int = 16) async -> String {
+        return "plain nonce=\(nonce.count) extra=\(extra.map { String($0.count) } ?? "nil") size=\(size)"
+    }
+
+    public func unseal(_ nonce: [UInt8], tag: [UInt8], extra: [UInt8]? = nil) async -> String {
+        return "tagged nonce=\(nonce.count) tag=\(tag.count) extra=\(extra.map { String($0.count) } ?? "nil")"
+    }
+}
+
+public func overlapSeal(_ nonce: [UInt8], extra: [UInt8]? = nil, size: Int = 16) -> String {
+    return "plain nonce=\(nonce.count) extra=\(extra.map { String($0.count) } ?? "nil") size=\(size)"
+}
+
+public func overlapSeal(_ nonce: [UInt8], tag: [UInt8], extra: [UInt8]? = nil) -> String {
+    return "tagged nonce=\(nonce.count) tag=\(tag.count) extra=\(extra.map { String($0.count) } ?? "nil")"
+}

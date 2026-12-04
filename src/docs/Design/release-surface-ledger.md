@@ -154,6 +154,26 @@ declined trims no longer use up the per-member overload cap (`OverlapLadder.Tune
 OverlapStep)`). `PipelineLikeNonisolatedInit()` and `PipelineLikeNonisolatedInit(NonisolatedInitConfig)`
 are additions too: the trims of a `nonisolated` initializer on a custom-global-actor class. The
 Apple framework bindings were not regenerated for this change, so their rows are not measured here.
+
+A floor takes a contiguous run of call lengths from a member, because C# optional parameters only
+admit a contiguous range of argument counts, and the shortest of those calls can be ones no sibling
+takes. The pre-release regression run found a third-party initializer pair of that shape, here
+with its labels renamed: `init(nonce: [UInt8], extra: [UInt8]? = nil, size: Int = 16, mode: Mode =
+.detached)` beside `init(nonce: [UInt8], tag: [UInt8], extra: [UInt8]? = nil, mode: Mode =
+.detached)`. A two-argument call reaches both, so both now require their second and third
+arguments, and the one-argument call, which only the first takes and which `sdk-v0.20.2` compiled,
+failed with CS1729. Such a call now comes back as a trimmed overload (`T(IEnumerable<byte> nonce)`)
+whose Swift call leaves the omitted defaults to Swift, for methods, async methods, static members,
+initializers and free functions alike (`OverloadDefaultFloor.RecoverableArities`). A call length a
+sibling's own Swift declaration also takes stays withheld unless no call fits both, by position or
+by name (`(long, int)` and `(int, long)` both take two `int`s; `(int a, bool b)` and
+`(bool b, int a)` both take `a: 1, b: true`), so none of the six rows above changes. The two-argument call is the remaining source change for that pair:
+positional, it would bind one initializer by C#'s conversion rules alone, whichever the caller
+meant, so it now needs the third argument. The fixture's `OverlapSealer(IEnumerable<byte>)`,
+`OverlapSealer.Seal(IEnumerable<byte>)`, `OverlapSealer.UnsealAsync(IEnumerable<byte>,
+CancellationToken)` and `Functions.OverlapSeal(IEnumerable<byte>)` are these trims; the fixture is
+new, so they are additions.
+
 The `any Error` type-argument fix changes three classes of member. `sdk-v0.20.2` projected `any
 Error` inside a bound generic as the raw `Swift.Runtime.ExistentialContainer1`, and `AnyError`'s
 payload reader borrowed the reference of the value it was read from, so a failure read out of a

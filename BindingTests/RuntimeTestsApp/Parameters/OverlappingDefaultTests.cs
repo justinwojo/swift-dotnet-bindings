@@ -87,6 +87,79 @@ public class OverlappingDefaultTests : TestBase
 
     #endregion
 
+    #region A shorter call only one overlapping declaration takes
+
+    // The two declarations of each pair share a byte-array first parameter and project their second
+    // positions alike, so a two-argument call reaches both and needs a third argument. A
+    // one-argument call reaches only the declaration that defaults everything after its first
+    // parameter: it must stay callable and receive Swift's defaults.
+
+    public void TestOverlapSealer_OneArgumentInitializerReceivesSwiftDefaults()
+    {
+        var nonce = new byte[] { 1, 2, 3 };
+
+        using var shortForm = new OverlapSealer(nonce);
+        AssertEqual("plain nonce=3 extra=nil size=16 mode=detached", shortForm.Summary,
+            "A one-argument call must reach init(nonce:extra:size:mode:) with Swift's defaults");
+
+        using var sized = new OverlapSealer(nonce, new byte[] { 9 }, 12);
+        AssertEqual("plain nonce=3 extra=1 size=12 mode=detached", sized.Summary,
+            "Passing a size must reach init(nonce:extra:size:mode:) and keep mode's default");
+
+        using var full = new OverlapSealer(nonce, null, 8, OverlapSealMode.Combined);
+        AssertEqual("plain nonce=3 extra=nil size=8 mode=combined", full.Summary,
+            "The full call must reach init(nonce:extra:size:mode:)");
+
+        using var tagged = new OverlapSealer(nonce, new byte[] { 7, 7 }, null);
+        AssertEqual("tagged nonce=3 tag=2 extra=nil mode=detached", tagged.Summary,
+            "A tag and an extra must reach init(nonce:tag:extra:mode:) and keep mode's default");
+
+        using var taggedFull = new OverlapSealer(nonce, new byte[] { 7, 7 }, new byte[] { 5 }, OverlapSealMode.Combined);
+        AssertEqual("tagged nonce=3 tag=2 extra=1 mode=combined", taggedFull.Summary,
+            "The full call must reach init(nonce:tag:extra:mode:)");
+    }
+
+    public void TestOverlapSealer_OneArgumentMethodReceivesSwiftDefaults()
+    {
+        using var sealer = new OverlapSealer(new byte[] { 1 });
+        var nonce = new byte[] { 1, 2 };
+
+        AssertEqual("plain nonce=2 extra=nil size=16 mode=detached", sealer.Seal(nonce),
+            "A one-argument call must reach seal(_:extra:size:mode:) with Swift's defaults");
+        AssertEqual("plain nonce=2 extra=1 size=4 mode=detached", sealer.Seal(nonce, new byte[] { 9 }, 4),
+            "Passing a size must reach seal(_:extra:size:mode:)");
+        AssertEqual("tagged nonce=2 tag=1 extra=nil mode=combined",
+            sealer.Seal(nonce, new byte[] { 7 }, null, OverlapSealMode.Combined),
+            "A tag must reach seal(_:tag:extra:mode:)");
+    }
+
+    public async Task TestOverlapSealer_OneArgumentAsyncMethodReceivesSwiftDefaults()
+    {
+        using var sealer = new OverlapSealer(new byte[] { 1 });
+        var nonce = new byte[] { 1, 2, 3, 4 };
+
+        AssertEqual("plain nonce=4 extra=nil size=16", await WithTimeout(sealer.UnsealAsync(nonce), DefaultAsyncTimeout),
+            "A one-argument call must reach unseal(_:extra:size:) with Swift's defaults");
+        AssertEqual("plain nonce=4 extra=1 size=6", await WithTimeout(sealer.UnsealAsync(nonce, new byte[] { 9 }, 6), DefaultAsyncTimeout),
+            "Passing a size must reach unseal(_:extra:size:)");
+        AssertEqual("tagged nonce=4 tag=1 extra=nil", await WithTimeout(sealer.UnsealAsync(nonce, new byte[] { 7 }, null), DefaultAsyncTimeout),
+            "A tag must reach unseal(_:tag:extra:)");
+    }
+
+    public void TestOverlapSeal_OneArgumentFreeFunctionReceivesSwiftDefaults()
+    {
+        var nonce = new byte[] { 1 };
+
+        AssertEqual("plain nonce=1 extra=nil size=16", TestLibFunctions.OverlapSeal(nonce),
+            "A one-argument call must reach overlapSeal(_:extra:size:) with Swift's defaults");
+        AssertEqual("plain nonce=1 extra=nil size=2", TestLibFunctions.OverlapSeal(nonce, null, 2),
+            "Passing a size must reach overlapSeal(_:extra:size:)");
+        AssertEqual("tagged nonce=1 tag=2 extra=1", TestLibFunctions.OverlapSeal(nonce, new byte[] { 7, 7 }, new byte[] { 5 }),
+            "A tag must reach overlapSeal(_:tag:extra:)");
+    }
+
+    #endregion
+
     #region Trimmed initializers beside same-arity initializers
 
     public void TestOverlapCanvas_TrimmedInitializerBesideUnrelatedStructInitializer()

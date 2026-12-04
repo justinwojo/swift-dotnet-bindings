@@ -210,11 +210,13 @@ internal static class OverloadAmbiguityGuard
     /// class implementing two collection interfaces over unrelated elements) is not counted: the
     /// caller who builds that type disambiguates with a cast.
     ///
-    /// <para>A call can pass an argument by name as well as by position, so a position separates the
-    /// pair only when the argument a full call supplies for <paramref name="a"/>'s parameter there is
-    /// no argument for <paramref name="b"/>'s parameter at the same position NOR for
-    /// <paramref name="b"/>'s parameter of the same name. With no names given, both lists are taken
-    /// to name their positions alike.</para>
+    /// <para>A call can pass an argument by name as well as by position. Given names, the pair is
+    /// separated only when no call that fills <paramref name="a"/>'s parameters fits
+    /// <paramref name="b"/>: for every split into leading positional and trailing named arguments,
+    /// some argument finds no parameter of <paramref name="b"/> (the same position, or the parameter of
+    /// the same name, which may sit past the end of <paramref name="a"/> when <paramref name="b"/> is
+    /// the longer list) or one whose type it cannot convert to. With no names given, both lists are
+    /// taken to name their positions alike and must be equally long.</para>
     /// </summary>
     internal static bool AreSeparated(
         IReadOnlyList<string> a,
@@ -225,28 +227,47 @@ internal static class OverloadAmbiguityGuard
         IReadOnlyList<string?>? aNames = null,
         IReadOnlyList<string?>? bNames = null)
     {
-        if (AreSeparated(a, b))
-            return true;
-        if (a.Count != b.Count)
-            return false;
-        if (typeDatabase == null || aSpecs == null || bSpecs == null || aSpecs.Count != a.Count || bSpecs.Count != b.Count)
-            return false;
         bool named = aNames != null && bNames != null && aNames.Count == a.Count && bNames.Count == b.Count;
-        var kinds = new ResolvedKinds(typeDatabase);
-        bool Disjoint(int i, int j) => aSpecs[i] is { } left && bSpecs[j] is { } right
-            && ResolvedKinds.Disjoint(kinds.Of(left, a[i]), kinds.Of(right, b[j]));
-        for (int i = 0; i < a.Count; i++)
+        // Without names a call fills both lists position by position, so they must be equally long.
+        // With names, b may be longer: a call that fills a's parameters reaches b's later ones only
+        // by naming them.
+        if (named ? a.Count > b.Count : a.Count != b.Count)
+            return false;
+        bool resolved = typeDatabase != null && aSpecs != null && bSpecs != null
+            && aSpecs.Count == a.Count && bSpecs.Count == b.Count;
+        var kinds = resolved ? new ResolvedKinds(typeDatabase!) : null;
+        bool Disjoint(int i, int j) => AdmitNoCommonArgument(a[i], b[j])
+            || kinds != null && aSpecs![i] is { } left && bSpecs![j] is { } right
+                && ResolvedKinds.Disjoint(kinds.Of(left, a[i]), kinds.Of(right, b[j]));
+        if (!named)
         {
-            if (!Disjoint(i, i))
-                continue;
-            if (!named)
-                return true;
-            // A call that names this argument binds it to b's parameter of that name, wherever it is.
-            int byName = aNames![i] is { } name ? IndexOf(bNames!, name) : -1;
-            if (byName < 0 || byName == i || Disjoint(i, byName))
-                return true;
+            for (int i = 0; i < a.Count; i++)
+            {
+                if (Disjoint(i, i))
+                    return true;
+            }
+            return false;
         }
-        return false;
+
+        // A call passes its first `positional` arguments by position, into the same positions of b,
+        // and names the rest, each into b's parameter of that name. It fits b only when every named
+        // argument finds a parameter of b that no positional argument filled and every argument can
+        // convert to its parameter. The lists are separated when no such split fits.
+        var byName = new int[a.Count];
+        for (int i = 0; i < a.Count; i++)
+            byName[i] = aNames![i] is { } name ? IndexOf(bNames!, name) : -1;
+        for (int positional = 0; positional <= a.Count; positional++)
+        {
+            bool fits = true;
+            for (int i = 0; i < a.Count && fits; i++)
+            {
+                int j = i < positional ? i : byName[i];
+                fits = j >= 0 && (i < positional || j >= positional) && !Disjoint(i, j);
+            }
+            if (fits)
+                return false;
+        }
+        return true;
 
         // A verbatim prefix is not part of a C# name: a call names `@for2` as `for2:`.
         static int IndexOf(IReadOnlyList<string?> names, string name)

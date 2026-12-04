@@ -197,7 +197,201 @@ public class OverlappingOptionalTailTests
         Assert.Equal([1, 2], arities);
     }
 
+    [Fact]
+    public void TrimmedInitializer_EmittedBesideAReorderedInitializerNoCallFitsBoth()
+    {
+        // Canvas(int a, int b), trimmed from init(a:b:options:), beside init(b: Bool, a: Int64). A
+        // positional call differs at the bool; a named call puts both ints into the one long `a`, or
+        // an int into the bool `b`. No call fits both, so the trimmed form is a distinct overload.
+        var type = NewClass("Canvas");
+        type.Methods.Add(Init(type, Arg("a", "Swift.Int32"), Arg("b", "Swift.Int32"), Arg("options", "TestModule.Options", "Options()")));
+        type.Methods.Add(Init(type, Arg("b", "Swift.Bool"), Arg("a", "Swift.Int64")));
+        var emitted = EmitClass(type, ("Options", TypeRecordKind.Struct));
+
+        AssertCallsBindParameters(emitted, "Canvas", "Canvas", "namespace TestModule { public struct Options { } }",
+            ("new Canvas(1, 2)", "a,b"),
+            ("new Canvas(b: 2, a: 1)", "a,b"),
+            ("new Canvas(true, 1L)", "b,a"),
+            ("new Canvas(a: 1L, b: true)", "b,a"));
+    }
+
+    [Fact]
+    public void OverlappingTails_ShorterArityNoSiblingTakes_StaysCallable()
+    {
+        // init(key:extra:size:flag:) and init(key:tag:extra:flag:) agree on their first two positions
+        // by overload identity (an optional class and the bare class are one C# parameter type), so a
+        // two-argument call reaches both, and both make their second-and-third arguments required. A
+        // one-argument call reaches only the first initializer, in Swift and in C#: it must stay
+        // callable and keep Swift's defaults. A three-argument call diverges at the third position, so
+        // the size stays passable.
+        var type = NewClass("Sealer");
+        type.Methods.Add(Init(type, Arg("key", "Swift.Int32"), Arg("extra", "Swift.Optional<TestModule.Blob>", "nil"),
+            Arg("size", "Swift.Int32", "16"), Arg("flag", "Swift.Bool", "false")));
+        type.Methods.Add(Init(type, Arg("key", "Swift.Int32"), Arg("tag", "TestModule.Blob"),
+            Arg("extra", "Swift.Optional<TestModule.Blob>", "nil"), Arg("flag", "Swift.Bool", "false")));
+        var (emitted, swift) = EmitClassWithSwift(type, ("Blob", TypeRecordKind.Class));
+        const string blob = "namespace TestModule { public class Blob { } }";
+
+        AssertCallsBindParameters(emitted, "Sealer", "Sealer", blob,
+            ("new Sealer(1)", "key"),
+            ("new Sealer(1, null, 12)", "key,extra,size,flag"),
+            ("new Sealer(1, new TestModule.Blob(), 12, true)", "key,extra,size,flag"),
+            ("new Sealer(1, new TestModule.Blob(), null)", "key,tag,extra,flag"),
+            ("new Sealer(1, new TestModule.Blob(), null, true)", "key,tag,extra,flag"));
+
+        // The one-argument form reaches the first initializer, leaving every default to Swift.
+        Assert.Contains("Sealer(key: key)", swift, StringComparison.Ordinal);
+
+        // The two-argument call is the one both initializers take: it is refused, not left ambiguous.
+        var errors = CompileProbe(emitted, "Sealer", "Sealer", ["new Sealer(1, new TestModule.Blob())"], blob).Errors;
+        Assert.DoesNotContain(errors, e => e.Id == "CS0121");
+        Assert.NotEmpty(errors);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void OverlappingTails_ShorterArityNoSiblingTakes_StaysCallableOnMethods(bool isAsync, bool isStatic)
+    {
+        // The initializer shape above as seal(key:extra:size:flag:) and seal(key:tag:extra:flag:): an
+        // instance method, an async one (whose trailing CancellationToken stays optional on every
+        // form) and a static one.
+        var type = NewClass("Sealer");
+        type.Methods.Add(Member(type, "seal", isConstructor: false, isAsync, isStatic,
+            [Arg("key", "Swift.Int32"), Arg("extra", "Swift.Optional<TestModule.Blob>", "nil"),
+             Arg("size", "Swift.Int32", "16"), Arg("flag", "Swift.Bool", "false")]));
+        type.Methods.Add(Member(type, "seal", isConstructor: false, isAsync, isStatic,
+            [Arg("key", "Swift.Int32"), Arg("tag", "TestModule.Blob"),
+             Arg("extra", "Swift.Optional<TestModule.Blob>", "nil"), Arg("flag", "Swift.Bool", "false")]));
+        var (emitted, swift) = EmitClassWithSwift(type, ("Blob", TypeRecordKind.Class));
+        const string blob = "namespace TestModule { public class Blob { } }";
+        string name = isAsync ? "SealAsync" : "Seal";
+        string receiver = isStatic ? "Sealer" : "t";
+        string ct = isAsync ? ",cancellationToken" : "";
+
+        AssertCallsBindParameters(emitted, "Sealer", name, blob,
+            ($"{receiver}.{name}(1)", "key" + ct),
+            ($"{receiver}.{name}(1, null, 12)", "key,extra,size,flag" + ct),
+            ($"{receiver}.{name}(1, new TestModule.Blob(), null)", "key,tag,extra,flag" + ct));
+        Assert.Contains("seal(key: key)", swift, StringComparison.Ordinal);
+
+        var errors = CompileProbe(emitted, "Sealer", name, [$"{receiver}.{name}(1, new TestModule.Blob())"], blob).Errors;
+        Assert.DoesNotContain(errors, e => e.Id == "CS0121");
+        Assert.NotEmpty(errors);
+    }
+
+    [Fact]
+    public void RecoverableArities_ExcludeWhatASiblingDeclarationTakes()
+    {
+        // join(_:sep:tail:) and join(_:sep:mark:) agree on two positions and both default from the
+        // second, so both lose their one- and two-argument calls; each sibling takes them, so neither
+        // gets one back. join(_:sep:tail:) beside join(_:tag:end:), which requires two arguments,
+        // loses only the two-argument call to it and gets the one-argument call back.
+        var module = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var tail = FreeFunction(module, "join", Arg("head", "Swift.Int32"), Arg("sep", "Swift.Int32", "1"), Arg("tail", "Swift.Int32", "2"));
+        var mark = FreeFunction(module, "join", Arg("head", "Swift.Int32"), Arg("sep", "Swift.Int32", "1"), Arg("mark", "Swift.Double", "2"));
+        var db = CreateTypeDatabase();
+        Assert.Equal(3, OverloadDefaultFloor.RequiredFloor(tail, db));
+        Assert.Empty(OverloadDefaultFloor.RecoverableArities(tail, db));
+        Assert.Empty(OverloadDefaultFloor.RecoverableArities(mark, db));
+
+        var other = EmitterTestHelpers.CreateEmptyModule("TestModule");
+        var shorter = FreeFunction(other, "join", Arg("head", "Swift.Int32"), Arg("sep", "Swift.Int32", "1"), Arg("tail", "Swift.Int32", "2"));
+        var tagged = FreeFunction(other, "join", Arg("head", "Swift.Int32"), Arg("tag", "Swift.Int32"), Arg("end", "Swift.Double", "2"));
+        Assert.Equal(3, OverloadDefaultFloor.RequiredFloor(shorter, db));
+        Assert.Equal([1], OverloadDefaultFloor.RecoverableArities(shorter, db).Order());
+        Assert.Equal(3, OverloadDefaultFloor.RequiredFloor(tagged, db));
+        Assert.Empty(OverloadDefaultFloor.RecoverableArities(tagged, db));
+    }
+
+    [Fact]
+    public void OverlappingTails_ShorterAritySiblingTakesByConversion_StaysWithTheSibling()
+    {
+        // pick(_:b:c:d:) and pick(_:b:c:e:) share three positions, so both require all four. The
+        // one-argument call is no other member's and comes back. The two-argument call is
+        // pick(_:_:)'s: its (int, long) is not told apart from (long, int), since one pair of int
+        // arguments converts to both, so a (long, int) trim would tie that call.
+        var type = NewClass("Picker");
+        type.Methods.Add(Method(type, "pick", Arg("a", "Swift.Int64"), Arg("b", "Swift.Int32", "0"),
+            Arg("c", "Swift.Int32", "0"), Arg("d", "Swift.Bool", "false")));
+        type.Methods.Add(Method(type, "pick", Arg("a", "Swift.Int64"), Arg("b", "Swift.Int32"),
+            Arg("c", "Swift.Int32"), Arg("e", "Swift.Double", "0")));
+        type.Methods.Add(Method(type, "pick", Arg("x", "Swift.Int32"), Arg("y", "Swift.Int64")));
+        var emitted = EmitClass(type);
+
+        AssertCallsBindParameters(emitted, "Picker", "Pick", null,
+            ("t.Pick(1L)", "a"),
+            ("t.Pick(1, 2)", "x,y"),
+            ("t.Pick(1L, 2, 3, true)", "a,b,c,d"),
+            ("t.Pick(1L, 2, 3, 4.0)", "a,b,c,e"));
+    }
+
+    [Fact]
+    public void OverlappingTails_ShorterAritySiblingTakesByName_StaysWithTheSibling()
+    {
+        // pick(a:b:c:d:) and pick(a:b:c:e:) both require all four. A two-argument (int a, bool b)
+        // trim would differ from pick(b:a:) position by position, but pick(a: 1, b: true) names its
+        // arguments into both, so the two-argument call stays pick(b:a:)'s. The one-argument call
+        // is no other member's and comes back.
+        var type = NewClass("Picker");
+        type.Methods.Add(Method(type, "pick", Arg("a", "Swift.Int32"), Arg("b", "Swift.Bool", "false"),
+            Arg("c", "Swift.Int32", "0"), Arg("d", "Swift.Bool", "false")));
+        type.Methods.Add(Method(type, "pick", Arg("a", "Swift.Int32"), Arg("b", "Swift.Bool"),
+            Arg("c", "Swift.Int32"), Arg("e", "Swift.Double", "0")));
+        type.Methods.Add(Method(type, "pick", Arg("b", "Swift.Bool"), Arg("a", "Swift.Int32")));
+        var emitted = EmitClass(type);
+
+        AssertCallsBindParameters(emitted, "Picker", "Pick", null,
+            ("t.Pick(1)", "a"),
+            ("t.Pick(a: 1, b: true)", "b,a"),
+            ("t.Pick(true, 1)", "b,a"),
+            ("t.Pick(1, true, 2, false)", "a,b,c,d"));
+    }
+
+    [Fact]
+    public void OverlappingTails_ShorterAritySiblingTakesByNamePastThePrefix_StaysWithTheSibling()
+    {
+        // The async form of the shape above, beside pick(enabled:b:a:), which defaults everything.
+        // Its `a` sits past the first two positions, yet pick(a: 1, b: true) and pick(a: 1) name
+        // their arguments into it as well, so neither shorter call comes back to pick(a:b:c:d:).
+        var type = NewClass("Picker");
+        type.Methods.Add(Member(type, "pick", isConstructor: false, isAsync: true,
+            [Arg("a", "Swift.Int32"), Arg("b", "Swift.Bool", "false"), Arg("c", "Swift.Int32", "0"), Arg("d", "Swift.Bool", "false")]));
+        type.Methods.Add(Member(type, "pick", isConstructor: false, isAsync: true,
+            [Arg("a", "Swift.Int32"), Arg("b", "Swift.Bool"), Arg("c", "Swift.Int32"), Arg("e", "Swift.Double", "0")]));
+        type.Methods.Add(Member(type, "pick", isConstructor: false, isAsync: true,
+            [Arg("enabled", "Swift.Bool", "true"), Arg("b", "Swift.Bool", "false"), Arg("a", "Swift.Int32", "0")]));
+        var emitted = EmitClass(type);
+
+        AssertCallsBindParameters(emitted, "Picker", "PickAsync", null,
+            ("t.PickAsync(a: 1)", "enabled,b,a,cancellationToken"),
+            ("t.PickAsync(a: 1, b: true)", "enabled,b,a,cancellationToken"),
+            ("t.PickAsync(1, true, 2, false)", "a,b,c,d,cancellationToken"));
+    }
+
     #region Compile probe
+
+    /// <summary>
+    /// <see cref="AssertCallsBind"/>, identifying the bound member by its parameter names
+    /// (comma-separated), which tell apart members of the same arity.
+    /// </summary>
+    private static void AssertCallsBindParameters(string emittedCSharp, string typeName, string memberName,
+        string? supportSource, params (string Call, string Parameters)[] calls)
+    {
+        var (compilation, trees, errors) = CompileProbe(emittedCSharp, typeName, memberName, calls.Select(c => c.Call).ToArray(), supportSource);
+        Assert.True(errors.Length == 0, string.Join(Environment.NewLine, errors.Select(e => e.ToString())));
+
+        for (int i = 0; i < calls.Length; i++)
+        {
+            var call = trees[i].GetRoot().DescendantNodes().OfType<ExpressionSyntax>()
+                .First(e => e is InvocationExpressionSyntax or ObjectCreationExpressionSyntax);
+            var bound = compilation.GetSemanticModel(trees[i]).GetSymbolInfo(call).Symbol as IMethodSymbol;
+            var names = bound == null ? "<none>" : string.Join(",", bound.Parameters.Select(p => p.Name));
+            Assert.True(names == calls[i].Parameters,
+                $"{calls[i].Call} should bind the ({calls[i].Parameters}) member, bound {bound?.ToDisplayString() ?? "<none>"}.");
+        }
+    }
 
     /// <summary>
     /// Compiles each call against stubs carrying the emitted members' own parameter lists (types,
@@ -221,7 +415,7 @@ public class OverlappingOptionalTailTests
     }
 
     private static (CSharpCompilation Compilation, List<SyntaxTree> CallTrees, Diagnostic[] Errors) CompileProbe(
-        string emittedCSharp, string typeName, string memberName, string[] calls)
+        string emittedCSharp, string typeName, string memberName, string[] calls, string? supportSource = null)
     {
         var members = PublicMembers(emittedCSharp, typeName, memberName).ToList();
         Assert.NotEmpty(members);
@@ -244,6 +438,8 @@ public class OverlappingOptionalTailTests
                 public static object Call({{typeName}} t) => {{call}};
             }
             """, path: $"call{i}.cs")).ToList();
+        if (supportSource != null)
+            callTrees.Add(CSharpSyntaxTree.ParseText(supportSource, path: "support.cs"));
 
         var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
             .Split(Path.PathSeparator).Select(p => MetadataReference.CreateFromFile(p));
@@ -398,6 +594,7 @@ public class OverlappingOptionalTailTests
                  {
                      ("Swift.Int32", "System", "Int32", "$ss5Int32VMa"),
                      ("Swift.Double", "System", "Double", "$sSdMa"),
+                     ("Swift.Int64", "System", "Int64", "$ss5Int64VMa"),
                      ("Swift.Bool", "System", "Boolean", "$sSbMa"),
                  })
         {
@@ -463,14 +660,18 @@ public class OverlappingOptionalTailTests
     }
 
     internal static string EmitClass(ClassDecl classDecl, params (string Name, TypeRecordKind Kind)[] namedTypes)
+        => EmitClassWithSwift(classDecl, namedTypes).CSharp;
+
+    internal static (string CSharp, string Swift) EmitClassWithSwift(ClassDecl classDecl, params (string Name, TypeRecordKind Kind)[] namedTypes)
     {
         var db = CreateTypeDatabase([classDecl], namedTypes);
         var csOutput = new StringWriter();
+        var swiftOutput = new StringWriter();
         var handler = new ClassHandler(NullLogger<ClassHandler>.Instance);
         var env = handler.Marshal(classDecl, db);
-        handler.Emit(new CSharpWriter(csOutput), new SwiftWriter(new StringWriter()), env,
+        handler.Emit(new CSharpWriter(csOutput), new SwiftWriter(swiftOutput), env,
             new Conductor(NullLoggerFactory.Instance), TypeHandlerContext.Empty);
-        return csOutput.ToString();
+        return (csOutput.ToString(), swiftOutput.ToString());
     }
 
     #endregion

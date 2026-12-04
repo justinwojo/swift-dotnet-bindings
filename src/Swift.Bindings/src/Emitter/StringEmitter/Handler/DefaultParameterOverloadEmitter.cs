@@ -95,8 +95,13 @@ public static class DefaultParameterOverloadEmitter
             producerEnv = recipe.CreateEnvironment(env);
             producerEnv.EmissionContext = emissionContext;
         }
+        // Read from the live declaration, not a replayed copy: the floor belongs to the scope member
+        // and to the current emission attempt's emitting set.
+        var floorRecoverable = primaryEmitted
+            ? OverloadDefaultFloor.RecoverableArities(env.MethodDecl, env.TypeDatabase)
+            : NoArities;
         var emitted = TryEmitOverloadsCore(csWriter, swiftWriter, producerEnv, logger, emissionContext, primaryEmitted,
-            failableNeedsHelperFreeRoute, refusedRowId);
+            failableNeedsHelperFreeRoute, refusedRowId, floorRecoverable);
         // The core reads producer inputs and mutates its candidate declarations/environments.
         // Capture only when a real bundle completed, preserving cheap declines (including unknown
         // TypeSpecs on methods with no defaults). A swallowed containment signal abandons the render.
@@ -116,7 +121,8 @@ public static class DefaultParameterOverloadEmitter
         ModuleEmissionContext? emissionContext,
         bool primaryEmitted,
         bool failableNeedsHelperFreeRoute,
-        DeclId? refusedRowId)
+        DeclId? refusedRowId,
+        IReadOnlySet<int> floorRecoverable)
     {
         var methodDecl = env.MethodDecl;
         int emittedCount = 0;
@@ -226,6 +232,13 @@ public static class DefaultParameterOverloadEmitter
             !PrimaryIsFailableFactory(methodDecl) &&
             !degradedPrimaryNeedsTrims &&
             AllTrailingDefaultsAreCSharpMappable(methodDecl, env.TypeDatabase);
+        // The primary carries its inline tail only from its overload-set floor on
+        // (OverloadDefaultFloor): a sibling sharing its leading parameters made the defaults below
+        // that floor required, so the shorter calls they allowed are gone from it. Those no sibling
+        // takes come back as trims, each leaving the omitted defaults to Swift; the rest stay with
+        // the sibling the floor gave them to. These trims are new members, so like a failable
+        // factory's they cost against C# arity and never rename a sibling that already shipped.
+        var recoveredArities = trailingDefaultsAreMappable ? floorRecoverable : NoArities;
         // A failable factory used to stop here too, so its trims of mappable defaults are new
         // members. They cost against C# arity so they never rename a sibling that already shipped.
         bool failableTrimsAreNew = primaryEmitted && !env.PrimaryOmitsDefaultedParameters &&
@@ -300,7 +313,7 @@ public static class DefaultParameterOverloadEmitter
             }
         }
 
-        if (trailingDefaultsAreMappable && !wantAllDefaultsForm)
+        if (trailingDefaultsAreMappable && !wantAllDefaultsForm && recoveredArities.Count == 0)
             return false;
 
         // Cap accounting: the trim ladder keeps the WHOLE MaxOverloads budget, and the all-defaults
@@ -314,7 +327,8 @@ public static class DefaultParameterOverloadEmitter
         //
         // When the primary already carries the whole inline default tail, the trim variants stay
         // declined (that was this method's historical early-out) and only the all-defaults form is
-        // added.
+        // added. When it carries the tail only from its floor on, the ladder offers just the trims
+        // whose argument counts the floor took and no sibling takes.
         //
         // The cap counts trims that are EMITTED, not trims that were tried: a trim declined because a
         // sibling already holds its signature, or because a call would tie, costs nothing, and the
@@ -322,7 +336,7 @@ public static class DefaultParameterOverloadEmitter
         // every default is trailing and the run exceeds the cap, the deepest trim is the all-defaults
         // form, decided above, so the ladder stops one short of it.
         var ladderDepth = trailingDefaultsAreMappable
-            ? 0
+            ? (recoveredArities.Count > 0 ? trailingDefaultCount : 0)
             : everyDefaultIsTrailing && trailingDefaultCount > MaxOverloads
                 ? trailingDefaultCount - 1
                 : trailingDefaultCount;
@@ -333,7 +347,11 @@ public static class DefaultParameterOverloadEmitter
         // unchanged.
         var candidateSpecs = new List<(int SymbolTrim, IReadOnlyList<int>? DropIndices)>();
         for (int trim = 1; trim <= ladderDepth; trim++)
+        {
+            if (trailingDefaultsAreMappable && !recoveredArities.Contains(ProjectedArityAfterTrim(allArgs, trim)))
+                continue;
             candidateSpecs.Add((trim, null));
+        }
         if (wantAllDefaultsForm)
             candidateSpecs.Add((defaultedIndices.Count, defaultedIndices));
 
@@ -594,7 +612,8 @@ public static class DefaultParameterOverloadEmitter
                     // A same-named declaration of the type that a consumer could not tell this overload
                     // from — the same C# signature (CS0111), or a call both bind equally well (CS0121).
                     if (TryFindSignatureCollision(methodDecl, overloadDecl, projectedKey, requiredCount, env, out var collidingKey,
-                            costByProjectedArity: failableTrimsAreNew && (dropIndices == null || everyDefaultIsTrailing)))
+                            costByProjectedArity: (failableTrimsAreNew || recoveredArities.Count > 0)
+                                && (dropIndices == null || everyDefaultIsTrailing)))
                     {
                         logger.LogDebug(
                             "DefaultParameterOverload: declining overload (trim {Trim}) for {Name} — a consumer could not tell it from the sibling {Other}: {Key}",
@@ -927,6 +946,26 @@ public static class DefaultParameterOverloadEmitter
             }
         }
         return true;
+    }
+
+    private static readonly IReadOnlySet<int> NoArities = new HashSet<int>();
+
+    /// <summary>
+    /// How many projected parameters a trailing trim of <paramref name="trim"/> defaults leaves: the
+    /// kept parameters the projection does not drop (caller-location and empty-tuple parameters), as
+    /// <see cref="OverloadDefaultFloor"/> counts an argument list. An async member's trailing
+    /// <c>CancellationToken</c> is not counted.
+    /// </summary>
+    private static int ProjectedArityAfterTrim(IReadOnlyList<ArgumentDecl> args, int trim)
+    {
+        var dropped = new HashSet<int>(WithDebugParameters(args, TrailingTrimIndices(args, trim)));
+        int arity = 0;
+        for (int i = 0; i < args.Count; i++)
+        {
+            if (!dropped.Contains(i) && !IsDebugParameter(args[i]) && !args[i].SwiftTypeSpec.IsEmptyTuple)
+                arity++;
+        }
+        return arity;
     }
 
     /// <summary>
