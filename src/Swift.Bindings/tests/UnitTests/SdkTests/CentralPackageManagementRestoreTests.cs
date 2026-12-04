@@ -59,12 +59,14 @@ namespace BindingsGeneration.Tests
             var sdkProps = Path.Combine(FindRepoRoot(), "src", "Swift.Bindings.Sdk", "Sdk", "Sdk.props");
             // The real SDK props, with the plain .NET targets: restore and pack are what is under
             // test, not the Apple build the SDK's own targets drive (Sdk.props registers the SDK's
-            // per-TFM pack hook, stubbed here).
+            // per-TFM pack hook, stubbed here). The project targets the running SDK's own framework,
+            // whose reference pack ships inside the SDK: the feed is cleared, so the reference pack of
+            // an older framework, which would have to be downloaded, cannot restore.
             File.WriteAllText(project, $"""
                 <Project>
                   <Import Project="{sdkProps}" />
                   <PropertyGroup>
-                    <TargetFramework>net10.0</TargetFramework>
+                    <TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework>
                     <PackageId>Example.Binding</PackageId>
                     <Version>1.0.0</Version>
                     <Authors>test</Authors>

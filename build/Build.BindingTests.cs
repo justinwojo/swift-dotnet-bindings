@@ -1413,15 +1413,48 @@ partial class Build
     /// starts with <see cref="EnsureGeneratorBuilt"/>, so a stale generator is rebuilt while the
     /// fixture builds; the regeneration's own call then finds it current, or reports its build
     /// failure at the regeneration's slot as a serial run would.
+    /// On a machine with fewer than <see cref="MinProcessorsToOverlapKitchenGates"/> processors the
+    /// kitchen gates are not started early: each runs at its verdict slot (see
+    /// <see cref="TakeKitchenVerdict"/>), as before the overlap. Each kitchen's generator verifies its
+    /// C# with a build that has a fixed timeout, and on a small machine (a hosted CI runner has three)
+    /// the regeneration's Swift and C# builds starve that build past it.
     /// </summary>
-    (Task Resilience, Task Ingestion) StartKitchenGates() =>
-        (Task.Run(RunResilienceKitchenGate), Task.Run(RunIngestionKitchenGate));
+    (Task Resilience, Task Ingestion) StartKitchenGates()
+    {
+        if (Environment.ProcessorCount >= MinProcessorsToOverlapKitchenGates)
+            return (Task.Run(RunResilienceKitchenGate), Task.Run(RunIngestionKitchenGate));
 
-    /// <summary>Waits for every task to finish, ignoring how: the caller has already taken, or is reporting ahead of, their verdicts.</summary>
+        Log.Information("{Count} processors: the kitchen gates run at their verdict slots, not alongside the regeneration",
+            Environment.ProcessorCount);
+        return (new Task(RunResilienceKitchenGate), new Task(RunIngestionKitchenGate));
+    }
+
+    const int MinProcessorsToOverlapKitchenGates = 6;
+
+    /// <summary>
+    /// Takes a kitchen gate's verdict, first running it here if <see cref="StartKitchenGates"/>
+    /// deferred it.
+    /// </summary>
+    static void TakeKitchenVerdict(Task kitchen)
+    {
+        if (kitchen.Status == TaskStatus.Created)
+            kitchen.RunSynchronously();
+        kitchen.GetAwaiter().GetResult();
+    }
+
+    /// <summary>
+    /// Waits for every task to finish, ignoring how: the caller has already taken, or is reporting
+    /// ahead of, their verdicts. A task that was never started (a deferred kitchen gate the run
+    /// failed before reaching) is skipped.
+    /// </summary>
     static void WaitQuietly(params Task[] tasks)
     {
         foreach (var task in tasks)
+        {
+            if (task.Status == TaskStatus.Created)
+                continue;
             ((IAsyncResult)task).AsyncWaitHandle.WaitOne();
+        }
     }
 
     // ============================================================
@@ -1671,16 +1704,18 @@ partial class Build
                     // an identical name/suffix, and left no dangling wrapper symbol. Runs unconditionally on
                     // every --compile-only so CI exercises the loop's compile → attribute → withdraw path,
                     // not just the happy generation. Fail-closed on every assertion by construction.
-                    // Started with the run; its verdict is taken here.
-                    resilienceKitchen.GetAwaiter().GetResult();
+                    // Started with the run (or deferred to here; see StartKitchenGates); its verdict is
+                    // taken here.
+                    TakeKitchenVerdict(resilienceKitchen);
 
                     // Input-graph closure preflight gate: build a two-module fixture (IngestionBridge, which
                     // @_exported-imports IngestionBase) and assert that a CLOSED graph binds while a MISSING
                     // transitive fails EARLY with a structured SWIFTBIND119 obligation (no SWIFTBIND111, no
                     // artifacts). Runs unconditionally on every --compile-only so CI proves the primary
                     // module's import graph is closed before ABI parsing. Fail-closed on every assertion.
-                    // Started with the run; its verdict is taken here.
-                    ingestionKitchen.GetAwaiter().GetResult();
+                    // Started with the run (or deferred to here; see StartKitchenGates); its verdict is
+                    // taken here.
+                    TakeKitchenVerdict(ingestionKitchen);
                 }
                 finally
                 {
