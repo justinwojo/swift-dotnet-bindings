@@ -75,13 +75,17 @@ public static partial class RuntimeContract
     /// epoch below this floor were generated before the current dispatch contract was established
     /// and cannot be dispatched correctly, so they are rejected at module load. This is a
     /// deliberate semantic value: raise it to the current minor only when a minor introduces a real
-    /// dispatch-contract break (see the bump discipline above). Epoch 11000 = <c>11.0</c>, a
+    /// dispatch-contract break (see the bump discipline above). Epoch 11000 = <c>11.0</c> was a
     /// compatibility reset: 11.0 bindings register their Swift classes' <c>Hashable</c> witnesses
     /// at module init, carry object keys, elements and values as <c>SwiftObjectKey</c> carriers and
-    /// key enum case tags by name, so every 0.x binding predates the contract and is rejected at
-    /// load rather than misread at use.
+    /// key enum case tags by name, so every 0.x binding predates the contract. Epoch 11001 =
+    /// <c>11.1</c> changes who owns a value payload that crosses a generated call: an
+    /// <c>Inline</c>-registered payload such as <c>AnyError</c> is copied out of its result slot,
+    /// and a thrown error's payload is released by exactly one side. An 11.0 binding on this
+    /// runtime could release such a payload early or twice, so it is rejected at load rather than
+    /// misread at use.
     /// </summary>
-    public const int MinimumSupportedGeneratedVersion = 11000;
+    public const int MinimumSupportedGeneratedVersion = 11001;
 
     /// <summary>
     /// Asserts that a generated binding built against <paramref name="generatedAgainstVersion"/>

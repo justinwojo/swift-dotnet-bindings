@@ -106,6 +106,7 @@ public class RuntimeContractTests
     [InlineData("1.0.0", 1000)] // a real 1.0 is epoch 1000, clear of the dev sentinel
     [InlineData("1.15.0", 1015)] // distinct from 0.15 (epoch 15)
     [InlineData("11.0.0", 11000)] // the 11.0 compatibility reset
+    [InlineData("11.1.0", 11001)] // the 11.1 payload-ownership floor
     [InlineData("garbage", 0)] // unparseable degrades to the always-compatible sentinel
     [InlineData("x.8.0", 0)] // non-integer major fails closed to the sentinel
     public void ParseEpoch_MapsVersionToEpoch(string version, int expected)
@@ -132,7 +133,23 @@ public class RuntimeContractTests
     {
         Assert.False(RuntimeContract.IsGeneratedVersionSupported(
             generatedAgainst, runtimeVersion: 11000, RuntimeContract.MinimumSupportedGeneratedVersion));
+    }
+
+    [Theory]
+    [InlineData(20)] // 0.20, the last 0.x release
+    [InlineData(11000)] // 11.0: predates the 11.1 payload-ownership contract
+    public void Floor_RejectsPre11_1Bindings_On11_1Runtime(int generatedAgainst)
+    {
+        Assert.False(RuntimeContract.IsGeneratedVersionSupported(
+            generatedAgainst, runtimeVersion: 11001, RuntimeContract.MinimumSupportedGeneratedVersion));
+    }
+
+    [Theory]
+    [InlineData(11001, 11001)] // an 11.1 binding on its own runtime
+    [InlineData(11001, 11002)] // an 11.1 binding on a later minor that leaves the floor alone
+    public void Floor_Accepts11_1Bindings(int generatedAgainst, int runtimeVersion)
+    {
         Assert.True(RuntimeContract.IsGeneratedVersionSupported(
-            11000, runtimeVersion: 11000, RuntimeContract.MinimumSupportedGeneratedVersion));
+            generatedAgainst, runtimeVersion, RuntimeContract.MinimumSupportedGeneratedVersion));
     }
 }

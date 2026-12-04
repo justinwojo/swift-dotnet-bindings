@@ -36,9 +36,13 @@ and the pack fails on any other epoch), so a later floor can refuse it like any 
 that asserts epoch 0 against a release runtime fails the consumer's build (`SWIFTBIND144`), though
 the load gate itself still accepts it.
 
-The current floor is **11000** (11.0), a compatibility reset: 11.0 bindings register their Swift
-classes' `Hashable` witnesses at module init, carry object keys, elements and values as
-`SwiftObjectKey` carriers and key enum case tags by name, so every 0.x binding is rejected at load
+The current floor is **11001** (11.1). 11.0 (epoch 11000) was a compatibility reset: 11.0 bindings
+register their Swift classes' `Hashable` witnesses at module init, carry object keys, elements and
+values as `SwiftObjectKey` carriers and key enum case tags by name, so every 0.x binding is rejected
+at load and must be regenerated. 11.1 raised the floor again because it changes who owns a value
+payload that crosses a generated call: an `Inline`-registered payload such as `AnyError` is copied
+out of its result slot, and a thrown error's payload is released by exactly one side. An 11.0
+binding on an 11.1 runtime could release such a payload early or twice, so it is rejected at load
 and must be regenerated. Raise it only for a real module-initializer/runtime dispatch-contract
 break; additive work leaves it unchanged. The floor is a release decision, not automatically raised
 on every minor. The load check is narrower than the NuGet policy: manually bypassing a dependency
