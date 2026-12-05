@@ -200,4 +200,70 @@ public class OverlappingDefaultTests : TestBase
     }
 
     #endregion
+
+    #region A newer overload gives up its defaults
+
+    public void TestLightShadow_NewerInitializerLeavesTheOlderDefaults()
+    {
+        // The empty call compiles only because init(layers:), introduced later, gave up its default;
+        // it binds init(maximumDistance:depthBias:) with the defaults that initializer always had.
+        using var empty = new OverlapLightShadow();
+        AssertEqual("distance", empty.Origin.ToString(), "An empty call must bind the older initializer");
+        AssertEqual(5.0f, empty.MaximumDistance, "maximumDistance must keep its default of 5");
+        AssertEqual(1.0f, empty.DepthBias, "depthBias must keep its default of 1");
+
+        using var distance = new OverlapLightShadow(2f);
+        AssertEqual("distance", distance.Origin.ToString(), "A one-float call must bind the older initializer");
+        AssertEqual(2f, distance.MaximumDistance, "maximumDistance must be the argument");
+        AssertEqual(1.0f, distance.DepthBias, "depthBias must keep its default");
+
+        using var both = new OverlapLightShadow(2f, 0.5f);
+        AssertEqual(0.5f, both.DepthBias, "depthBias must be the argument");
+
+        if (!(OperatingSystem.IsIOSVersionAtLeast(16) || OperatingSystem.IsMacOSVersionAtLeast(13)
+            || OperatingSystem.IsTvOSVersionAtLeast(16)))
+        {
+            TestLogger.Info("OverlapLightShadow.init(layers:) requires iOS 16, macOS 13 or tvOS 16; skipping its calls.");
+            return;
+        }
+        using var layerSet = new OverlapLayerSet(3);
+        using var layered = new OverlapLightShadow(layerSet);
+        AssertEqual("layers", layered.Origin.ToString(), "A layer set must reach init(layers:)");
+        AssertEqual(3L, layered.LayerMask, "The layer set must reach Swift");
+
+        using var noLayers = new OverlapLightShadow(layers: null);
+        AssertEqual("layers", noLayers.Origin.ToString(), "An explicit null must reach init(layers:)");
+        AssertEqual(-1L, noLayers.LayerMask, "A null layer set must arrive as nil");
+    }
+
+    public void TestSpotShadow_ParameterlessInitializerTakesTheEmptyCall()
+    {
+        using var empty = new OverlapSpotShadow();
+        AssertEqual("empty", empty.Origin.ToString(), "An empty call must bind init()");
+
+        using var distance = new OverlapSpotShadow(2f);
+        AssertEqual("distance", distance.Origin.ToString(), "A one-float call must bind init(maximumDistance:depthBias:)");
+        AssertEqual(1.0f, distance.DepthBias, "depthBias must keep its default");
+
+        // Compiles only while maximumDistance keeps its default.
+        using var biased = new OverlapSpotShadow(depthBias: 0.5f);
+        AssertEqual("distance", biased.Origin.ToString(), "A depthBias-only call must bind init(maximumDistance:depthBias:)");
+        AssertEqual(5.0f, biased.MaximumDistance, "maximumDistance must keep its default of 5");
+        AssertEqual(0.5f, biased.DepthBias, "depthBias must be the argument");
+
+        if (!(OperatingSystem.IsIOSVersionAtLeast(16) || OperatingSystem.IsMacOSVersionAtLeast(13)
+            || OperatingSystem.IsTvOSVersionAtLeast(16)))
+        {
+            TestLogger.Info("OverlapSpotShadow.init(layers:) requires iOS 16, macOS 13 or tvOS 16; skipping its calls.");
+            return;
+        }
+        using var layerSet = new OverlapLayerSet(4);
+        using var layered = new OverlapSpotShadow(layers: layerSet);
+        AssertEqual(4L, layered.LayerMask, "A layer set must reach init(layers:)");
+        using var noLayers = new OverlapSpotShadow(layers: null);
+        AssertEqual("layers", noLayers.Origin.ToString(), "An explicit null must reach init(layers:)");
+        AssertEqual(-1L, noLayers.LayerMask, "A null layer set must arrive as nil");
+    }
+
+    #endregion
 }

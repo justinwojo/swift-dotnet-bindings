@@ -230,3 +230,72 @@ public func overlapSeal(_ nonce: [UInt8], extra: [UInt8]? = nil, size: Int = 16)
 public func overlapSeal(_ nonce: [UInt8], tag: [UInt8], extra: [UInt8]? = nil) -> String {
     return "tagged nonce=\(nonce.count) tag=\(tag.count) extra=\(extra.map { String($0.count) } ?? "nil")"
 }
+
+// MARK: - A newer overload gives up its defaults, never an older one's
+//
+// RealityFoundation's `DirectionalLightComponent.Shadow` shape: `init(maximumDistance:depthBias:)`
+// with every parameter defaulted, and an `init(layers:)` added in a later OS whose one parameter is
+// also defaulted. An empty call reaches both. The newer initializer gives up its C# default, so the
+// older one keeps the defaults its callers (and a package copy built with an SDK that lacked the
+// newer initializer) already compiled in. `OverlapSpotShadow` is the full shape, with `init()`, which
+// takes the empty call; the older defaulted initializer still keeps every default.
+
+public struct OverlapLayerSet {
+    public var mask: UInt32
+    public init(mask: UInt32) { self.mask = mask }
+}
+
+public struct OverlapLightShadow {
+    public var maximumDistance: Float
+    public var depthBias: Float
+    public var layerMask: Int64
+    public var origin: String
+
+    public init(maximumDistance: Float = 5.0, depthBias: Float = 1.0) {
+        self.maximumDistance = maximumDistance
+        self.depthBias = depthBias
+        self.layerMask = -1
+        self.origin = "distance"
+    }
+}
+
+@available(iOS 16.0, macOS 13.0, tvOS 16.0, *)
+extension OverlapLightShadow {
+    public init(layers: OverlapLayerSet? = nil) {
+        self.maximumDistance = 5.0
+        self.depthBias = 1.0
+        self.layerMask = layers.map { Int64($0.mask) } ?? -1
+        self.origin = "layers"
+    }
+}
+
+public struct OverlapSpotShadow {
+    public var maximumDistance: Float
+    public var depthBias: Float
+    public var layerMask: Int64
+    public var origin: String
+
+    public init() {
+        self.maximumDistance = 0
+        self.depthBias = 0
+        self.layerMask = -1
+        self.origin = "empty"
+    }
+
+    public init(maximumDistance: Float = 5.0, depthBias: Float = 1.0) {
+        self.maximumDistance = maximumDistance
+        self.depthBias = depthBias
+        self.layerMask = -1
+        self.origin = "distance"
+    }
+}
+
+@available(iOS 16.0, macOS 13.0, tvOS 16.0, *)
+extension OverlapSpotShadow {
+    public init(layers: OverlapLayerSet? = nil) {
+        self.maximumDistance = 5.0
+        self.depthBias = 1.0
+        self.layerMask = layers.map { Int64($0.mask) } ?? -1
+        self.origin = "layers"
+    }
+}

@@ -370,6 +370,323 @@ public class OverlappingOptionalTailTests
             ("t.PickAsync(1, true, 2, false)", "a,b,c,d,cancellationToken"));
     }
 
+    [Fact]
+    public void NewerInitializer_YieldsItsDefaults_ToTheOlderLongerInitializer()
+    {
+        // RealityFoundation's DirectionalLightComponent.Shadow: init(maximumDistance:depthBias:) with
+        // both parameters defaulted since iOS 13, and init(layers:) added in iOS 27 with its one
+        // parameter defaulted. new Shadow() reaches both. The newer initializer gives up its default:
+        // the older one keeps the defaults its callers, and the package's copy built with an SDK that
+        // lacked init(layers:), already compiled in.
+        var type = NewClass("Shadow");
+        var older = Init(type, Arg("maximumDistance", "Swift.Float", "5.0"), Arg("depthBias", "Swift.Float", "1.0"));
+        older.AvailabilityAnnotations = [Introduced("iOS", "13.0"), Introduced("macOS", "10.15")];
+        var newer = Init(type, Arg("layers", "Swift.Optional<TestModule.Layers>", "nil"));
+        newer.AvailabilityAnnotations = [Introduced("iOS", "27.0"), Introduced("macOS", "27.0")];
+        type.Methods.Add(older);
+        type.Methods.Add(newer);
+        var db = CreateTypeDatabase([type], [("Layers", TypeRecordKind.Class)]);
+
+        Assert.Equal(0, OverloadDefaultFloor.RequiredFloor(older, db));
+        Assert.Equal(1, OverloadDefaultFloor.RequiredFloor(newer, db));
+        Assert.Empty(OverloadDefaultFloor.RecoverableArities(newer, db));
+
+        var emitted = EmitClass(type, ("Layers", TypeRecordKind.Class));
+        var olderCtor = PublicMembers(emitted, "Shadow", "Shadow").Single(c => c.ParameterList.Parameters.Count == 2);
+        Assert.Equal(["5.0f", "1.0f"], olderCtor.ParameterList.Parameters.Select(p => p.Default?.Value.ToString()));
+        AssertCallsBindParameters(emitted, "Shadow", "Shadow", "namespace TestModule { public class Layers { } }",
+            ("new Shadow()", "maximumDistance,depthBias"),
+            ("new Shadow(2f)", "maximumDistance,depthBias"),
+            ("new Shadow(2f, 0.5f)", "maximumDistance,depthBias"),
+            ("new Shadow(new TestModule.Layers())", "layers"),
+            ("new Shadow(layers: null)", "layers"));
+    }
+
+    [Fact]
+    public void EqualAvailability_LongerInitializerStillYields()
+    {
+        // Negative control: the same pair introduced together. Availability does not order them, so
+        // Swift's own choice still decides: the longer initializer's overlapping default goes.
+        var type = NewClass("Shadow");
+        var longer = Init(type, Arg("maximumDistance", "Swift.Float", "5.0"), Arg("depthBias", "Swift.Float", "1.0"));
+        longer.AvailabilityAnnotations = [Introduced("iOS", "27.0")];
+        var shorter = Init(type, Arg("layers", "Swift.Optional<TestModule.Layers>", "nil"));
+        shorter.AvailabilityAnnotations = [Introduced("iOS", "27.0")];
+        type.Methods.Add(longer);
+        type.Methods.Add(shorter);
+        var db = CreateTypeDatabase([type], [("Layers", TypeRecordKind.Class)]);
+
+        Assert.Equal(1, OverloadDefaultFloor.RequiredFloor(longer, db));
+        Assert.Equal(0, OverloadDefaultFloor.RequiredFloor(shorter, db));
+    }
+
+    [Fact]
+    public void UnknownAvailability_LongerInitializerStillYields()
+    {
+        // Negative control: neither member declares availability (a library without @available).
+        var type = NewClass("Shadow");
+        var longer = Init(type, Arg("maximumDistance", "Swift.Float", "5.0"), Arg("depthBias", "Swift.Float", "1.0"));
+        var shorter = Init(type, Arg("layers", "Swift.Optional<TestModule.Layers>", "nil"));
+        type.Methods.Add(longer);
+        type.Methods.Add(shorter);
+        var db = CreateTypeDatabase([type], [("Layers", TypeRecordKind.Class)]);
+
+        Assert.Equal(1, OverloadDefaultFloor.RequiredFloor(longer, db));
+        Assert.Equal(0, OverloadDefaultFloor.RequiredFloor(shorter, db));
+    }
+
+    [Fact]
+    public void NewerMethodOfEqualArity_YieldsAlone()
+    {
+        // blend(_:weight:) since iOS 13, blend(_:scale:) since iOS 27: Blend(1) fits both. Equal
+        // arity would cost both their defaults; the newer one gives up its default alone, and the
+        // short call stays with the older method.
+        var type = NewClass("Mixer");
+        var older = Method(type, "blend", Arg("a", "Swift.Int32"), Arg("weight", "Swift.Int32", "1"));
+        older.AvailabilityAnnotations = [Introduced("iOS", "13.0")];
+        var newer = Method(type, "blend", Arg("a", "Swift.Int32"), Arg("scale", "Swift.Double", "1.5"));
+        newer.AvailabilityAnnotations = [Introduced("iOS", "27.0")];
+        type.Methods.Add(older);
+        type.Methods.Add(newer);
+        var emitted = EmitClass(type);
+
+        AssertCallsBindParameters(emitted, "Mixer", "Blend", null,
+            ("t.Blend(1)", "a,weight"), ("t.Blend(1, 4)", "a,weight"), ("t.Blend(1, 2.5)", "a,scale"));
+    }
+
+    [Fact]
+    public void ParameterlessInitializer_KeepsTheEmptyCall_AndTheNewerInitializerStillYields()
+    {
+        // The full Shadow shape: init() and init(maximumDistance:depthBias:) since iOS 13, init(layers:)
+        // since iOS 27. new Shadow() fills every parameter of init(), so C# binds it there; the newer
+        // initializer still gives up its default to the older defaulted one, which keeps both of its own.
+        var type = NewClass("Shadow");
+        var empty = Init(type);
+        var distance = Init(type, Arg("maximumDistance", "Swift.Float", "5.0"), Arg("depthBias", "Swift.Float", "1.0"));
+        var layers = Init(type, Arg("layers", "Swift.Optional<TestModule.Layers>", "nil"));
+        empty.AvailabilityAnnotations = [Introduced("iOS", "13.0")];
+        distance.AvailabilityAnnotations = [Introduced("iOS", "13.0")];
+        layers.AvailabilityAnnotations = [Introduced("iOS", "27.0")];
+        type.Methods.Add(empty);
+        type.Methods.Add(distance);
+        type.Methods.Add(layers);
+        var db = CreateTypeDatabase([type], [("Layers", TypeRecordKind.Class)]);
+
+        Assert.Equal(0, OverloadDefaultFloor.RequiredFloor(distance, db));
+        Assert.Equal(1, OverloadDefaultFloor.RequiredFloor(layers, db));
+        AssertCallsBindParameters(EmitClass(type, ("Layers", TypeRecordKind.Class)), "Shadow", "Shadow",
+            "namespace TestModule { public class Layers { } }",
+            ("new Shadow()", ""),
+            ("new Shadow(2f)", "maximumDistance,depthBias"),
+            ("new Shadow(depthBias: 0.5f)", "maximumDistance,depthBias"),
+            ("new Shadow(layers: null)", "layers"));
+    }
+
+    [Fact]
+    public void NewerMember_GivesUpEnough_ThatNoNamedCallBindsBoth()
+    {
+        // f(_:flag:shared:) since iOS 13, f(_:shared:count:) since iOS 27. Requiring shared in the newer
+        // member clears every positional call, but F(1, shared: 2) would still fit both with a default
+        // left over; the newer member requires count as well, so that call stays with the older one.
+        var type = NewClass("Router");
+        var older = Method(type, "route", Arg("a", "Swift.Int32"), Arg("flag", "Swift.Bool", "false"), Arg("shared", "Swift.Int32", "0"));
+        older.AvailabilityAnnotations = [Introduced("iOS", "13.0")];
+        var newer = Method(type, "route", Arg("a", "Swift.Int32"), Arg("shared", "Swift.Int32", "0"), Arg("count", "Swift.Int64", "0"));
+        newer.AvailabilityAnnotations = [Introduced("iOS", "27.0")];
+        type.Methods.Add(older);
+        type.Methods.Add(newer);
+        var db = CreateTypeDatabase(type);
+
+        Assert.Equal(0, OverloadDefaultFloor.RequiredFloor(older, db));
+        Assert.Equal(3, OverloadDefaultFloor.RequiredFloor(newer, db));
+        AssertCallsBindParameters(EmitClass(type), "Router", "Route", null,
+            ("t.Route(1)", "a,flag,shared"),
+            ("t.Route(1, shared: 2)", "a,flag,shared"),
+            ("t.Route(1, true)", "a,flag,shared"),
+            ("t.Route(1, 2, 3L)", "a,shared,count"));
+    }
+
+    [Fact]
+    public void Floors_DoNotDependOnDeclarationOrder()
+    {
+        // set(_:factor:count:) since iOS 13, set(_:mode:) since iOS 16, set(flag:) since iOS 17, declared
+        // in every order. set(_:mode:) yields to the oldest and no longer reaches the empty call, so
+        // the newest keeps it rather than giving it up to a member that no longer competes for it.
+        foreach (var order in new[] { new[] { 0, 1, 2 }, new[] { 0, 2, 1 }, new[] { 1, 0, 2 }, new[] { 1, 2, 0 }, new[] { 2, 0, 1 }, new[] { 2, 1, 0 } })
+        {
+            var type = NewClass("Mode");
+            var oldest = Method(type, "set", Arg("a", "Swift.Int32"), Arg("factor", "Swift.Double", "0"), Arg("count", "Swift.Int64", "0"));
+            oldest.AvailabilityAnnotations = [Introduced("iOS", "13.0")];
+            var middle = Method(type, "set", Arg("a", "Swift.Int32", "0"), Arg("mode", "Swift.Int32", "0"));
+            middle.AvailabilityAnnotations = [Introduced("iOS", "16.0")];
+            var newest = Method(type, "set", Arg("flag", "Swift.Bool", "false"));
+            newest.AvailabilityAnnotations = [Introduced("iOS", "17.0")];
+            var members = new[] { oldest, middle, newest };
+            foreach (int k in order)
+                type.Methods.Add(members[k]);
+            var db = CreateTypeDatabase(type);
+
+            Assert.Equal(0, OverloadDefaultFloor.RequiredFloor(oldest, db));
+            Assert.Equal(2, OverloadDefaultFloor.RequiredFloor(middle, db));
+            Assert.Equal(0, OverloadDefaultFloor.RequiredFloor(newest, db));
+            AssertCallsBindParameters(EmitClass(type), "Mode", "Set", null,
+                ("t.Set()", "flag"),
+                ("t.Set(1)", "a,factor,count"),
+                ("t.Set(1, 2)", "a,mode"),
+                ("t.Set(true)", "flag"));
+        }
+    }
+
+    [Fact]
+    public void NewerMember_ThatCouldWinOneArgumentEach_LeavesThePairToTheArityRule()
+    {
+        // tune(_:shared:other:) since iOS 13 takes (Int32, Int64, Int32), tune(_:shared:other:) since
+        // iOS 27 takes (Int32, Int32, Int64). Even with every parameter required, Tune(1, shared: 2,
+        // other: 3) fits both and each converts one argument better, so requiring them would not
+        // settle the pair: the arity rule decides it as before.
+        var type = NewClass("Tuner");
+        var older = Method(type, "tune", Arg("a", "Swift.Int32"), Arg("shared", "Swift.Int64", "0"), Arg("other", "Swift.Int32", "0"));
+        older.AvailabilityAnnotations = [Introduced("iOS", "13.0")];
+        var newer = Method(type, "tune", Arg("a", "Swift.Int32"), Arg("shared", "Swift.Int32", "0"), Arg("other", "Swift.Int64", "0"));
+        newer.AvailabilityAnnotations = [Introduced("iOS", "27.0")];
+        type.Methods.Add(older);
+        type.Methods.Add(newer);
+        var db = CreateTypeDatabase(type);
+
+        Assert.Equal(2, OverloadDefaultFloor.RequiredFloor(older, db));
+        Assert.Equal(2, OverloadDefaultFloor.RequiredFloor(newer, db));
+    }
+
+    [Fact]
+    public void NewerAsyncMember_StillLeavesItsTokenToADefault_SoTheArityRuleDecides()
+    {
+        // fetch(_:flag:shared:) since iOS 13 and fetch(_:shared:) since iOS 27, both async. Requiring
+        // every parameter of the newer one leaves its CancellationToken defaulted, so FetchAsync(1,
+        // shared: 2) would need a default from each: the arity rule decides the pair as before.
+        var type = NewClass("Fetcher");
+        var older = Member(type, "fetch", isConstructor: false, isAsync: true,
+            [Arg("a", "Swift.Int32"), Arg("flag", "Swift.Bool", "false"), Arg("shared", "Swift.Int32", "0")]);
+        older.AvailabilityAnnotations = [Introduced("iOS", "13.0")];
+        var newer = Member(type, "fetch", isConstructor: false, isAsync: true,
+            [Arg("a", "Swift.Int32"), Arg("shared", "Swift.Int32", "0")]);
+        newer.AvailabilityAnnotations = [Introduced("iOS", "27.0")];
+        type.Methods.Add(older);
+        type.Methods.Add(newer);
+        var db = CreateTypeDatabase(type);
+
+        Assert.Equal(2, OverloadDefaultFloor.RequiredFloor(older, db));
+        Assert.Equal(0, OverloadDefaultFloor.RequiredFloor(newer, db));
+        AssertCallsBindParameters(EmitClass(type), "Fetcher", "FetchAsync", null,
+            ("t.FetchAsync(1, shared: 2)", "a,shared,cancellationToken"));
+    }
+
+    [Fact]
+    public void NewerAsyncMember_DoesNotYield_IntoANamedTieWithASiblingOfItsOwnAge()
+    {
+        // fetch(guardFlag:) since iOS 13; fetch(_:flag:shared:) and fetch(_:shared:) since iOS 27, all
+        // async. fetch(_:shared:) ties with the oldest on the empty call, but requiring its parameters
+        // would leave FetchAsync(1, shared: 2) to its contemporary as well, each needing a default (the
+        // token, and flag): it does not yield, and the arity rule settles the set.
+        var type = NewClass("Fetcher");
+        var oldest = Member(type, "fetch", isConstructor: false, isAsync: true, [Arg("guardFlag", "Swift.Bool", "false")]);
+        oldest.AvailabilityAnnotations = [Introduced("iOS", "13.0")];
+        var flagged = Member(type, "fetch", isConstructor: false, isAsync: true,
+            [Arg("a", "Swift.Int32"), Arg("flag", "Swift.Bool", "false"), Arg("shared", "Swift.Int32", "0")]);
+        flagged.AvailabilityAnnotations = [Introduced("iOS", "27.0")];
+        var shared = Member(type, "fetch", isConstructor: false, isAsync: true,
+            [Arg("a", "Swift.Int32", "0"), Arg("shared", "Swift.Int32", "0")]);
+        shared.AvailabilityAnnotations = [Introduced("iOS", "27.0")];
+        type.Methods.Add(oldest);
+        type.Methods.Add(flagged);
+        type.Methods.Add(shared);
+
+        AssertCallsBindParameters(EmitClass(type), "Fetcher", "FetchAsync", null,
+            ("t.FetchAsync()", "guardFlag,cancellationToken"),
+            ("t.FetchAsync(1, shared: 2)", "a,shared,cancellationToken"));
+    }
+
+    [Fact]
+    public void NewerMember_YieldsTheSameWay_InEveryDeclarationOrder()
+    {
+        // Two members introduced together and a third introduced later that ties with both. Every
+        // declaration order gives each member the same floor, and the named call that reaches all
+        // three binds the oldest-declared defaults rather than tying.
+        var orders = new[] { new[] { 0, 1, 2 }, new[] { 1, 0, 2 }, new[] { 2, 1, 0 }, new[] { 0, 2, 1 }, new[] { 1, 2, 0 }, new[] { 2, 0, 1 } };
+        string? expected = null;
+        foreach (var order in orders)
+        {
+            var type = NewClass("Slots");
+            var members = new[]
+            {
+                Method(type, "fill", Arg("a", "Swift.Int32"), Arg("flag", "Swift.Bool", "false"), Arg("shared", "Swift.Int32", "0"), Arg("other", "Swift.Int32", "0")),
+                Method(type, "fill", Arg("a", "Swift.Int32"), Arg("slot", "Swift.Int32"), Arg("extra", "Swift.Double", "0"), Arg("pad", "Swift.Int32", "0"), Arg("reserve", "Swift.Int32", "0")),
+                Method(type, "fill", Arg("a", "Swift.Int32"), Arg("shared", "Swift.Int32", "0"), Arg("other", "Swift.Int32", "0"), Arg("tail", "Swift.Int32", "0")),
+            };
+            members[0].AvailabilityAnnotations = [Introduced("iOS", "13.0")];
+            members[1].AvailabilityAnnotations = [Introduced("iOS", "13.0")];
+            members[2].AvailabilityAnnotations = [Introduced("iOS", "27.0")];
+            foreach (int k in order)
+                type.Methods.Add(members[k]);
+            var db = CreateTypeDatabase(type);
+            var floors = string.Join(",", members.Select(m => OverloadDefaultFloor.RequiredFloor(m, db)));
+            Assert.Equal(expected ??= floors, floors);
+            AssertCallsBindParameters(EmitClass(type), "Slots", "Fill", null,
+                ("t.Fill(1, shared: 2, other: 3)", "a,flag,shared,other"));
+        }
+        Assert.Equal("0,0,4", expected);
+    }
+
+    [Theory]
+    [InlineData(ApplePlatform.iOS, "iOS 13.0", "iOS 27.0", -1)]
+    [InlineData(ApplePlatform.iOS, "iOS 27.0", "iOS 13.0", 1)]
+    [InlineData(ApplePlatform.iOS, "iOS 27.0", "iOS 27.0", 0)]
+    [InlineData(ApplePlatform.iOS, "", "iOS 27.0", -1)]
+    [InlineData(ApplePlatform.iOS, "", "", 0)]
+    // The target platform decides, not another platform's order.
+    [InlineData(ApplePlatform.macOS, "iOS 13.0,macOS 27.0", "iOS 27.0,macOS 15.0", 1)]
+    // Mac Catalyst takes the iOS floor when it is higher than its own.
+    [InlineData(ApplePlatform.MacCatalyst, "iOS 13.0,macCatalyst 13.0", "iOS 27.0,macCatalyst 14.0", -1)]
+    [InlineData(ApplePlatform.MacCatalyst, "iOS 13.0", "macCatalyst 27.0", -1)]
+    // Neither names tvOS: available there from the start, whatever other platforms declare.
+    [InlineData(ApplePlatform.tvOS, "iOS 13.0,macOS 10.15", "iOS 27.0,macOS 27.0", 0)]
+    public void CompareIntroduced_OrdersByTheTargetPlatformFloor(ApplePlatform platform, string a, string b, int expected)
+    {
+        var type = NewClass("Holder");
+        var first = Method(type, "first");
+        first.AvailabilityAnnotations = Floors(a);
+        var second = Method(type, "second");
+        second.AvailabilityAnnotations = Floors(b);
+        type.Methods.Add(first);
+        type.Methods.Add(second);
+
+        Assert.Equal(expected, OverloadDefaultFloor.CompareIntroduced(first, second, platform));
+        Assert.Equal(-expected, OverloadDefaultFloor.CompareIntroduced(second, first, platform));
+
+        static List<AvailabilityAnnotation> Floors(string spec) => spec.Split(',', StringSplitOptions.RemoveEmptyEntries)
+            .Select(f => f.Split(' ')).Select(f => Introduced(f[0], f[1])).ToList();
+    }
+
+    [Fact]
+    public void CompareIntroduced_ReadsTheEnclosingTypeAndIgnoresRuntimeAndInferredFloors()
+    {
+        // A member without its own floor takes its type's. A floor the binding only needs at runtime
+        // (a parameterized existential's metadata) is no introduction, nor is one the OS symbol
+        // inventory inferred, which can name the generating SDK rather than the member's release.
+        var type = NewClass("Holder");
+        type.AvailabilityAnnotations = [Introduced("iOS", "15.0")];
+        var inherited = Method(type, "inherited");
+        var runtimeOnly = Method(type, "runtimeOnly");
+        runtimeOnly.AvailabilityAnnotations = [Introduced("iOS", "16.0") with { IsRuntimeSupportFloor = true }];
+        var inferred = Method(type, "inferred");
+        inferred.AvailabilityAnnotations = [Introduced("iOS", "16.0") with { IsRuntimeSupportFloor = true, IsInferredOsFloor = true }];
+
+        Assert.Equal(0, OverloadDefaultFloor.CompareIntroduced(inherited, runtimeOnly, ApplePlatform.iOS));
+        Assert.Equal(0, OverloadDefaultFloor.CompareIntroduced(inherited, inferred, ApplePlatform.iOS));
+    }
+
+    private static AvailabilityAnnotation Introduced(string platform, string version)
+        => new(platform, version, null, null, false, false, null, null);
+
     #region Compile probe
 
     /// <summary>
@@ -596,6 +913,7 @@ public class OverlappingOptionalTailTests
                      ("Swift.Double", "System", "Double", "$sSdMa"),
                      ("Swift.Int64", "System", "Int64", "$ss5Int64VMa"),
                      ("Swift.Bool", "System", "Boolean", "$sSbMa"),
+                     ("Swift.Float", "System", "Single", "$sSfMa"),
                  })
         {
             swiftModule.RegisterType(

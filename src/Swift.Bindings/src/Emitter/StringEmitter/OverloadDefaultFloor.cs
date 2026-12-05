@@ -25,6 +25,22 @@ namespace BindingsGeneration;
 /// ambiguous in Swift too, so both lose the overlapping defaults. The synthetic
 /// <c>CancellationToken</c> is never made required.</para>
 ///
+/// <para>Availability comes first. A member Swift introduced later on the target platform
+/// (<see cref="CompareIntroduced"/>) than a sibling it ties with gives up every default it has (its
+/// ceiling), whichever is longer, and the older member keeps its own: they are compiled into its
+/// callers already, and into the copy of the package an older SDK built, which never saw the newer
+/// member. Taking them away would break those callers' source and make the copies disagree on a
+/// compiled-in value, which a multi-toolchain package merge refuses (SWIFTBIND138). A member that
+/// needs no default for any call it takes never ties on a default: C# prefers it whenever the
+/// older member's conversions are no better. The newer member yields so only when its ceiling clears
+/// every positional tie with an older member and no call that fills it can also fit a sibling of any
+/// age with two arguments converting differently (each member could then win one) or with its
+/// <c>CancellationToken</c> left to a default; otherwise the arity rule decides its pairs. The older
+/// members are then out of every positional tie with it, so they get the floors the copy of the
+/// package an older SDK built gives them. Members are decided oldest first,
+/// each against the older members as they then stand, so the result does not depend on declaration
+/// order. The arity rule then runs over every pair still tied, as it always has.</para>
+///
 /// <para>The set is one scope's emitting members: a type body's methods and initializers, or a
 /// module's free functions. A member is grouped under the C# name it emits as (the overload-name
 /// disambiguation; an initializer's constructor, or the static <c>CreateWith…</c> or
@@ -212,9 +228,43 @@ internal static class OverloadDefaultFloor
                 name, WithPassingModifiers(member, natural.ParameterTypes), Math.Min(required, arity)), ceiling));
         }
 
+        var requiredCounts = shapes.Select(s => s.Shape.RequiredCount).ToArray();
+
+        // Availability: a member introduced later than a sibling it ties with requires every parameter
+        // it can, and the older one keeps its defaults. Decided oldest first, each member against the
+        // strictly older members as they then stand, so no decision reads one it is ordered with.
+        var platform = AppleTypeSurfaceIndex.AmbientPlatform ?? ApplePlatform.iOS;
+        var introduced = shapes.Select(s => IntroducedOn(s.Decl, platform)).ToList();
+        var oldestFirst = Enumerable.Range(0, shapes.Count)
+            .OrderBy(k => introduced[k], Comparer<string?>.Create(CompareFloors))
+            .ToList();
+        foreach (int newer in oldestFirst)
+        {
+            var full = shapes[newer].Shape with { RequiredCount = shapes[newer].Ceiling };
+            bool tied = false, yields = true;
+            for (int older = 0; older < shapes.Count && yields; older++)
+            {
+                if (CompareFloors(introduced[older], introduced[newer]) >= 0)
+                    continue;
+                var held = shapes[older].Shape with { RequiredCount = requiredCounts[older] };
+                if (!OverloadAmbiguityGuard.AreAmbiguous(held, shapes[newer].Shape))
+                    continue;
+                tied = true;
+                yields = !OverloadAmbiguityGuard.AreAmbiguous(held, full);
+            }
+            // The yield must not open a tie the positional rule cannot see, with a sibling of any age.
+            for (int other = 0; other < shapes.Count && tied && yields; other++)
+            {
+                if (other != newer && string.Equals(shapes[other].Shape.Name, full.Name, StringComparison.Ordinal))
+                    yields = !FullCallMayTie(shapes[newer].Decl, full, shapes[other].Decl,
+                        shapes[other].Shape with { RequiredCount = requiredCounts[other] }, typeDatabase);
+            }
+            if (tied && yields)
+                requiredCounts[newer] = full.RequiredCount;
+        }
+
         // Raise floors until no pair is ambiguous. Raising a member's floor only narrows the calls it
         // takes, so a pair found unambiguous stays so and one pass settles every pair.
-        var requiredCounts = shapes.Select(s => s.Shape.RequiredCount).ToArray();
         for (int i = 0; i < shapes.Count; i++)
         {
             for (int j = i + 1; j < shapes.Count; j++)
@@ -223,10 +273,10 @@ internal static class OverloadDefaultFloor
                 var b = shapes[j].Shape with { RequiredCount = requiredCounts[j] };
                 if (!OverloadAmbiguityGuard.AreAmbiguous(a, b))
                     continue;
+                // The longer member gives up its overlap; equal arity gives up both.
                 int n = a.ParameterTypes.Count, m = b.ParameterTypes.Count;
                 int prefix = OverloadAmbiguityGuard.SharedPrefixLength(a.ParameterTypes, b.ParameterTypes);
                 int tieCeiling = Math.Min(prefix, Math.Min(n, m) - 1);
-                // The longer member gives up its overlap; equal arity gives up both.
                 if (n >= m)
                     requiredCounts[i] = Math.Max(requiredCounts[i], Math.Min(tieCeiling + 1, shapes[i].Ceiling));
                 if (m >= n)
@@ -263,6 +313,115 @@ internal static class OverloadDefaultFloor
             floors[shapes[i].Decl] = new MemberFloor(requiredCounts[i], recoverable);
         }
         return floors;
+    }
+
+    /// <summary>
+    /// Which of two members Swift introduced later on <paramref name="platform"/>: positive when
+    /// <paramref name="a"/> is the newer, negative when <paramref name="b"/> is, zero when neither
+    /// is (equal floors, or neither declares one).
+    /// </summary>
+    internal static int CompareIntroduced(MethodDecl a, MethodDecl b, ApplePlatform platform)
+        => CompareFloors(IntroducedOn(a, platform), IntroducedOn(b, platform));
+
+    /// <summary>
+    /// The highest version a member's own and its enclosing types' availability (an extension's
+    /// included) declare it introduced in on <paramref name="platform"/>; Mac Catalyst also takes the
+    /// iOS floor, as swiftc does. Null when none is declared: under <c>*</c> the member is available
+    /// on the platform from the start. Only declared availability counts. A floor the binding only
+    /// needs at runtime is no introduction, and one inferred from the OS symbol inventory can name the
+    /// generating SDK rather than the release that added the member.
+    /// </summary>
+    private static string? IntroducedOn(MethodDecl decl, ApplePlatform platform)
+    {
+        var platformName = OsSymbolFloorContext.AvailabilityPlatformOf(platform);
+        if (platformName == null)
+            return null;
+        var annotations = AvailabilityHelpers.MergeAvailabilityFromAncestors(decl.AvailabilityAnnotations, decl.ParentDecl);
+        if (annotations == null)
+            return null;
+        string? floor = null;
+        foreach (var annotation in annotations)
+        {
+            if (annotation.Platform is not { Length: > 0 } name
+                || !(name == platformName || platform == ApplePlatform.MacCatalyst && name == "iOS")
+                || annotation.IntroducedVersion is not { Length: > 0 } version
+                || annotation.IsUnconditionallyUnavailable
+                || annotation.IsRuntimeSupportFloor
+                || annotation.IsInferredOsFloor)
+                continue;
+            if (floor == null || AvailabilityHelpers.CompareOsVersions(version, floor) > 0)
+                floor = version;
+        }
+        return floor;
+    }
+
+    /// <summary>Orders two introduction floors; a missing floor is the older.</summary>
+    private static int CompareFloors(string? left, string? right) => (left, right) switch
+    {
+        (null, null) => 0,
+        (null, _) => -1,
+        (_, null) => 1,
+        _ => Math.Sign(AvailabilityHelpers.CompareOsVersions(left, right)),
+    };
+
+    /// <summary>
+    /// True when a call that fills every parameter of <paramref name="newer"/>'s
+    /// <paramref name="full"/> shape (leading arguments by position, the rest by name) can also fit
+    /// <paramref name="other"/>, reaching every parameter it requires, and C# might prefer neither:
+    /// two of its arguments have different parameter types, so each member could convert one of them
+    /// better; or the newer member still leaves its <c>CancellationToken</c> to a default, so the
+    /// preference for a candidate that needs no default does not apply. A position whose two types
+    /// admit no common argument
+    /// (<see cref="OverloadAmbiguityGuard.AreSeparated(IReadOnlyList{string}, IReadOnlyList{string}, IReadOnlyList{TypeSpec?}?, IReadOnlyList{TypeSpec?}?, ITypeDatabase?, IReadOnlyList{string?}?, IReadOnlyList{string?}?)"/>)
+    /// rules the call out. Otherwise the other member's conversions are better or no better, and C#
+    /// prefers the newer member, which needs no default.
+    /// </summary>
+    private static bool FullCallMayTie(MethodDecl newer, OverloadAmbiguityGuard.OverloadShape full,
+        MethodDecl other, OverloadAmbiguityGuard.OverloadShape held, ITypeDatabase typeDatabase)
+    {
+        int filled = full.RequiredCount, n = full.ParameterTypes.Count, m = held.ParameterTypes.Count;
+        var newerNames = OverloadAmbiguityGuard.ProjectedPositionNames(newer, n);
+        var olderNames = OverloadAmbiguityGuard.ProjectedPositionNames(other, m);
+        var newerSpecs = OverloadAmbiguityGuard.ProjectedPositionSpecs(newer, n);
+        var olderSpecs = OverloadAmbiguityGuard.ProjectedPositionSpecs(other, m);
+        for (int positional = 0; positional <= Math.Min(filled, m); positional++)
+        {
+            var reached = new bool[m];
+            int differing = 0;
+            bool fits = true;
+            for (int i = 0; i < filled && fits; i++)
+            {
+                int j = i < positional ? i : IndexOfName(olderNames, newerNames[i], positional);
+                fits = j >= 0 && !reached[j]
+                    && !OverloadAmbiguityGuard.AreSeparated([full.ParameterTypes[i]], [held.ParameterTypes[j]],
+                        [newerSpecs[i]], [olderSpecs[j]], typeDatabase);
+                if (!fits)
+                    break;
+                reached[j] = true;
+                if (!string.Equals(full.ParameterTypes[i], held.ParameterTypes[j], StringComparison.Ordinal))
+                    differing++;
+            }
+            for (int j = 0; j < held.RequiredCount && fits; j++)
+                fits = reached[j];
+            if (fits && (differing >= 2 || filled < n))
+                return true;
+        }
+        return false;
+
+        // A verbatim prefix is not part of a C# name: a call names `@for2` as `for2:`.
+        static int IndexOfName(IReadOnlyList<string?> names, string? name, int from)
+        {
+            if (name == null)
+                return -1;
+            var bare = NameProvider.StripVerbatimPrefix(name);
+            for (int k = from; k < names.Count; k++)
+            {
+                if (names[k] is { } candidate
+                    && string.Equals(NameProvider.StripVerbatimPrefix(candidate), bare, StringComparison.Ordinal))
+                    return k;
+            }
+            return -1;
+        }
     }
 
     /// <summary>
