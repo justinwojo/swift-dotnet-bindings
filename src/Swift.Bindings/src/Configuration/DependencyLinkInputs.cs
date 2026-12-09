@@ -412,7 +412,7 @@ namespace BindingsGeneration
             }
         }
 
-        private static bool IsStaticArchive(string path)
+        internal static bool IsStaticArchive(string path)
         {
             try
             {

@@ -369,6 +369,29 @@ public class CliOptions
                      "sibling-binding-project probe, so a dependency xcframework sitting in the " +
                      "consumer's own directory cannot resolve to a self-ProjectReference. Optional.");
 
+    public Option<bool> InspectDependencies { get; } = new(
+        aliases: new[] { "--inspect-dependencies" },
+        description: "Inspect-dependencies mode: classify each --framework-dependency xcframework as static " +
+                     "(every slice a static archive, linked into the wrapper) or dynamic, report each static " +
+                     "dependency that a carrier in --native-carrier-list also ships into the app, and list the package id of " +
+                     "every project in --assets-file. Writes 'LINKAGE|<dep>|static|dynamic|unknown', " +
+                     "'CARRIER|<dep>|<carrier>|<name>' and 'PROJECT|<csproj>|<packageId>' lines to stdout. " +
+                     "Used by the SDK's SwiftFrameworkDependency checks (SWIFTBIND040/081/146/147).",
+        getDefaultValue: () => false);
+
+    public Option<string?> NativeCarrierList { get; } = new(
+        aliases: new[] { "--native-carrier-list" },
+        description: "A file listing, one path per line, the native references (.xcframework, .framework, .a, " +
+                     ".dylib) and referenced assemblies that ship native code into the app. Used by " +
+                     "--inspect-dependencies; an assembly's binding resource package ({name}.resources.zip or " +
+                     "{name}.resources/) is read. A file, not arguments: the paths come from restored packages " +
+                     "and never pass through a shell.");
+
+    public Option<string?> AssetsFile { get; } = new(
+        aliases: new[] { "--assets-file" },
+        description: "The project's NuGet restore assets file (project.assets.json). Used by " +
+                     "--inspect-dependencies to report the package id of each referenced project.");
+
     public Option<bool> EmitAppleTypesManifest { get; } = new(
         aliases: new[] { "--emit-apple-types-manifest" },
         description: "Emit-apple-types-manifest mode: ingest one or more Apple Xcode SDK ABI JSON dumps and write the " +
@@ -665,6 +688,9 @@ public class CliOptions
             AutoDepSpec,
             ExplicitDeps,
             ConsumerProject,
+            InspectDependencies,
+            NativeCarrierList,
+            AssetsFile,
             EmitAppleTypesManifest,
             AppleAbiJson,
             AppleIncludeTypes,

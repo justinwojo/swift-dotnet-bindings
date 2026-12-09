@@ -91,6 +91,9 @@ public static class BindingsGeneratorCommand
         var autoDepSpec = parseResult.GetValueForOption(options.AutoDepSpec);
         var explicitDeps = parseResult.GetValueForOption(options.ExplicitDeps);
         var consumerProject = parseResult.GetValueForOption(options.ConsumerProject);
+        var inspectDependencies = parseResult.GetValueForOption(options.InspectDependencies);
+        var nativeCarrierList = parseResult.GetValueForOption(options.NativeCarrierList);
+        var assetsFile = parseResult.GetValueForOption(options.AssetsFile);
         var emitAppleTypesManifest = parseResult.GetValueForOption(options.EmitAppleTypesManifest);
         var appleAbiJsonPaths = parseResult.GetValueForOption(options.AppleAbiJson);
         var appleIncludeTypes = parseResult.GetValueForOption(options.AppleIncludeTypes);
@@ -236,6 +239,25 @@ public static class BindingsGeneratorCommand
             try
             {
                 AutoDepResolver.Run(autoDepSpec, explicitDeps, Console.Out, consumerProject);
+                context.ExitCode = 0;
+            }
+            catch (Exception ex)
+            {
+                logger.LogError("{Message}", ex.Message);
+                context.ExitCode = 1;
+            }
+            return;
+        }
+
+        // Handle --inspect-dependencies: the linkage, second-carrier and project-package-id facts
+        // the SDK's SwiftFrameworkDependency checks need. Reads only Info.plists, archive headers,
+        // binding resource packages and the assets file, so it also runs BEFORE --platform
+        // validation. Emits the frozen LINKAGE|/CARRIER|/PROJECT| grammar (DependencyInspection).
+        if (inspectDependencies)
+        {
+            try
+            {
+                DependencyInspection.Run(frameworkDependencies, DependencyInspection.ReadCarrierList(nativeCarrierList), assetsFile, Console.Out);
                 context.ExitCode = 0;
             }
             catch (Exception ex)
@@ -4257,6 +4279,11 @@ public static class BindingsGeneratorCommand
         Console.WriteLine("Per-RID xcframework slicing — ignores binding-generation options:");
         Console.WriteLine("  --slice-xcframework  Stage a sliced copy of --xcframework into -o, retaining only slices the given --rid can consume.");
         Console.WriteLine("  --rid                NuGet RID (e.g. ios-arm64, osx-x64, maccatalyst-x64); when generating, defaults to the platform's arm64 RID.");
+        Console.WriteLine();
+        Console.WriteLine("Dependency inspection (used by SwiftBindings.Sdk) — ignores binding-generation options:");
+        Console.WriteLine("  --inspect-dependencies  Print LINKAGE|<dependency>|static|dynamic|unknown for each --framework-dependency, CARRIER lines for each carrier in --native-carrier-list that also ships a static one, and PROJECT lines from --assets-file.");
+        Console.WriteLine("  --native-carrier-list    A file of native references and referenced assemblies (one path per line) to check for a second copy of a static dependency.");
+        Console.WriteLine("  --assets-file            Optional. The restore assets file (project.assets.json) to read referenced projects' package ids from.");
         Console.WriteLine();
         Console.WriteLine("Apple types manifest (SwiftBindings.Apple) — ignores binding-generation options:");
         Console.WriteLine("  --emit-apple-types-manifest  Emit the Apple-types metadata manifest from ABI JSON dumps. With this flag, -o is a FILE path (the target .json), not a directory.");
