@@ -127,7 +127,8 @@ partial class Build
         if (bothBuild.ExitCode != 0)
             failures.Add($"control-147: declaring the library and keeping the ProjectReference must build (exit {bothBuild.ExitCode}).\n{Tail(bothBuild.Output)}");
         if (!bothBuild.Output.Contains($"warning SWIFTBIND147", StringComparison.Ordinal)
-            || !bothBuild.Output.Contains($"{StaticPackClassicProject}.dll' ships a library of the same name into the app", StringComparison.Ordinal))
+            || !bothBuild.Output.Split('\n').Any(l => l.Contains("warning SWIFTBIND147", StringComparison.Ordinal)
+                                                   && l.Contains($"{StaticPackClassicProject}.dll'", StringComparison.Ordinal)))
             failures.Add($"control-147: no SWIFTBIND147 naming {StaticPackClassicProject}.dll as a second carrier of the static library.\n{Tail(bothBuild.Output)}");
         if (bothBuild.Output.Contains("SWIFTBIND081", StringComparison.Ordinal))
             failures.Add($"control-147: SWIFTBIND081 fired although the ProjectReference's PackageId ({StaticPackClassicId}, file {StaticPackClassicProject}.csproj) is the declared one.");

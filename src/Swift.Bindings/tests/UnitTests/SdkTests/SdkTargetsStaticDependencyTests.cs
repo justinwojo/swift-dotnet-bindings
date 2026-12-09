@@ -5,6 +5,7 @@
 
 using System;
 using System.IO;
+using System.Linq;
 using Xunit;
 
 namespace BindingsGeneration.Tests
@@ -176,7 +177,8 @@ namespace BindingsGeneration.Tests
 
             Assert.True(exitCode != 0, $"Expected SWIFTBIND081.\n{output}");
             Assert.Contains("SWIFTBIND081", output);
-            Assert.Contains("It is a static library", output);
+            Assert.Contains("static library", output);
+            Assert.DoesNotContain("dynamic library", output);
             Assert.Contains("NativeOnly", output);
             Assert.Contains("SWIFTBIND147", output);
             // The old text invented "../{id}/{id}.Swift.<platform>.csproj", a project that never exists
@@ -199,9 +201,9 @@ namespace BindingsGeneration.Tests
 
             Assert.True(exitCode != 0, $"Expected SWIFTBIND081.\n{output}");
             Assert.Contains("SWIFTBIND081", output);
-            Assert.Contains("It is a dynamic library", output);
+            Assert.Contains("dynamic library", output);
             Assert.Contains("<PackageReference Include=\"DynKit.Bindings\"", output.Replace("&lt;", "<").Replace("&quot;", "\""));
-            Assert.DoesNotContain("It is a static library", output);
+            Assert.DoesNotContain("static library", output);
         }
 
         /// <summary>
@@ -289,8 +291,10 @@ namespace BindingsGeneration.Tests
 
             Assert.True(exitCode == 0, $"SWIFTBIND147 is a warning.\n{output}");
             Assert.Contains("SWIFTBIND147", output);
-            Assert.Contains($"'{nugetCopy}' ships a library of the same name into the app (as 'Registry.xcframework')", output);
-            Assert.Contains($"'{Path.Combine(classic, "Registry.Classic.dll")}' ships a library of the same name into the app (as 'libRegistry.a')", output);
+            // One warning per second carrier, each naming the carrier and the library it ships.
+            var warnings = output.Split('\n').Where(l => l.Contains("warning SWIFTBIND147", StringComparison.Ordinal)).ToList();
+            Assert.Contains(warnings, l => l.Contains($"'{nugetCopy}'", StringComparison.Ordinal) && l.Contains("'Registry.xcframework'", StringComparison.Ordinal));
+            Assert.Contains(warnings, l => l.Contains($"'{Path.Combine(classic, "Registry.Classic.dll")}'", StringComparison.Ordinal) && l.Contains("'libRegistry.a'", StringComparison.Ordinal));
         }
 
         [Fact]
@@ -440,8 +444,9 @@ namespace BindingsGeneration.Tests
             Assert.True(exitCode != 0, $"Expected SWIFTBIND146.\n{output}");
             Assert.Contains("SWIFTBIND146", output);
             Assert.Contains("Mixed.xcframework", output);
-            Assert.Contains("not every slice of it is a dynamic framework", output);
-            Assert.Contains("keep the ProjectReference", output);
+            // The mixed text asks for the owning package and keeps the reference; the static one does neither.
+            Assert.Contains("PackageId=\"...\" PackageVersion=\"...\"", output.Replace("&quot;", "\""));
+            Assert.Contains("keep the ProjectReference", output, StringComparison.OrdinalIgnoreCase);
         }
 
         [Fact]
