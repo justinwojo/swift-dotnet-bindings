@@ -551,7 +551,15 @@ partial class Build
               </ItemGroup>
             </Project>
             """);
+        WriteForceLoadAppSources(appDir, ForceLoadAppName);
+    }
 
+    // The probe app's Program.cs and Info.plist: reads the wrapper's registry, loads the SwiftUI bridge,
+    // then prints each component's process-wide registration count (REGISTERED / REGISTRATIONS lines).
+    // Shared with --static-dependency-pack, whose apps consume the same binding as a package or a
+    // ProjectReference.
+    static void WriteForceLoadAppSources(AbsolutePath appDir, string appNamespace)
+    {
         File.WriteAllText(appDir / "Program.cs", $$"""
             // Copyright (c) 2026 Justin Wojciechowski.
             // Licensed under the MIT License.
@@ -559,7 +567,7 @@ partial class Build
             using Foundation;
             using UIKit;
 
-            namespace ForceLoadApp;
+            namespace {{appNamespace}};
 
             public static class Application
             {
