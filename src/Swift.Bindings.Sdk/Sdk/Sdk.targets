@@ -219,6 +219,17 @@
     <Error Condition="'$(_SwiftBindingTargetKind)' != 'AppleFramework' AND '@(SwiftFramework)' != '' AND '$(SwiftFrameworkType)' == 'ObjC' AND '$(IsBindingProject)' != 'true'"
            Code="SWIFTBIND004"
            Text="xcframework '@(SwiftFramework)' is configured for ObjC binding (SwiftFrameworkType=ObjC), but &lt;IsBindingProject&gt;true&lt;/IsBindingProject&gt; is missing from the csproj body. The .NET iOS workload reads IsBindingProject at evaluation time to engage the bgen pipeline — without it, the generated ApiDefinition.cs will not be processed and the build will produce an empty binding assembly. Add &lt;IsBindingProject&gt;true&lt;/IsBindingProject&gt; to the same PropertyGroup that declares SwiftFrameworkType." />
+
+    <!-- The converse: IsBindingProject=true without SwiftFrameworkType=ObjC. The SDK binds a Swift
+         xcframework itself (the generated C#, the wrapper and the pack); IsBindingProject engages the
+         workload's Objective-C binding pipeline, whose bgen step then runs with no API definition and
+         fails with a bare "No API definition file specified" that names neither the property nor the
+         SDK. A project that also supplies its own ObjcBindingApiDefinition is left alone. -->
+    <Error Condition="'$(_SwiftBindingTargetKind)' != 'AppleFramework' AND '@(SwiftFramework)' != ''
+                      AND '$(SwiftFrameworkType)' != 'ObjC' AND '$(IsBindingProject)' == 'true'
+                      AND '@(ObjcBindingApiDefinition)' == ''"
+           Code="SWIFTBIND006"
+           Text="&lt;IsBindingProject&gt;true&lt;/IsBindingProject&gt; is set, but xcframework '@(SwiftFramework)' is bound as a Swift library: SwiftBindings.Sdk generates its C# and Swift wrapper and packs them itself. IsBindingProject engages the .NET Objective-C binding pipeline (bgen), which needs an API definition this project does not have. Remove &lt;IsBindingProject&gt; from the csproj. (Set &lt;SwiftFrameworkType&gt;ObjC&lt;/SwiftFrameworkType&gt; with it only when the xcframework is a pure Objective-C library.)" />
   </Target>
 
   <!-- ═══════════════════════════════════════════════════════════════════════ -->
@@ -252,19 +263,29 @@
     <!-- Shell variables use %24 (MSBuild percent-escape for $) to avoid
          MSBuild property evaluation of $VAR patterns. Same pattern as
          _ResolveSwiftAutoDetectedDependencies. -->
+    <!-- Each record is "<xcframework>|<project it was found next to>"; the project becomes the
+         item's SourceProject metadata, which _InspectSwiftFrameworkDependencies uses to tell a
+         SwiftBindings sibling (whose wrapper link already receives its natives through
+         GetSwiftFrameworkSearchPaths) from any other project. -->
     <Exec Condition="'$(_SwiftBindingTargetKind)' != 'AppleFramework'"
           Command="EXPLICIT=&quot;@(SwiftFrameworkDependency->'%(Filename)', ';')&quot;; \
-echo &quot;@(_UserProjectReference->'%(RootDir)%(Directory)', '%0A')&quot; | while IFS= read -r DIR; do \
-  [ -z &quot;%24DIR&quot; ] &amp;&amp; continue; \
+echo &quot;@(_UserProjectReference->'%(FullPath)', '%0A')&quot; | while IFS= read -r PROJ; do \
+  [ -z &quot;%24PROJ&quot; ] &amp;&amp; continue; \
+  DIR=`dirname &quot;%24PROJ&quot;`; \
   find &quot;%24DIR&quot; -maxdepth 1 -type d -name '*.xcframework' 2>/dev/null | while IFS= read -r XCF; do \
     NAME=`basename &quot;%24XCF&quot; .xcframework`; \
     case &quot;;%24EXPLICIT;&quot; in *&quot;;%24NAME;&quot;*) continue ;; esac; \
-    echo &quot;%24XCF&quot;; \
+    echo &quot;%24XCF|%24PROJ&quot;; \
   done; \
 done; true"
           ConsoleToMSBuild="true" StandardOutputImportance="low">
-      <Output TaskParameter="ConsoleOutput" ItemName="_AutoFrameworkDependency" />
+      <Output TaskParameter="ConsoleOutput" ItemName="_AutoFrameworkDependencyRecord" />
     </Exec>
+    <ItemGroup Condition="'@(_AutoFrameworkDependencyRecord)' != ''">
+      <_AutoFrameworkDependency Include="$([System.String]::Copy('%(_AutoFrameworkDependencyRecord.Identity)').Split('|')[0])">
+        <SourceProject>$([System.String]::Copy('%(_AutoFrameworkDependencyRecord.Identity)').Split('|')[1])</SourceProject>
+      </_AutoFrameworkDependency>
+    </ItemGroup>
   </Target>
 
   <!-- ═══════════════════════════════════════════════════════════════════════ -->
@@ -2043,9 +2064,11 @@ sed -i '' &quot;s|_SwiftBindingBridgeSliceCount&gt;[0-9]*|_SwiftBindingBridgeSli
     apply to (a framework-type xcframework, whose code ships in its own image, or a dynamic
     library, which always loads whole) is SWIFTBIND142 from the generator. The setting is part of the generation fingerprint, so toggling it relinks.
 
-    Other SwiftFrameworkDependency metadata: PackageId and PackageVersion (pack-time dependency
-    validation, SWIFTBIND081), ModuleDatabasePath (cross-module type resolution) and NativeOnly
-    (exempt from SWIFTBIND081).
+    Other SwiftFrameworkDependency metadata: PackageId and PackageVersion (the package that ships a
+    dynamic dependency, SWIFTBIND040; the managed reference SWIFTBIND081 looks for),
+    ModuleDatabasePath (cross-module type resolution) and NativeOnly (exempt from SWIFTBIND081).
+    A static dependency needs no PackageId: the wrapper carries its code (see
+    _InspectSwiftFrameworkDependencies).
   -->
   <Target Name="_ValidateSwiftFrameworkDependencyForceLoad"
           Condition="'@(SwiftFrameworkDependency)' != ''">
@@ -2062,11 +2085,168 @@ sed -i '' &quot;s|_SwiftBindingBridgeSliceCount&gt;[0-9]*|_SwiftBindingBridgeSli
   </Target>
 
   <!-- ═══════════════════════════════════════════════════════════════════════ -->
+  <!-- Target 2d: Who carries each dependency's code                           -->
+  <!-- ═══════════════════════════════════════════════════════════════════════ -->
+  <!--
+    A dependency xcframework reaches the app one of two ways, and which one decides what the binding
+    author must declare:
+
+      static   every slice is a static archive (a library-type xcframework of .a files, or a
+               framework whose binary is an archive). The wrapper link copies the code it uses
+               (all of it with ForceLoad) into the wrapper, so this binding's package carries it and
+               the app needs nothing else for it. Any other reference that also ships it into the
+               app is a SECOND copy (SWIFTBIND147).
+      dynamic  an image of its own that the wrapper loads at runtime. Something other than this
+               binding must ship it into the app: the package named by PackageId/PackageVersion
+               (SWIFTBIND040), or the ProjectReference it came from.
+
+    The generator's inspect-dependencies verb (Configuration/DependencyInspection.cs) reads each
+    xcframework's slices and answers "static", "dynamic" or "unknown" (mixed or unreadable, handled
+    like dynamic). It also reads the restore assets file for the package id NuGet gives each
+    referenced project (SWIFTBIND081). The frozen line grammar is LINKAGE|path|kind and
+    PROJECT|csproj|id; keep the verb, the parsing below and the consumers in lockstep.
+
+    An xcframework auto-discovered next to a ProjectReference (_DiscoverProjectReferenceDependencies)
+    is used for generation. When the project is a SwiftBindings binding (or a SwiftBindings project
+    beside it supplies the same xcframework), its natives already reach
+    the wrapper link through GetSwiftFrameworkSearchPaths. When it is any other project (a classic
+    Objective-C binding, say), nothing else would link it:
+      - dynamic (every slice): linked into the wrapper and the SwiftUI bridge here
+        (_SwiftForeignLinkedAutoDependency), while the referenced project keeps shipping the one
+        image both use;
+      - static, mixed or unreadable: SWIFTBIND146 (one text for static, one for the rest). Linking it would copy code the referenced project also ships, and
+        ForceLoad cannot be set on a discovered item. The author declares it as a
+        SwiftFrameworkDependency (which dedups the discovered item) and drops the ProjectReference
+        unless the binding's API needs its managed types.
+
+    Outputs: _SwiftStaticDependencyPaths, a ";path;path;" property of the full paths classified
+    static (SwiftFrameworkDependency and discovered alike), _SwiftProjectPackageId items (Identity =
+    package id, Project = full path), _SwiftBindingProjectRef (the user's ProjectReferences that are
+    SwiftBindings bindings) and _SwiftForeignLinkedAutoDependency.
+  -->
+  <Target Name="_InspectSwiftFrameworkDependencies"
+          DependsOnTargets="_DiscoverSwiftFrameworks;_DiscoverProjectReferenceDependencies">
+    <ItemGroup>
+      <_SwiftBindingProjectRef Remove="@(_SwiftBindingProjectRef)" />
+      <_SwiftForeignAutoDependency Remove="@(_SwiftForeignAutoDependency)" />
+      <_SwiftForeignLinkedAutoDependency Remove="@(_SwiftForeignLinkedAutoDependency)" />
+      <_SwiftDependencyInspection Remove="@(_SwiftDependencyInspection)" />
+      <_SwiftProjectPackageId Remove="@(_SwiftProjectPackageId)" />
+    </ItemGroup>
+
+    <!-- Which of the user's ProjectReferences are SwiftBindings bindings. Only the marker target is
+         called, never one that reads build state, so no stale result can be cached for later. -->
+    <MSBuild Projects="@(_UserProjectReference)"
+             Targets="GetSwiftBindingProjectIdentity"
+             SkipNonexistentProjects="true"
+             Properties="%(_UserProjectReference.SetTargetFramework);%(_UserProjectReference.SetConfiguration)"
+             BuildInParallel="false"
+             SkipNonexistentTargets="true"
+             Condition="'@(_UserProjectReference)' != '' AND '%(_UserProjectReference.SetTargetFramework)' != ''">
+      <Output TaskParameter="TargetOutputs" ItemName="_SwiftBindingProjectRef" />
+    </MSBuild>
+    <MSBuild Projects="@(_UserProjectReference)"
+             Targets="GetSwiftBindingProjectIdentity"
+             SkipNonexistentProjects="true"
+             Properties="%(_UserProjectReference.SetConfiguration)"
+             BuildInParallel="false"
+             SkipNonexistentTargets="true"
+             Condition="'@(_UserProjectReference)' != '' AND '%(_UserProjectReference.SetTargetFramework)' == ''">
+      <Output TaskParameter="TargetOutputs" ItemName="_SwiftBindingProjectRef" />
+    </MSBuild>
+    <PropertyGroup>
+      <_SwiftBindingProjectRefPaths>;@(_SwiftBindingProjectRef->'%(FullPath)');</_SwiftBindingProjectRefPaths>
+      <_SwiftBindingProjectRefPaths>$(_SwiftBindingProjectRefPaths.ToLowerInvariant())</_SwiftBindingProjectRefPaths>
+    </PropertyGroup>
+    <!-- An xcframework a referenced SwiftBindings project binds is that project's, even when a
+         foreign project in the same directory finds it too: the ones it declares, and the one it
+         discovers in its directory when it declares none. -->
+    <ItemGroup>
+      <_SwiftDiscoveringBindingRef Remove="@(_SwiftDiscoveringBindingRef)" />
+      <_SwiftDiscoveringBindingRef Include="@(_SwiftBindingProjectRef->'%(FullPath)')"
+          Condition="'%(_SwiftBindingProjectRef.DiscoversInDirectory)' == 'true'" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_SwiftDiscoveringBindingRefPaths>;@(_SwiftDiscoveringBindingRef);</_SwiftDiscoveringBindingRefPaths>
+      <_SwiftDiscoveringBindingRefPaths>$(_SwiftDiscoveringBindingRefPaths.ToLowerInvariant())</_SwiftDiscoveringBindingRefPaths>
+    </PropertyGroup>
+    <ItemGroup Condition="'@(_AutoFrameworkDependency)' != ''">
+      <_SwiftBindingSuppliedAutoDependency Remove="@(_SwiftBindingSuppliedAutoDependency)" />
+      <_SwiftBindingSuppliedAutoDependency Include="@(_AutoFrameworkDependency->'%(FullPath)')"
+          Condition="$(_SwiftDiscoveringBindingRefPaths.Contains(';$([System.String]::Copy('%(_AutoFrameworkDependency.SourceProject)').ToLowerInvariant());'))" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_SwiftBindingSuppliedAutoPaths>;@(_SwiftBindingProjectRef->'%(Supplies)', ';');@(_SwiftBindingSuppliedAutoDependency);</_SwiftBindingSuppliedAutoPaths>
+      <_SwiftBindingSuppliedAutoPaths>$(_SwiftBindingSuppliedAutoPaths.ToLowerInvariant())</_SwiftBindingSuppliedAutoPaths>
+    </PropertyGroup>
+    <ItemGroup Condition="'@(_AutoFrameworkDependency)' != ''">
+      <_SwiftForeignAutoDependency Include="@(_AutoFrameworkDependency)"
+          Condition="!$(_SwiftBindingProjectRefPaths.Contains(';$([System.String]::Copy('%(_AutoFrameworkDependency.SourceProject)').ToLowerInvariant());'))
+                     AND !$(_SwiftBindingSuppliedAutoPaths.Contains(';$([System.String]::Copy('%(_AutoFrameworkDependency.FullPath)').ToLowerInvariant());'))" />
+    </ItemGroup>
+
+    <PropertyGroup>
+      <_SwiftInspectAssetsFile Condition="'$(ProjectAssetsFile)' != '' AND Exists('$(ProjectAssetsFile)')">$(ProjectAssetsFile)</_SwiftInspectAssetsFile>
+      <_SwiftInspectCmd>dotnet exec &quot;$(_SwiftBindingGeneratorDir)Swift.Bindings.dll&quot; --inspect-dependencies</_SwiftInspectCmd>
+      <_SwiftInspectCmd Condition="'@(SwiftFrameworkDependency)' != ''">$(_SwiftInspectCmd) @(SwiftFrameworkDependency->' --framework-dependency &quot;%(FullPath)&quot;', '')</_SwiftInspectCmd>
+      <_SwiftInspectCmd Condition="'@(_SwiftForeignAutoDependency)' != ''">$(_SwiftInspectCmd) @(_SwiftForeignAutoDependency->' --framework-dependency &quot;%(FullPath)&quot;', '')</_SwiftInspectCmd>
+      <_SwiftInspectCmd Condition="'$(_SwiftInspectAssetsFile)' != '' AND '@(SwiftFrameworkDependency)' != ''">$(_SwiftInspectCmd) --assets-file &quot;$(_SwiftInspectAssetsFile)&quot;</_SwiftInspectCmd>
+    </PropertyGroup>
+    <Exec Condition="'@(SwiftFrameworkDependency)' != '' OR '@(_SwiftForeignAutoDependency)' != ''"
+          Command="$(_SwiftInspectCmd)"
+          ConsoleToMSBuild="true" StandardOutputImportance="low">
+      <Output TaskParameter="ConsoleOutput" ItemName="_SwiftDependencyInspection" />
+    </Exec>
+
+    <ItemGroup>
+      <_SwiftStaticDependency Remove="@(_SwiftStaticDependency)" />
+      <_SwiftStaticDependency Include="$([System.String]::Copy('%(_SwiftDependencyInspection.Identity)').Split('|')[1])"
+          Condition="'@(_SwiftDependencyInspection)' != ''
+                     AND $([System.String]::Copy('%(_SwiftDependencyInspection.Identity)').StartsWith('LINKAGE|'))
+                     AND $([System.String]::Copy('%(_SwiftDependencyInspection.Identity)').EndsWith('|static'))" />
+      <_SwiftDynamicDependency Remove="@(_SwiftDynamicDependency)" />
+      <_SwiftDynamicDependency Include="$([System.String]::Copy('%(_SwiftDependencyInspection.Identity)').Split('|')[1])"
+          Condition="'@(_SwiftDependencyInspection)' != ''
+                     AND $([System.String]::Copy('%(_SwiftDependencyInspection.Identity)').StartsWith('LINKAGE|'))
+                     AND $([System.String]::Copy('%(_SwiftDependencyInspection.Identity)').EndsWith('|dynamic'))" />
+      <_SwiftProjectPackageId Include="$([System.String]::Copy('%(_SwiftDependencyInspection.Identity)').Split('|')[2])"
+          Condition="'@(_SwiftDependencyInspection)' != ''
+                     AND $([System.String]::Copy('%(_SwiftDependencyInspection.Identity)').StartsWith('PROJECT|'))">
+        <Project>$([System.String]::Copy('%(_SwiftDependencyInspection.Identity)').Split('|')[1])</Project>
+      </_SwiftProjectPackageId>
+    </ItemGroup>
+    <PropertyGroup>
+      <_SwiftStaticDependencyPaths>;@(_SwiftStaticDependency);</_SwiftStaticDependencyPaths>
+      <_SwiftDynamicDependencyPaths>;@(_SwiftDynamicDependency);</_SwiftDynamicDependencyPaths>
+    </PropertyGroup>
+    <!-- Only an all-dynamic foreign xcframework is linked. One with any static slice (or unreadable)
+         would put static code into the wrapper beside the project's own copy, so it goes to 146. -->
+    <ItemGroup Condition="'@(_SwiftForeignAutoDependency)' != ''">
+      <_SwiftForeignStaticAutoDependency Include="@(_SwiftForeignAutoDependency)"
+          Condition="$(_SwiftStaticDependencyPaths.Contains(';%(_SwiftForeignAutoDependency.FullPath);'))" />
+      <_SwiftForeignMixedAutoDependency Include="@(_SwiftForeignAutoDependency)"
+          Condition="!$(_SwiftStaticDependencyPaths.Contains(';%(_SwiftForeignAutoDependency.FullPath);'))
+                     AND !$(_SwiftDynamicDependencyPaths.Contains(';%(_SwiftForeignAutoDependency.FullPath);'))" />
+      <_SwiftForeignLinkedAutoDependency Include="@(_SwiftForeignAutoDependency)"
+          Condition="$(_SwiftDynamicDependencyPaths.Contains(';%(_SwiftForeignAutoDependency.FullPath);'))" />
+    </ItemGroup>
+
+    <Error Condition="'@(_SwiftForeignStaticAutoDependency)' != '' AND '$(SwiftFrameworkType)' != 'ObjC'"
+           Code="SWIFTBIND146"
+           File="$(MSBuildProjectFullPath)"
+           Text="'%(_SwiftForeignStaticAutoDependency.Identity)' sits next to ProjectReference '%(_SwiftForeignStaticAutoDependency.SourceProject)', which is not a SwiftBindings binding, and it is a static library. Its code has to be linked into this binding's wrapper, which happens only for a declared dependency. Declare it:%0A%0A    &lt;SwiftFrameworkDependency Include=&quot;%(_SwiftForeignStaticAutoDependency.Identity)&quot; /&gt;%0A%0AIf it is a library-type xcframework (.a slices) with components that register themselves from static initializers, add ForceLoad=&quot;true&quot;. The wrapper then carries the library, and this package ships it, so neither this binding nor the app needs a reference to '%(_SwiftForeignStaticAutoDependency.SourceProject)' for its native code. Remove that ProjectReference unless this binding's API uses its managed types: that project ships its own copy of the library, and with both the app gets two (SWIFTBIND147)." />
+    <Error Condition="'@(_SwiftForeignMixedAutoDependency)' != '' AND '$(SwiftFrameworkType)' != 'ObjC'"
+           Code="SWIFTBIND146"
+           File="$(MSBuildProjectFullPath)"
+           Text="'%(_SwiftForeignMixedAutoDependency.Identity)' sits next to ProjectReference '%(_SwiftForeignMixedAutoDependency.SourceProject)', which is not a SwiftBindings binding, and not every slice of it is a dynamic framework (some are static, or could not be read). The SDK links an xcframework found this way only when every slice is dynamic: a static slice linked into this binding's wrapper would be a second copy of code '%(_SwiftForeignMixedAutoDependency.SourceProject)' ships. Declare it, naming the package that ships it:%0A%0A    &lt;SwiftFrameworkDependency Include=&quot;%(_SwiftForeignMixedAutoDependency.Identity)&quot; PackageId=&quot;...&quot; PackageVersion=&quot;...&quot; /&gt;%0A%0Aand keep the ProjectReference, which is how its dynamic slices reach the app. Its static slices are then linked into the wrapper as well, so on those platforms the app holds two copies (SWIFTBIND147). A build of the library that is dynamic in every slice avoids both." />
+  </Target>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════ -->
   <!-- Target 3: Invoke generator (gated on fingerprint)                      -->
   <!-- ═══════════════════════════════════════════════════════════════════════ -->
   <Target Name="_GenerateSwiftBindings"
           BeforeTargets="ResolveProjectReferences"
-          DependsOnTargets="_ValidateSwiftFrameworkDependencyForceLoad;_ComputeSwiftFingerprint;_ValidateSwiftAppleSupplementPrototypeDir">
+          DependsOnTargets="_ValidateSwiftFrameworkDependencyForceLoad;_InspectSwiftFrameworkDependencies;_ComputeSwiftFingerprint;_ValidateSwiftAppleSupplementPrototypeDir">
     <!--
       No Target-level Condition on @(SwiftFramework): MSBuild evaluates Target
       Conditions at evaluation time, but SwiftFramework items may only exist at
@@ -2441,12 +2621,13 @@ sed -i '' &quot;s|_SwiftBindingBridgeSliceCount&gt;[0-9]*|_SwiftBindingBridgeSli
            Code="SWIFTBIND134"
            Text="The wrapper compile of '$(_SwiftBindingWrapperModuleName)' was asked to route its Swift-convention imports through native bridges, but no lowering receipt was written: $(_SwiftBindingUnroutedBridgesCause). Members it would route would ship guarded and refuse with SwiftTransitionUnsupportedException on Mono and the CoreCLR interpreter. Fix the cause and rebuild, or set &lt;SwiftRouteBridges&gt;false&lt;/SwiftRouteBridges&gt; to ship them guarded." />
 
-    <!-- When wrapper failed and user-authored ProjectReferences exist, provide
-         two-pass build guidance. Uses _UserProjectReference (captured early in
-         _DiscoverProjectReferenceDependencies) to avoid firing for auto-injected
-         or ObjC refs where the hint is not relevant. -->
+    <!-- When wrapper failed and the user references a SwiftBindings binding project, provide
+         two-pass build guidance. Uses _SwiftBindingProjectRef (the user-authored ProjectReferences
+         that answered GetSwiftBindingProjectIdentity, _InspectSwiftFrameworkDependencies) so it does
+         not fire for auto-injected or ObjC refs, nor for a project that is not a SwiftBindings
+         binding, where "build the dependency first" cannot help. -->
     <Message Condition="'$(_SwiftBindingHasWrapperXCFramework)' != 'True'
-                        AND '@(_UserProjectReference)' != ''"
+                        AND '@(_SwiftBindingProjectRef)' != ''"
              Importance="high"
              Text="Hint: For multi-framework libraries, wrapper compilation may fail on the first build when dependency projects haven't been built yet. Build dependency projects first, then rebuild this project. See https://github.com/justinwojo/swift-dotnet-bindings/wiki/Multi-Framework-Libraries" />
   </Target>
@@ -2540,16 +2721,29 @@ sed -i '' &quot;s|_SwiftBindingBridgeSliceCount&gt;[0-9]*|_SwiftBindingBridgeSli
     closed and name the fix. A dependency that genuinely only needs native linkage can
     say so with NativeOnly="true" and is then exempt.
 
-    A managed reference counts as present when the PackageId matches a PackageReference,
-    a ProjectReference file name, or a ProjectReference file name's leading segment — the
-    generated binding project is named {PackageId}.Swift.{Platform}.csproj, so the raw
-    file name will not match on a local source build.
+    A managed reference counts as present when the PackageId matches a PackageReference, the
+    package id NuGet gives a referenced project (read from the restore assets file by
+    _InspectSwiftFrameworkDependencies, so a project whose file name differs from its PackageId
+    still matches), a ProjectReference file name, or a ProjectReference file name's leading
+    segment — the generated binding project is named {PackageId}.Swift.{Platform}.csproj, so the
+    raw file name will not match on a local source build.
+
+    The fix the error offers depends on the dependency's linkage. For a static one the wrapper
+    already carries the code, so the reference is wanted only for managed types, and the
+    package or project it names usually ships the same library again (SWIFTBIND147): the error
+    leads with NativeOnly and names that cost. For a dynamic one the reference is also what
+    brings the image into the app, so it leads with the reference.
   -->
   <Target Name="_AssertSwiftFrameworkDependencyManagedReference"
           BeforeTargets="CoreCompile"
+          DependsOnTargets="_InspectSwiftFrameworkDependencies"
           Condition="'@(SwiftFrameworkDependency)' != ''
                      AND '$(DesignTimeBuild)' != 'true' AND '$(BuildingProject)' == 'true'">
 
+    <PropertyGroup>
+      <_SwiftProjectRefPaths>;@(ProjectReference->'%(FullPath)');</_SwiftProjectRefPaths>
+      <_SwiftProjectRefPaths>$(_SwiftProjectRefPaths.ToLowerInvariant())</_SwiftProjectRefPaths>
+    </PropertyGroup>
     <ItemGroup>
       <!-- Every identity that can stand for "the sibling binding's managed assembly is
            on this compile". ProjectReference contributes both its file name and that
@@ -2565,6 +2759,10 @@ sed -i '' &quot;s|_SwiftBindingBridgeSliceCount&gt;[0-9]*|_SwiftBindingBridgeSli
            The tail is exactly the documented generated-name convention described above, so
            removing it recovers the PackageId whatever its segment count. -->
       <_SwiftManagedRefIdentity Include="$([System.Text.RegularExpressions.Regex]::Replace('%(ProjectReference.Filename)', '\.Swift\.[^.]+$', ''))" />
+      <!-- The package id NuGet pack gives each referenced project, from the assets file. The file
+           lists the projects of every target framework, so only this build's references count. -->
+      <_SwiftManagedRefIdentity Include="@(_SwiftProjectPackageId)"
+          Condition="$(_SwiftProjectRefPaths.Contains(';$([System.String]::Copy('%(_SwiftProjectPackageId.Project)').ToLowerInvariant());'))" />
 
       <_SwiftDeclaredManagedDep Include="@(SwiftFrameworkDependency)"
                                 Condition="'%(SwiftFrameworkDependency.PackageId)' != ''
@@ -2574,9 +2772,93 @@ sed -i '' &quot;s|_SwiftBindingBridgeSliceCount&gt;[0-9]*|_SwiftBindingBridgeSli
                                           Exclude="@(_SwiftManagedRefIdentity)" />
     </ItemGroup>
 
-    <Error Condition="'@(_SwiftDeclaredDepWithoutManagedRef)' != ''"
+    <!-- Split the unreferenced package ids by linkage: an id is "static" only when every
+         dependency naming it is static. Item Exclude compares case-insensitively, as NuGet does. -->
+    <PropertyGroup>
+      <_SwiftUnreferencedDepIds>;@(_SwiftDeclaredDepWithoutManagedRef);</_SwiftUnreferencedDepIds>
+      <_SwiftUnreferencedDepIds>$(_SwiftUnreferencedDepIds.ToLowerInvariant())</_SwiftUnreferencedDepIds>
+    </PropertyGroup>
+    <ItemGroup Condition="'@(_SwiftDeclaredDepWithoutManagedRef)' != ''">
+      <_SwiftUnreferencedNonStaticDepId Include="%(_SwiftDeclaredManagedDep.PackageId)"
+          Condition="$(_SwiftUnreferencedDepIds.Contains(';$([System.String]::Copy('%(_SwiftDeclaredManagedDep.PackageId)').ToLowerInvariant());'))
+                     AND !$(_SwiftStaticDependencyPaths.Contains(';%(_SwiftDeclaredManagedDep.FullPath);'))" />
+      <_SwiftUnreferencedStaticDepId Include="@(_SwiftDeclaredDepWithoutManagedRef)"
+          Exclude="@(_SwiftUnreferencedNonStaticDepId)" />
+      <_SwiftUnreferencedNonStaticDepIdDistinct Include="@(_SwiftDeclaredDepWithoutManagedRef)"
+          Exclude="@(_SwiftUnreferencedStaticDepId)" />
+    </ItemGroup>
+
+    <Error Condition="'@(_SwiftUnreferencedNonStaticDepIdDistinct)' != ''"
            Code="SWIFTBIND081"
-           Text="SwiftFrameworkDependency '%(_SwiftDeclaredDepWithoutManagedRef.Identity)' is declared with no managed reference. SwiftFrameworkDependency resolves the dependency's xcframework for native generation only — it does NOT put the dependency's C# assembly on this project's compile, so any generated member that names one of its types fails with CS0246 in generated code. Add the matching managed reference (both items are required):%0A%0A  For NuGet package consumption:%0A    &lt;PackageReference Include=&quot;%(_SwiftDeclaredDepWithoutManagedRef.Identity)&quot; Version=&quot;...&quot; /&gt;%0A%0A  For local source builds:%0A    &lt;ProjectReference Include=&quot;../%(_SwiftDeclaredDepWithoutManagedRef.Identity)/%(_SwiftDeclaredDepWithoutManagedRef.Identity).Swift.&lt;platform&gt;.csproj&quot; /&gt;%0A%0AIf this dependency is genuinely native-only and none of its types can reach the generated C#, mark the item NativeOnly=&quot;true&quot; to opt out of this check." />
+           Text="SwiftFrameworkDependency '%(_SwiftUnreferencedNonStaticDepIdDistinct.Identity)' is declared with no managed reference. It is a dynamic library (or its slices could not be read as static archives): this binding's wrapper loads it at runtime from the package that ships it, and SwiftFrameworkDependency does NOT put that package's C# assembly on this project's compile or into its dependencies, so a generated member that names one of its types fails with CS0246 and the app may not get the library at all. Reference the package that ships it:%0A%0A  For NuGet package consumption:%0A    &lt;PackageReference Include=&quot;%(_SwiftUnreferencedNonStaticDepIdDistinct.Identity)&quot; Version=&quot;...&quot; /&gt;%0A%0A  For local source builds:%0A    &lt;ProjectReference Include=&quot;&lt;path to the project that packs %(_SwiftUnreferencedNonStaticDepIdDistinct.Identity)&gt;.csproj&quot; /&gt;%0A%0AIf none of its types can reach the generated C# and the app gets the library another way, mark the item NativeOnly=&quot;true&quot; to opt out of this check." />
+
+    <Error Condition="'@(_SwiftUnreferencedStaticDepId)' != ''"
+           Code="SWIFTBIND081"
+           Text="SwiftFrameworkDependency '%(_SwiftUnreferencedStaticDepId.Identity)' is declared with no managed reference. It is a static library: this binding's wrapper links its code and this package carries it, so the app needs no reference to '%(_SwiftUnreferencedStaticDepId.Identity)' for its native code. If none of its types appear in this binding's API, mark the item NativeOnly=&quot;true&quot; (or remove PackageId and PackageVersion, which a static dependency does not need). Only if the generated C# names its types (CS0246 in generated code), reference it as well:%0A%0A  For NuGet package consumption:%0A    &lt;PackageReference Include=&quot;%(_SwiftUnreferencedStaticDepId.Identity)&quot; Version=&quot;...&quot; /&gt;%0A%0A  For local source builds:%0A    &lt;ProjectReference Include=&quot;&lt;path to the project that packs %(_SwiftUnreferencedStaticDepId.Identity)&gt;.csproj&quot; /&gt;%0A%0AA package or project that ships the same library into the app gives the app a second copy of it; SWIFTBIND147 reports that case." />
+  </Target>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════ -->
+  <!-- Target 4b-3: A static dependency's code shipped twice                   -->
+  <!-- ═══════════════════════════════════════════════════════════════════════ -->
+  <!--
+    The wrapper carries a static dependency's code (_InspectSwiftFrameworkDependencies). Another
+    reference of this project that also ships that library into the app gives the app two copies:
+    Objective-C classes registered twice ("Class X is implemented in both"), and two sets of static
+    state, so a registry the wrapper's copy fills is empty to the other copy's callers. The carriers
+    checked are this project's native references (other than the one this SDK adds for each
+    dependency; this binding's own outputs name other files, and a reference the author adds to the
+    dependency itself is a second carrier) and every referenced assembly with an Objective-C binding resource
+    package beside it ({name}.resources.zip or {name}.resources/), the form a classic binding
+    package or project ships its natives in. A SwiftBindings binding package of the same library
+    adds its wrapper ({Module}SwiftBindings.xcframework) as a native reference.
+
+    A warning, not an error: when the binding's API uses the other reference's managed types, the
+    reference is required and no setup avoids the second copy of a static library today.
+  -->
+  <Target Name="_WarnSwiftStaticDependencyShippedTwice"
+          BeforeTargets="CoreCompile"
+          DependsOnTargets="_InspectSwiftFrameworkDependencies"
+          Condition="'@(SwiftFrameworkDependency)' != ''
+                     AND '$(DesignTimeBuild)' != 'true' AND '$(BuildingProject)' == 'true'">
+    <ItemGroup>
+      <_SwiftStaticDepForCarrierCheck Remove="@(_SwiftStaticDepForCarrierCheck)" />
+      <_SwiftStaticDepForCarrierCheck Include="@(SwiftFrameworkDependency->'%(FullPath)')"
+          Condition="$(_SwiftStaticDependencyPaths.Contains(';%(SwiftFrameworkDependency.FullPath);'))" />
+      <_SwiftNativeCarrier Remove="@(_SwiftNativeCarrier)" />
+      <_SwiftNativeCarrier Include="@(NativeReference->'%(FullPath)')"
+          Condition="'%(NativeReference._SwiftBindingDependencyReference)' != 'true'" />
+      <_SwiftNativeCarrier Include="@(ReferencePath->'%(FullPath)')"
+          Condition="Exists('%(RootDir)%(Directory)%(Filename).resources.zip') OR Exists('%(RootDir)%(Directory)%(Filename).resources')" />
+      <_SwiftCarrierInspection Remove="@(_SwiftCarrierInspection)" />
+    </ItemGroup>
+    <!-- Carrier paths come from restored packages, so they reach the generator through a file and
+         never through a shell command line. -->
+    <PropertyGroup>
+      <_SwiftNativeCarrierList>$(_SwiftBindingIntermediateDir)static-dependency-carriers.txt</_SwiftNativeCarrierList>
+    </PropertyGroup>
+    <MakeDir Directories="$(_SwiftBindingIntermediateDir)"
+             Condition="'@(_SwiftStaticDepForCarrierCheck)' != '' AND '@(_SwiftNativeCarrier)' != ''" />
+    <WriteLinesToFile File="$(_SwiftNativeCarrierList)" Lines="@(_SwiftNativeCarrier->Distinct())"
+                      Overwrite="true" WriteOnlyWhenDifferent="true"
+                      Condition="'@(_SwiftStaticDepForCarrierCheck)' != '' AND '@(_SwiftNativeCarrier)' != ''" />
+    <Exec Condition="'@(_SwiftStaticDepForCarrierCheck)' != '' AND '@(_SwiftNativeCarrier)' != ''"
+          Command="dotnet exec &quot;$(_SwiftBindingGeneratorDir)Swift.Bindings.dll&quot; --inspect-dependencies @(_SwiftStaticDepForCarrierCheck->' --framework-dependency &quot;%(Identity)&quot;', '') --native-carrier-list &quot;$(_SwiftNativeCarrierList)&quot;"
+          ConsoleToMSBuild="true" StandardOutputImportance="low">
+      <Output TaskParameter="ConsoleOutput" ItemName="_SwiftCarrierInspection" />
+    </Exec>
+    <ItemGroup>
+      <_SwiftStaticDepSecondCarrier Remove="@(_SwiftStaticDepSecondCarrier)" />
+      <_SwiftStaticDepSecondCarrier Include="$([System.String]::Copy('%(_SwiftCarrierInspection.Identity)').Split('|')[1])"
+          Condition="'@(_SwiftCarrierInspection)' != ''
+                     AND $([System.String]::Copy('%(_SwiftCarrierInspection.Identity)').StartsWith('CARRIER|'))">
+        <Carrier>$([System.String]::Copy('%(_SwiftCarrierInspection.Identity)').Split('|')[2])</Carrier>
+        <Shipped>$([System.String]::Copy('%(_SwiftCarrierInspection.Identity)').Split('|')[3])</Shipped>
+      </_SwiftStaticDepSecondCarrier>
+    </ItemGroup>
+    <Warning Condition="'@(_SwiftStaticDepSecondCarrier)' != ''"
+             Code="SWIFTBIND147"
+             File="$(MSBuildProjectFullPath)"
+             Text="SwiftFrameworkDependency '%(_SwiftStaticDepSecondCarrier.Identity)' is a static library, so this binding's wrapper carries its code into the app, and '%(_SwiftStaticDepSecondCarrier.Carrier)' ships a library of the same name into the app (as '%(_SwiftStaticDepSecondCarrier.Shipped)'). If it is the same library, the app holds two copies: Objective-C classes implemented in both images, and separate static state, so whatever one copy registers the other never sees. Then remove that reference unless this binding's API uses its managed types. The wrapper carries the members it references, and all of them with ForceLoad=&quot;true&quot; (library-type xcframeworks), which a library whose components register themselves from static initializers needs once the other copy is gone. If the API does use them, the second copy cannot be avoided with a static library: a dynamic xcframework of it would be shared by both." />
   </Target>
 
   <!-- ═══════════════════════════════════════════════════════════════════════ -->
@@ -3078,6 +3360,31 @@ sed -i '' &quot;s|_SwiftBindingBridgeSliceCount&gt;[0-9]*|_SwiftBindingBridgeSli
   </Target>
 
   <!-- ═══════════════════════════════════════════════════════════════════════ -->
+  <!-- Protocol target: "this project is a SwiftBindings binding"              -->
+  <!-- ═══════════════════════════════════════════════════════════════════════ -->
+  <!-- Answers with the project's full path, and reads no build state, so a referencing
+       project can call it before anything is built (_InspectSwiftFrameworkDependencies) without
+       caching a stale result. A project without it (no SwiftBindings.Sdk) answers nothing under
+       SkipNonexistentTargets. Supplies lists the xcframeworks it declares (";path;path;");
+       DiscoversInDirectory says it declares no SwiftFramework and so binds the one xcframework
+       in its own directory (_DiscoverSwiftFrameworks). -->
+  <Target Name="GetSwiftBindingProjectIdentity"
+          Returns="@(_SwiftBindingProjectIdentity)">
+    <PropertyGroup>
+      <_SwiftIdentitySupplies>;@(SwiftFramework->'%(FullPath)');@(SwiftFrameworkDependency->'%(FullPath)');</_SwiftIdentitySupplies>
+      <_SwiftIdentityDiscovers>false</_SwiftIdentityDiscovers>
+      <_SwiftIdentityDiscovers Condition="'$(_SwiftBindingTargetKind)' != 'AppleFramework' AND '@(SwiftFramework)' == ''">true</_SwiftIdentityDiscovers>
+    </PropertyGroup>
+    <ItemGroup>
+      <_SwiftBindingProjectIdentity Remove="@(_SwiftBindingProjectIdentity)" />
+      <_SwiftBindingProjectIdentity Include="$(MSBuildProjectFullPath)">
+        <Supplies>$(_SwiftIdentitySupplies)</Supplies>
+        <DiscoversInDirectory>$(_SwiftIdentityDiscovers)</DiscoversInDirectory>
+      </_SwiftBindingProjectIdentity>
+    </ItemGroup>
+  </Target>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════ -->
   <!-- Target 4d: Protocol target for dependency xcframework search paths     -->
   <!-- ═══════════════════════════════════════════════════════════════════════ -->
   <!-- Exposes this project's xcframework paths so that dependent projects
@@ -3387,6 +3694,9 @@ sed -i '' &quot;s|_SwiftBindingBridgeSliceCount&gt;[0-9]*|_SwiftBindingBridgeSli
            Frameworks like an internal dependency may not have a binding project but are still required on the -F search path
            for wrapper compilation. Duplicates with _ResolvedDepXCFramework are harmless (just extra -F flags). -->
       <_SwiftWrapperCmd Condition="'@(SwiftFrameworkDependency)' != ''">$(_SwiftWrapperCmd) @(SwiftFrameworkDependency->' --framework-dependency "%(Identity)"', '')</_SwiftWrapperCmd>
+      <!-- A dynamic xcframework discovered next to a non-SwiftBindings ProjectReference: that
+           project ships the image, the wrapper links against it (_InspectSwiftFrameworkDependencies). -->
+      <_SwiftWrapperCmd Condition="'@(_SwiftForeignLinkedAutoDependency)' != ''">$(_SwiftWrapperCmd) @(_SwiftForeignLinkedAutoDependency->' --framework-dependency "%(Identity)"', '')</_SwiftWrapperCmd>
       <!-- Library-type dependencies whose static archive the wrapper links in full (ForceLoad="true"). -->
       <_SwiftWrapperCmd Condition="'@(_SwiftForceLoadDependency)' != ''">$(_SwiftWrapperCmd) @(_SwiftForceLoadDependency->' --force-load-dependency "%(Identity)"', '')</_SwiftWrapperCmd>
       <!-- System frameworks/libraries the wrapper link must declare explicitly. A companion's static
@@ -3554,6 +3864,7 @@ sed -i '' &quot;s|_SwiftBindingBridgeSliceCount&gt;[0-9]*|_SwiftBindingBridgeSli
            Duplicates between the two lists are harmless extra -F flags. -->
       <_SwiftBridgeCmd Condition="'@(_ResolvedDepXCFramework)' != ''">$(_SwiftBridgeCmd) @(_ResolvedDepXCFramework->Distinct()->' --framework-dependency "%(Identity)"', '')</_SwiftBridgeCmd>
       <_SwiftBridgeCmd Condition="'@(SwiftFrameworkDependency)' != ''">$(_SwiftBridgeCmd) @(SwiftFrameworkDependency->' --framework-dependency "%(Identity)"', '')</_SwiftBridgeCmd>
+      <_SwiftBridgeCmd Condition="'@(_SwiftForeignLinkedAutoDependency)' != ''">$(_SwiftBridgeCmd) @(_SwiftForeignLinkedAutoDependency->' --framework-dependency "%(Identity)"', '')</_SwiftBridgeCmd>
       <!-- No ForceLoad here: the bridge links against the wrapper ahead of a static library dependency's
            archive, so it binds to the wrapper's copy instead of linking a second one.
            The system frameworks and libraries the wrapper link declares, for the bridge's own code. -->
@@ -3920,6 +4231,7 @@ sed -i '' &quot;s|_SwiftBindingBridgeSliceCount&gt;[0-9]*|_SwiftBindingBridgeSli
       <NativeReference Include="%(SwiftFrameworkDependency.Identity)"
                        Condition="Exists('%(SwiftFrameworkDependency.Identity)')">
         <Kind>Framework</Kind>
+        <_SwiftBindingDependencyReference>true</_SwiftBindingDependencyReference>
       </NativeReference>
     </ItemGroup>
 
@@ -4066,17 +4378,21 @@ sed -i '' &quot;s|_SwiftBindingBridgeSliceCount&gt;[0-9]*|_SwiftBindingBridgeSli
   <!-- ═══════════════════════════════════════════════════════════════════════ -->
   <Target Name="_ValidateSwiftDependencyMetadata"
           BeforeTargets="_ConfigureSwiftBindingPack"
+          DependsOnTargets="_InspectSwiftFrameworkDependencies"
           Condition="'$(IsPackable)' == 'true' AND '@(SwiftFrameworkDependency)' != ''">
 
-    <!-- Fail-closed at pack time: SwiftFrameworkDependency carries PackageId/PackageVersion
-         to identify which NuGet package owns the underlying xcframework. Missing metadata
-         blocks pack validation here; it does not by itself wire the NuGet dependency —
-         consumers also need a sibling <PackageReference> (or <ProjectReference> for local
-         source builds) on the same package. The IsPackable gate on the containing target
-         keeps this error scoped to pack; a plain build is unaffected. -->
-    <Error Condition="'%(SwiftFrameworkDependency.PackageId)' == '' OR '%(SwiftFrameworkDependency.PackageVersion)' == ''"
+    <!-- Fail-closed at pack time for a dependency this package does not carry. A STATIC dependency
+         (_InspectSwiftFrameworkDependencies) is linked into the wrapper, so the package carries
+         the code it needs and the app needs nothing else: it needs no owning package, and naming
+         one would only invite a reference that ships a second copy (SWIFTBIND147). A DYNAMIC (or
+         unclassifiable) dependency is loaded by the wrapper at runtime from an image this package
+         does not ship, so PackageId/PackageVersion must name the package that does, and the
+         project must reference it so NuGet adds it as a dependency. The IsPackable gate on the
+         containing target keeps this scoped to pack; a plain build is unaffected. -->
+    <Error Condition="!$(_SwiftStaticDependencyPaths.Contains(';%(SwiftFrameworkDependency.FullPath);'))
+                      AND ('%(SwiftFrameworkDependency.PackageId)' == '' OR '%(SwiftFrameworkDependency.PackageVersion)' == '')"
            Code="SWIFTBIND040"
-           Text="SwiftFrameworkDependency '%(SwiftFrameworkDependency.Identity)' is missing PackageId or PackageVersion metadata. Add PackageId and PackageVersion so this dependency can be validated at pack time, and ensure a matching &lt;PackageReference Include='...PackageId...' Version='...PackageVersion...' /&gt; (or &lt;ProjectReference&gt; for local source builds) is declared so NuGet restores the dependent package. Otherwise exclude the SwiftFrameworkDependency before pack." />
+           Text="SwiftFrameworkDependency '%(SwiftFrameworkDependency.Identity)' is a dynamic library (or its slices could not be read as static archives), and it is missing PackageId or PackageVersion metadata. This binding's wrapper loads it at runtime, but this package does not ship it, so the app must get it from the package that does. Name that package with PackageId=&quot;...&quot; PackageVersion=&quot;...&quot; on the item, and reference it (&lt;PackageReference Include=&quot;...&quot; Version=&quot;...&quot; /&gt;, or a &lt;ProjectReference&gt; to the project that packs it) so NuGet makes it a dependency of this package. (A static library needs neither: the wrapper links its code and this package carries it.)" />
   </Target>
 
   <!-- ═══════════════════════════════════════════════════════════════════════ -->

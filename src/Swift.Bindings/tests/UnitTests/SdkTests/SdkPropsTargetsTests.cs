@@ -885,7 +885,11 @@ namespace BindingsGeneration.Tests
             var error = Diagnostic(target, "Error", "SWIFTBIND040");
             Assert.Contains("%(SwiftFrameworkDependency.PackageId)", error.Attribute("Condition")!.Value);
             Assert.Contains("%(SwiftFrameworkDependency.PackageVersion)", error.Attribute("Condition")!.Value);
-            Assert.Contains("PackageId and PackageVersion", error.Attribute("Text")!.Value);
+            // Only a dependency this package does not carry needs an owning package: a static one
+            // (linked into the wrapper) is exempt.
+            Assert.Contains("_InspectSwiftFrameworkDependencies", target.Attribute("DependsOnTargets")!.Value);
+            Assert.Contains("_SwiftStaticDependencyPaths", error.Attribute("Condition")!.Value);
+            Assert.Contains("PackageId or PackageVersion", error.Attribute("Text")!.Value);
             Assert.Contains("PackageReference", error.Attribute("Text")!.Value);
         }
 

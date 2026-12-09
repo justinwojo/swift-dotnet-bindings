@@ -282,3 +282,9 @@ The write-back analyzer stays silent when the receiver is a generated protocol i
 ## `--sim` with an explicit `--device-udid` does not boot the simulator
 
 Only the no-UDID path calls `SimCtl.EnsureBootedDevice`; when a UDID is passed the target goes straight to the run, so a pinned simulator that happens to be Shutdown fails roughly five minutes in with `SimError 405 … Unable to lookup in current state: Shutdown`. The whole build ahead of the failure is paid first, and the message names the simulator state rather than the missing boot, so it reads as a simulator problem rather than a harness one. **Fix shape:** route the explicit-UDID path through the same boot helper the default path uses. **Trigger:** a harness or script that pins the simulator UDID hits it again.
+
+<a id="bridge-single-copy-check-misses-a-static-framework-dependency"></a>
+
+## The SwiftUI bridge's single-copy check misses a static framework dependency
+
+Found in the issue #51 review (2026-12). `SwiftWrapperCompiler.ResolveBridgeStaticCodeLink` links the bridge against the wrapper instead of the static code only when the primary is static or a dependency has a library-type slice (`DependencyLinkInputs.HasStaticLibraryArchive`, which skips `.framework` slices). A binding with a dynamic primary and a `<SwiftFrameworkDependency>` that is a static framework (an archive inside a `.framework`) therefore links that framework into both the wrapper and the bridge when both reference it: two copies in one package. The SDK's pack-time classification (`DependencyInspection.Classify`) already reads such a framework as static; the bridge check should ask the same question. **Fix shape:** have the bridge check use the inspection's static test for every dependency slice, and add a `--static-dependency-force-load` variant with a dynamic primary over a static framework. **Trigger:** a binding with that shape reports "implemented in both" or double registration from its bridge.

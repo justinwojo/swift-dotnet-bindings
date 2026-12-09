@@ -156,9 +156,10 @@
 
   <!-- NOTE: SwiftFrameworkDependency does NOT auto-inject a PackageReference here.
        Sdk.props is auto-imported before the project body, so an ItemGroup matching
-       body-declared SwiftFrameworkDependency items observes nothing. Consumers wanting
-       NuGet-only consumption must declare both items explicitly (see SWIFTBIND080
-       guidance in Sdk.targets); auto-detected cross-module dependencies emit a sibling
+       body-declared SwiftFrameworkDependency items observes nothing. A dynamic dependency
+       consumed from NuGet needs both items declared explicitly (see SWIFTBIND080 and
+       SWIFTBIND040 guidance in Sdk.targets); a static one is linked into the wrapper and
+       needs no package for its native code; auto-detected cross-module dependencies emit a sibling
        ProjectReference, which NuGet pack lifts into a package dependency on the
        referenced project's PackageId. -->
 

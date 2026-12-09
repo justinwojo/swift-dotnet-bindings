@@ -50,7 +50,8 @@ namespace BindingsGeneration.Tests
 
             try
             {
-                var stubDir = Path.Combine(Path.GetTempPath(), "swift-bindings-stub-generator");
+                // Versioned: the stub persists across runs, so a change to its program needs a new directory.
+                var stubDir = Path.Combine(Path.GetTempPath(), "swift-bindings-stub-generator-v2");
                 var publishDir = Path.Combine(stubDir, "out");
 
                 // Reuse if already built (persists across test runs)
@@ -68,7 +69,12 @@ namespace BindingsGeneration.Tests
                       </PropertyGroup>
                     </Project>
                     """);
+                // The dependency inspection query (--inspect-dependencies) runs on every build that
+                // declares a dependency, before the fingerprint decides whether to generate. The stub
+                // answers it with no records (every dependency reads as not static) and stays silent,
+                // so STUB_RECEIVED_ARGS keeps meaning "generation ran".
                 File.WriteAllText(Path.Combine(stubDir, "Program.cs"), """
+                    if (System.Array.IndexOf(args, "--inspect-dependencies") >= 0) return;
                     System.Console.Error.WriteLine("STUB_RECEIVED_ARGS:" + string.Join(" ", args));
                     """);
                 // Prevent repo-level build files from interfering
@@ -2172,6 +2178,10 @@ namespace BindingsGeneration.Tests
         /// </summary>
         private (int ExitCode, string Output) RunDeclaredDependencyGuard(string itemsXml, string dirName)
         {
+            // The guard asks the generator's inspect-dependencies verb for each dependency's
+            // linkage and each referenced project's package id, so it needs the real generator.
+            var generatorDir = RealGeneratorDir.Value;
+            SkipUnless(generatorDir != null, "built Swift.Bindings.dll not found");
             var bindingDir = Path.Combine(_tempDir, dirName);
             Directory.CreateDirectory(bindingDir);
 
@@ -2193,6 +2203,7 @@ namespace BindingsGeneration.Tests
                          which a direct -t: invocation never reaches. Set it AFTER the import
                          so the guard sees the real-build value it gates on. -->
                     <BuildingProject>true</BuildingProject>
+                    <_SwiftBindingGeneratorDir>{generatorDir}</_SwiftBindingGeneratorDir>
                   </PropertyGroup>
                   <Target Name="_ComputeSwiftFingerprint" />
                   <Target Name="_DiscoverSwiftFrameworks" />
