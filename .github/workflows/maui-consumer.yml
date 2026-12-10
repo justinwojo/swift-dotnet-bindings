@@ -1,0 +1,108 @@
+name: MAUI consumer
+
+# The gate that an ordinary MAUI app can consume a binding package (nuke binding-tests
+# --maui-consumer), called by release.yml before publish and by ci.yml on manual runs. It is one
+# file because both callers must run the same job.
+on:
+  workflow_call:
+    inputs:
+      profiles:
+        description: The resolved toolchain profiles (the resolver job's `profiles` output).
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  maui-consumer:
+    name: MAUI consumer
+    runs-on: ${{ fromJSON(inputs.profiles)['net10-xcode26'].runner }}
+    # The step limits (80 + 10 + 10 + 35) plus provisioning.
+    timeout-minutes: 160
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        env:
+          XCODE_APP: ${{ fromJSON(inputs.profiles)['net10-xcode26'].xcode_app }}
+        run: sudo xcode-select -s "$XCODE_APP"
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ fromJSON(inputs.profiles)['net10-xcode26'].sdk_version }}
+
+      - name: Install workloads
+        run: python3 -B build/scripts/ci/toolchain_ci.py retry -- dotnet workload restore
+
+      # The app is the template this workload ships, at the version the profile's workload set
+      # (global.json) pins. No project in the repository names the workload, so restore skips it.
+      - name: Install the MAUI workload
+        run: python3 -B build/scripts/ci/toolchain_ci.py retry -- dotnet workload install maui
+
+      - name: Verify toolchain
+        run: python3 -B build/scripts/ci/toolchain_ci.py verify --profile net10-xcode26
+
+      - name: Restore Nuke tool
+        run: dotnet tool restore
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ hashFiles('**/*.csproj') }}
+          restore-keys: nuget-
+
+      # The key and paths of every other unprofiled job, so they share one parser build.
+      - name: Resolve Swift toolchain key
+        run: echo "SWIFT_TOOLCHAIN_KEY=$(swiftc --version | shasum -a 256 | cut -c1-12)" >> "$GITHUB_ENV"
+
+      - name: Restore SwiftInterfaceParser cache
+        id: sip-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            tools/SwiftInterfaceParser/.build
+            src/Swift.Bindings.Sdk/tools/swift-interface-parser
+          key: sip-${{ runner.os }}-${{ runner.arch }}-${{ env.SWIFT_TOOLCHAIN_KEY }}-${{ hashFiles('tools/SwiftInterfaceParser/Package.swift', 'tools/SwiftInterfaceParser/Package.resolved', 'tools/SwiftInterfaceParser/Sources/**') }}
+
+      # Every app (iOS simulator Debug and Release, Mac Catalyst, ios-arm64, Android) and the control
+      # that must fail, all before a simulator boots. The runner image provides the Android SDK
+      # (ANDROID_HOME) and a JDK.
+      - name: Build the MAUI apps and the negative control
+        timeout-minutes: 80
+        run: dotnet nuke binding-tests --maui-consumer --build-only
+
+      - name: Create and boot iOS Simulator
+        timeout-minutes: 10
+        run: python3 -B build/scripts/ci/toolchain_ci.py simulator --platform iOS --create ci-maui --download-missing
+
+      - name: Wait for simulator boot
+        timeout-minutes: 10
+        run: xcrun simctl bootstatus "$SIM_UDID" -b
+
+      # Launches only: --skip-build refuses an app that is not the build above.
+      - name: Run the MAUI apps
+        timeout-minutes: 35
+        run: dotnet nuke binding-tests --maui-consumer --skip-build --device-udid "$SIM_UDID" --timeout 420
+
+      - name: Upload receipt and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: maui-consumer
+          path: artifacts/maui-consumer/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      # Saved even when a later step fails. Only a staged parser proves the build finished.
+      - name: Save SwiftInterfaceParser cache
+        if: always() && steps.sip-cache.outputs.cache-hit != 'true' && hashFiles('src/Swift.Bindings.Sdk/tools/swift-interface-parser/SwiftInterfaceParser') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            tools/SwiftInterfaceParser/.build
+            src/Swift.Bindings.Sdk/tools/swift-interface-parser
+          key: ${{ steps.sip-cache.outputs.cache-primary-key }}

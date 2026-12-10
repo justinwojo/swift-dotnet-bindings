@@ -784,6 +784,20 @@ jobs:
           path: ${{ steps.toolchain.outputs.parser-cache-path }}
           key: ${{ steps.toolchain.outputs.parser-cache-key }}
 
+  # --- A MAUI app consuming a binding package ---
+  # Releases up to 11.1.2 shipped a consumer check that failed every MAUI app (issue #51), which no
+  # gate could see because none built one. It starts once catalyst-lowering-evidence is done and
+  # takes over its slot: the macOS jobs above already fill the hosted concurrency limit, and one more
+  # at the start could hold a longer job back.
+  maui-consumer:
+    name: MAUI consumer
+    needs: [validate-branch, toolchains, catalyst-lowering-evidence]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/maui-consumer.yml
+    with:
+      profiles: ${{ needs.toolchains.outputs.profiles }}
+
   # --- Publish (gated by all validation jobs + pack) ---
 
   # Linux: every step is dotnet nuget push, git, gh or python3, none of which needs macOS, so the
@@ -799,6 +813,7 @@ jobs:
       - profile-gates
       - net11-tvos-debug
       - catalyst-lowering-evidence
+      - maui-consumer
       - release-pack
     environment: nuget-publish
     timeout-minutes: 30

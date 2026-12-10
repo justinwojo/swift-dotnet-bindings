@@ -434,6 +434,18 @@ jobs:
           path: ${{ steps.toolchain.outputs.parser-cache-path }}
           key: ${{ steps.toolchain.outputs.parser-cache-key }}
 
+  # A MAUI app consuming a binding package. Every release runs it; here it runs on manual runs only,
+  # because a pull request would pay a sixth macOS job for what few changes can break.
+  maui-consumer:
+    name: MAUI consumer
+    needs: toolchains
+    if: github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/maui-consumer.yml
+    with:
+      profiles: ${{ needs.toolchains.outputs.profiles }}
+
   package-smoke:
     name: Package Smoke Test
     runs-on: ${{ fromJSON(needs.toolchains.outputs.profiles)['net10-xcode26'].runner }}

@@ -121,6 +121,11 @@ class WorkflowPinTests(unittest.TestCase):
                 block = job_block(text, job)
                 if "runs-on: ubuntu" in block:
                     continue
+                # A job that calls a workflow of this repository takes no limit of its own; the
+                # called workflow's jobs are checked as their own file.
+                if called := re.search(r"^    uses: \./(\.github/workflows/\S+\.yml)$", block, re.M):
+                    self.assertTrue((REPO / called.group(1)).is_file(), f"{path.name}:{job} calls {called.group(1)}")
+                    continue
                 with self.subTest(file=path.name, job=job):
                     self.assertRegex(block, re.compile(r"^    timeout-minutes: \d+$", re.M))
         publish = job_block((GITHUB / "workflows" / "release.yml").read_text(), "publish-release")
@@ -128,11 +133,24 @@ class WorkflowPinTests(unittest.TestCase):
 
     def test_new_release_jobs_get_no_secrets_and_read_only_tokens(self):
         text = (GITHUB / "workflows" / "release.yml").read_text()
-        for job in ("toolchains", "profile-gates", "net11-tvos-debug"):
+        for job in ("toolchains", "profile-gates", "net11-tvos-debug", "maui-consumer"):
             block = job_block(text, job)
             self.assertNotIn("secrets.", block)
             self.assertRegex(block, r"permissions:\n\s+contents: read\n")
         self.assertNotIn("pull_request_target", text)
+
+    def test_a_maui_app_consumes_the_packages_before_publish(self):
+        # Issue #51: the packages failed every MAUI app, and no gate built one.
+        text = (GITHUB / "workflows" / "release.yml").read_text()
+        self.assertIn("uses: ./.github/workflows/maui-consumer.yml", job_block(text, "maui-consumer"))
+        self.assertNotRegex(job_block(text, "maui-consumer"), r"(?m)^    (if|continue-on-error):")
+        self.assertIn("      - maui-consumer\n", job_block(text, "publish-release").split("steps:", 1)[0])
+        called = job_block((GITHUB / "workflows" / "maui-consumer.yml").read_text(), "maui-consumer")
+        self.assertNotIn("secrets.", called)
+        self.assertNotIn("continue-on-error", called)
+        self.assertIn("toolchain_ci.py retry -- dotnet workload install maui", called)
+        for half in ("--build-only", "--skip-build"):
+            self.assertIn(f"dotnet nuke binding-tests --maui-consumer {half}", called)
 
     def assert_runs_every_simulator_configuration(self, job, resolver_expression):
         """A job reads its configurations from the resolver and builds, then runs, each one."""
@@ -185,7 +203,7 @@ class WorkflowPinTests(unittest.TestCase):
     # and runs after.
     SIMULATOR_JOBS = (("ci.yml", "bindingtests"), ("ci.yml", "net11-coreclr"), ("ci.yml", "net11-tvos-debug"),
                       ("release.yml", "bindingtests"), ("release.yml", "profile-gates"),
-                      ("release.yml", "net11-tvos-debug"))
+                      ("release.yml", "net11-tvos-debug"), ("maui-consumer.yml", "maui-consumer"))
 
     def test_simulator_jobs_build_before_booting_and_only_run_after(self):
         for workflow, job in self.SIMULATOR_JOBS:

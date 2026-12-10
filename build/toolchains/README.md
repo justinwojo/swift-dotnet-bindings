@@ -180,7 +180,7 @@ this itself: `compile` and the targets that depend on it rebuild it, the generat
 of `binding-tests` (regeneration and the kitchen gates) build it when it is missing,
 and every `binding-tests` leg that packs a throwaway SDK (`--mixed-pack`,
 `--mixed-direct`, `--bridge-consumer`, `--mono-crossinit`,
-`--static-dependency-force-load`, `--multi-toolchain-package`) builds and stages it
+`--static-dependency-force-load`, `--multi-toolchain-package`, `--maui-consumer`) builds and stages it
 before packing, because the package ships it. Reuse flags
 such as `--skip-regen`, `--skip-build` and `--quick` reject a changed identity rather
 than reusing incompatible artifacts. Save any evidence needed from `workspace/`

@@ -5,10 +5,12 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
+using System.Threading.Tasks;
 using Nuke.Common.Tooling;
 using Serilog;
 
@@ -55,11 +57,7 @@ public static class SimCtl
     /// </summary>
     public static IReadOnlyList<SimDevice> ListDevices(string? runtimeFilter = null)
     {
-        var json = ProcessTasks.StartProcess(
-                "xcrun", "simctl list devices available -j",
-                logOutput: false)
-            .AssertWaitForExit()
-            .Output.StdToText();
+        var json = RunSimctl(ListBound, "list", "devices", "available", "-j");
 
         var doc = JsonDocument.Parse(json);
         var devices = new List<SimDevice>();
@@ -138,9 +136,70 @@ public static class SimCtl
     public static void Install(string udid, string appPath)
     {
         Log.Information("Installing app...");
-        ProcessTasks.StartProcess("xcrun", $"simctl install {udid} \"{appPath}\"")
-            .AssertWaitForExit()
-            .AssertZeroExitCode();
+        RunSimctl(InstallBound, "install", udid, appPath);
+    }
+
+    /// <summary>
+    /// Removes the app and its data container. An app that is not installed is not an error, so the
+    /// next <see cref="Install"/> cannot be mistaken for an earlier build under the same bundle ID.
+    /// </summary>
+    public static void Uninstall(string udid, string bundleId) =>
+        RunSimctl(InstallBound, "uninstall", udid, bundleId);
+
+    // Generous: a loaded host takes minutes over a call that is normally instant. They exist so a
+    // CoreSimulator that stopped answering fails the run instead of hanging it.
+    static readonly TimeSpan ListBound = TimeSpan.FromMinutes(3);
+    static readonly TimeSpan InstallBound = TimeSpan.FromMinutes(10);
+
+    /// <summary>Runs one simctl command and returns its stdout; a failure or an overrun throws, naming the command.</summary>
+    static string RunSimctl(TimeSpan bound, params string[] arguments)
+    {
+        var command = "simctl " + string.Join(" ", arguments);
+        var info = new ProcessStartInfo("xcrun")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        info.ArgumentList.Add("simctl");
+        foreach (var argument in arguments)
+            info.ArgumentList.Add(argument);
+        using var process = Process.Start(info) ?? throw new InvalidOperationException($"{command}: could not start xcrun.");
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        // The pipes count against the bound too: a descendant that outlives simctl can hold them open.
+        var clock = Stopwatch.StartNew();
+        if (!process.WaitForExit((int)bound.TotalMilliseconds) ||
+            !Task.WaitAll([stdout, stderr], bound - clock.Elapsed + TimeSpan.FromSeconds(5)))
+        {
+            try { process.Kill(entireProcessTree: true); }
+            catch { /* Best-effort */ }
+            throw new InvalidOperationException($"{command}: no answer within {bound.TotalSeconds:0} s.");
+        }
+        if (process.ExitCode != 0)
+            throw new InvalidOperationException($"{command}: exit {process.ExitCode}: {stderr.Result.Trim()}");
+        return stdout.Result;
+    }
+
+    /// <summary>
+    /// Whether the app's process ever existed, for a launch that ran out of its budget: the PID simctl
+    /// printed or launchd listed while it was still running, else a crash report or a log line from
+    /// the app since <paramref name="launchedAt"/>. It tells a slow or broken app from a simulator that
+    /// never started one.
+    /// </summary>
+    public static string DescribeAppProcess(string udid, string bundleId, string appName, LaunchResult launch, DateTime launchedAt)
+    {
+        if ((launch.HungStacks?.Pid ?? HungProcessSampler.ParseSimctlLaunchPid(launch.Output, bundleId)) is { } pid)
+            return $"the app process existed (pid {pid})";
+        if (FindLatestCrashLog(appName) is { } crash && File.GetLastWriteTime(crash) >= launchedAt)
+            return $"the app process existed and crashed ({crash})";
+        // ReadLog looks back in whole minutes, far enough to reach an earlier launch of the same app.
+        var logged = ReadLog(udid, DateTime.Now - launchedAt, appName).Split('\n')
+            .FirstOrDefault(l => l.Contains($" {appName}[", StringComparison.Ordinal)
+                && l.Length >= 23 && DateTime.TryParse(l[..23], CultureInfo.InvariantCulture, out var at) && at >= launchedAt);
+        return logged != null
+            ? $"the app process existed and logged: {logged.Trim()}"
+            : "the app process never existed as far as the simulator shows: simctl printed no PID, launchd listed no job, and there is no crash report or log line from it";
     }
 
     /// <summary>

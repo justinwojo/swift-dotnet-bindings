@@ -1523,9 +1523,9 @@ partial class Build
             // gate, while each opt-in leg builds + consumes/publishes a real app and returns early.
             // The --compile-only early return below would otherwise silently swallow the requested
             // leg. Fail loud rather than skip it.
-            if ((MixedPack || MixedDirect || AppstoreHygiene || PartialSuccessKitchen || ApplePackageConsumer || InterpIdentity || BridgeConsumer || MultiToolchainPackage || StaticDependencyForceLoad || StaticDependencyPack || MonoCrossInit) && CompileOnly)
+            if ((MixedPack || MixedDirect || AppstoreHygiene || PartialSuccessKitchen || ApplePackageConsumer || InterpIdentity || BridgeConsumer || MultiToolchainPackage || StaticDependencyForceLoad || StaticDependencyPack || MonoCrossInit || MauiConsumer) && CompileOnly)
                 throw new Exception(
-                    "--mixed-pack/--mixed-direct/--appstore-hygiene/--partial-success-kitchen/--apple-package-consumer/--interp-identity/--bridge-consumer/--multi-toolchain-package/--static-dependency-force-load/--static-dependency-pack/--mono-crossinit and --compile-only cannot be "
+                    "--mixed-pack/--mixed-direct/--appstore-hygiene/--partial-success-kitchen/--apple-package-consumer/--interp-identity/--bridge-consumer/--multi-toolchain-package/--static-dependency-force-load/--static-dependency-pack/--mono-crossinit/--maui-consumer and --compile-only cannot be "
                     + "combined: --compile-only is the whole-test-lib compile-check gate, while each opt-in leg builds and "
                     + "asserts its own focused fixture and returns early. Pass exactly one.");
 
@@ -1534,9 +1534,9 @@ partial class Build
             // --appstore-hygiene: a device IPA's TN2435 App Store hygiene) and each is a focused,
             // exclusive run that returns early. Combining them would silently run only the first.
             // Fail loud rather than skip one.
-            if (new[] { MixedPack, MixedDirect, AppstoreHygiene, PartialSuccessKitchen, ApplePackageConsumer, ActivityKitPushToken, InterpIdentity, BridgeConsumer, MultiToolchainPackage, StaticDependencyForceLoad, StaticDependencyPack, MonoCrossInit }.Count(x => x) > 1)
+            if (new[] { MixedPack, MixedDirect, AppstoreHygiene, PartialSuccessKitchen, ApplePackageConsumer, ActivityKitPushToken, InterpIdentity, BridgeConsumer, MultiToolchainPackage, StaticDependencyForceLoad, StaticDependencyPack, MonoCrossInit, MauiConsumer }.Count(x => x) > 1)
                 throw new Exception(
-                    "--mixed-pack, --mixed-direct, --appstore-hygiene, --partial-success-kitchen, --apple-package-consumer, --activitykit-push-token, --interp-identity, --bridge-consumer, --multi-toolchain-package, --static-dependency-force-load, --static-dependency-pack, and --mono-crossinit "
+                    "--mixed-pack, --mixed-direct, --appstore-hygiene, --partial-success-kitchen, --apple-package-consumer, --activitykit-push-token, --interp-identity, --bridge-consumer, --multi-toolchain-package, --static-dependency-force-load, --static-dependency-pack, --mono-crossinit, and --maui-consumer "
                     + "cannot be combined: each requires its own focused execution path. Pass exactly one.");
 
             // --partial-success-kitchen: the opt-in host-only product gate. Builds the tiny
@@ -1884,6 +1884,23 @@ partial class Build
                 return;
             }
 
+            // --maui-consumer: the opt-in gate that a MAUI app can consume a binding package (issue
+            // #51). Builds the installed workload's own MAUI template app for every platform it
+            // targets, runs it on the iOS Simulator and Mac Catalyst, and requires the released
+            // runtime whose copy check refused MAUI to fail the same app. A fixed cell matrix, so
+            // platform flags do not apply; --build-only and --skip-build split it at the first launch.
+            if (MauiConsumer)
+            {
+                if (RuntimeLane.IsNet11)
+                    throw new Exception("--maui-consumer builds the .NET 10 MAUI template with the installed maui workload; no .NET 11 toolchain profile installs one.");
+                if (Sim || Device || Macos || MacosX64 || Catalyst || CatalystX64 || Tvos || MonoAot)
+                    throw new Exception("--maui-consumer runs its fixed cell matrix (iOS simulator, Mac Catalyst, an ios-arm64 build, an Android build); it takes no platform flags.");
+                if (AbiGrid)
+                    throw new Exception("--maui-consumer grades its own consumer app, not the ABI grid; run --abi-grid on its own.");
+                RunMauiConsumerLeg();
+                return;
+            }
+
             // --appstore-hygiene: the opt-in App Store TN2435-hygiene gate (issue #42). Packs the
             // Runtime, publishes a device IPA through a single-PackageReference consumer, and asserts
             // the runtime embeds as a signed SwiftBindingsRuntime.framework (not a loose dylib), the
@@ -1940,14 +1957,14 @@ partial class Build
     /// Why <c>--build-only</c> cannot honour the other flags, or null. It is the first half of an
     /// iOS or tvOS Simulator run, so anything that would not build that app, or whose app a later
     /// <c>--skip-build</c> run refuses (the opt-in smoke builds), is a contradiction rather than
-    /// something to ignore.
+    /// something to ignore. <c>--maui-consumer</c> splits the same way and refuses platform flags itself.
     /// </summary>
     string? BuildOnlyRefusal()
     {
         if (SkipBuild)
             return "and --skip-build contradict each other: run --build-only first, then --skip-build.";
         if (CompileOnly || MixedPack || MixedDirect || AppstoreHygiene || PartialSuccessKitchen || ApplePackageConsumer || BridgeConsumer || MultiToolchainPackage || StaticDependencyForceLoad || StaticDependencyPack || MonoCrossInit)
-            return "builds the iOS or tvOS Simulator RuntimeTestsApp; it cannot be combined with --compile-only or an opt-in focused leg.";
+            return "builds the iOS or tvOS Simulator RuntimeTestsApp; it cannot be combined with --compile-only or an opt-in focused leg other than --maui-consumer.";
         if (Device || Macos || MacosX64 || Catalyst || CatalystX64)
             return "builds the iOS and tvOS Simulator apps only; drop the other platform flags.";
         if (AbiGrid || SeedRuntimeIdentityBaseline)
