@@ -42,12 +42,21 @@ public static class PackageCopyDeclaration
     /// item (an element with <c>Include</c> in an <c>ItemGroup</c>), not a property or a comment of
     /// that name. A file that does not read as XML declares nothing.
     /// </summary>
-    public static bool Declares(string propsText)
+    public static bool Declares(string propsText) => Declares(propsText, packageId: null);
+
+    /// <summary>
+    /// Whether <paramref name="propsText"/> declares a copy of <paramref name="packageId"/> (NuGet
+    /// package ids compare without case): a <c>SwiftBindingPackageCopy</c> item whose <c>Include</c>
+    /// is that id. A null id accepts a copy of any package.
+    /// </summary>
+    public static bool Declares(string propsText, string? packageId)
     {
         try
         {
             return System.Xml.Linq.XDocument.Parse(propsText).Descendants()
-                .Any(e => e.Name.LocalName == "SwiftBindingPackageCopy" && e.Attribute("Include") is not null && e.Parent?.Name.LocalName == "ItemGroup");
+                .Any(e => e.Name.LocalName == "SwiftBindingPackageCopy" && e.Parent?.Name.LocalName == "ItemGroup"
+                          && e.Attribute("Include") is { } include
+                          && (packageId is null || string.Equals(include.Value.Trim(), packageId, StringComparison.OrdinalIgnoreCase)));
         }
         catch (System.Xml.XmlException)
         {

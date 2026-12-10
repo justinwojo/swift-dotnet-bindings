@@ -1094,6 +1094,26 @@ public sealed class TransitionCheckTasksTests : IDisposable
     }
 
     [Fact]
+    public void CopyCheck_AnotherPackageWithPerTfmPropsOfItsOwn_IsNotRefused()
+    {
+        // Microsoft.Maui.Core 10.0.110's shape (issue #51): an ordinary per-TFM props file named for the
+        // package under a platform-versioned buildTransitive/ folder, and no copy declaration. Every app
+        // that referenced it beside SwiftBindings.Runtime failed SWIFTBIND136.
+        var root = Path.Combine(tempDir, "packages", "microsoft.maui.core", "10.0.110");
+        var dll = Path.Combine(root, "lib", "net10.0-ios26.0", "Microsoft.Maui.dll");
+        Directory.CreateDirectory(Path.GetDirectoryName(dll)!);
+        File.WriteAllBytes(dll, Compile("Microsoft.Maui", "public static class Maui { }"));
+        var windows = Path.Combine(root, "buildTransitive", "net10.0-windows10.0.17763.0");
+        Directory.CreateDirectory(windows);
+        File.WriteAllText(Path.Combine(windows, "Microsoft.Maui.Core.props"), "<Project><PropertyGroup><EnableMauiWindows>true</EnableMauiWindows></PropertyGroup></Project>");
+
+        var (code, output) = Build("net10.0-ios", "Debug", References(compile: dll, package: "Microsoft.Maui.Core", version: "10.0.110"));
+
+        Assert.True(code == 0, output);
+        Assert.DoesNotContain("SWIFTBIND136", output);
+    }
+
+    [Fact]
     public void CopyCheck_ACopyThatShipsNoTargets_IsAnnounced_NotRefused()
     {
         // A pure Objective-C binding of a library: its natives travel in lib/<tfm>/, and it ships no

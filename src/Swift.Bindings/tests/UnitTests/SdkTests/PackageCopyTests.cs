@@ -156,11 +156,135 @@ public sealed class PackageCopyTests : IDisposable
     [Fact]
     public void Selection_AnAssemblyWithNoDeclaredCopy_InACopyLayoutPackage_IsRefused()
     {
-        var root = PackageRoot("net10.0-ios26.0", "net10.0-ios27.2");
-        var reference = new ResolvedReference(Path.Combine(root, "lib", "net10.0-ios27.2", "Acme.Kit.dll"), Id, "1.0.0");
-        var finding = Assert.Single(PackageCopyCheck.Evaluate([], [reference], "net10.0-ios", "27.2", requireExactCopy: false));
+        // The oldest copy's buildTransitive/ was dropped: a 26.x build resolves lib/26.0/ and NuGet
+        // finds no buildTransitive/ copy it can use (27.2 is newer than the build), so nothing is
+        // declared. The 27.2 copy's declaration still marks the package as a binding laid out per copy.
+        var root = DeclaredPackageRoot("net10.0-ios26.0", "net10.0-ios27.2");
+        Directory.Delete(Path.Combine(root, "buildTransitive", "net10.0-ios26.0"), recursive: true);
+        var reference = new ResolvedReference(Path.Combine(root, "lib", "net10.0-ios26.0", "Acme.Kit.dll"), Id, "1.0.0");
+        var finding = Assert.Single(PackageCopyCheck.Evaluate([], [reference], "net10.0-ios", "26.2", requireExactCopy: false));
         Assert.Equal(PackageCopyFindingKind.Mismatch, finding.Kind);
         Assert.Contains("none of the package's buildTransitive/ copies", finding.Text);
+    }
+
+    [Fact]
+    public void Selection_TheMultiToolchainControlsDroppedBuildTransitiveCopy_IsRefused()
+    {
+        // build/scripts/multi-toolchain-package.py's SWIFTBIND136 control: the merged package with
+        // buildTransitive/net10.0-ios27.2/ dropped. A 27.2 build resolves lib/27.2/ but NuGet imports
+        // the 26.0 copy's declaration (the nearest buildTransitive/ copy it can use).
+        var root = DeclaredPackageRoot("net10.0-ios26.0", "net10.0-ios27.2");
+        Directory.Delete(Path.Combine(root, "buildTransitive", "net10.0-ios27.2"), recursive: true);
+        var declared = new PackageCopy(Id, "net10.0-ios26.0", ".NET 10 + Xcode 26.3", Path.Combine(root, "lib", "net10.0-ios26.0") + "/",
+            Path.Combine(root, "native", "net10.0-ios26.0") + "/", Path.Combine(root, "buildTransitive", "net10.0-ios26.0", "Acme.Kit.targets"));
+        var reference = new ResolvedReference(Path.Combine(root, "lib", "net10.0-ios27.2", "Acme.Kit.dll"), Id, "1.0.0");
+        var finding = Assert.Single(PackageCopyCheck.Evaluate([declared], [reference], "net10.0-ios", "27.2", requireExactCopy: false));
+        Assert.Equal(PackageCopyFindingKind.Mismatch, finding.Kind);
+        Assert.Matches(@"lib/net10\.0-ios27\.2/', but NuGet chose the package's net10\.0-ios26\.0 consumer targets", finding.Text);
+    }
+
+    [Fact]
+    public void Selection_AGeneratedBindingWhoseDeclarationsAreAllMissing_IsRefusedByItsNatives()
+    {
+        // Every buildTransitive/ copy dropped: no declaration is left, but the package ships natives
+        // per copy beside an assembly the generator emitted.
+        var root = PackageRoot("net10.0-ios26.0");
+        Directory.Delete(Path.Combine(root, "buildTransitive"), recursive: true);
+        var dll = Path.Combine(root, "lib", "net10.0-ios26.0", "Acme.Kit.dll");
+        File.WriteAllBytes(dll, TransitionCheckTasksTests.GeneratedBinding(TransitionCheckTasksTests.ContractRuntime("11.0.0"), 11000));
+        var finding = Assert.Single(PackageCopyCheck.Evaluate([], [new ResolvedReference(dll, Id, "1.0.0")], "net10.0-ios", "26.2", requireExactCopy: false));
+        Assert.Equal(PackageCopyFindingKind.Mismatch, finding.Kind);
+        Assert.Contains("none of the package's buildTransitive/ copies", finding.Text);
+    }
+
+    [Fact]
+    public void Selection_ANativelessBindingWhoseDeclarationsAreAllBroken_IsRefusedByItsAssembly()
+    {
+        // A pure Objective-C copy (no native/) whose props file declares nothing: the layout alone is no
+        // evidence, but SwiftBindings.Sdk stamped the assembly with the platform SDK it was built against.
+        var root = PackageRoot("net10.0-ios26.0");
+        Directory.Delete(Path.Combine(root, "native"), recursive: true);
+        File.WriteAllText(Path.Combine(root, "buildTransitive", "net10.0-ios26.0", "Acme.Kit.props"), "<Project />");
+        var dll = Path.Combine(root, "lib", "net10.0-ios26.0", "Acme.Kit.dll");
+        var reference = new ResolvedReference(dll, Id, "1.0.0");
+
+        File.WriteAllBytes(dll, SwiftTransitionScannerTests.Compile(
+            "[assembly: System.Reflection.AssemblyMetadata(\"SwiftBindings.PlatformSdk\", \"26.2\")] public static class Kit { }", "Acme.Kit"));
+        var finding = Assert.Single(PackageCopyCheck.Evaluate([], [reference], "net10.0-ios", "26.2", requireExactCopy: false));
+        Assert.Equal(PackageCopyFindingKind.Mismatch, finding.Kind);
+        Assert.Contains("none of the package's buildTransitive/ copies", finding.Text);
+
+        // The same layout around an assembly SwiftBindings did not build is another package's own.
+        File.WriteAllBytes(dll, SwiftTransitionScannerTests.Compile("public static class Kit { }", "Acme.Kit"));
+        Assert.Empty(PackageCopyCheck.Evaluate([], [reference], "net10.0-ios", "26.2", requireExactCopy: false));
+    }
+
+    [Fact]
+    public void Selection_APackageWithPerTfmPropsOfItsOwn_IsNotABindingPackage()
+    {
+        // Microsoft.Maui.Core 10.0.110's shape (issue #51): lib/<platform tfm>/ assemblies, and an ordinary
+        // NuGet per-TFM props file named for the package under a platform-versioned buildTransitive/ folder.
+        var root = Path.Combine(tempDir, "packages", "microsoft.maui.core", "10.0.110");
+        foreach (var tfm in new[] { "net10.0", "net10.0-ios26.0", "net10.0-maccatalyst26.0", "net10.0-android36.0" })
+        {
+            Directory.CreateDirectory(Path.Combine(root, "lib", tfm));
+            File.WriteAllText(Path.Combine(root, "lib", tfm, "Microsoft.Maui.dll"), "");
+        }
+        var windows = Path.Combine(root, "buildTransitive", "net10.0-windows10.0.17763.0");
+        Directory.CreateDirectory(windows);
+        File.WriteAllText(Path.Combine(windows, "Microsoft.Maui.Core.props"),
+            "<Project><PropertyGroup><EnableMauiWindows>true</EnableMauiWindows></PropertyGroup></Project>");
+        File.WriteAllText(Path.Combine(root, "buildTransitive", "Microsoft.Maui.Core.props"), "<Project />");
+        File.WriteAllText(Path.Combine(root, "buildTransitive", "Microsoft.Maui.Core.targets"), "<Project />");
+        var reference = new ResolvedReference(Path.Combine(root, "lib", "net10.0-ios26.0", "Microsoft.Maui.dll"), "Microsoft.Maui.Core", "10.0.110");
+        Assert.Empty(PackageCopyCheck.Evaluate([], [reference], "net10.0-ios", "26.2", requireExactCopy: false));
+
+        // A props file that names the item only as a property or in a comment, or declares a copy of
+        // another package, declares no copy of this one.
+        foreach (var text in new[]
+                 {
+                     "<Project><!-- <SwiftBindingPackageCopy Include=\"Microsoft.Maui.Core\" /> --><PropertyGroup><SwiftBindingPackageCopy>x</SwiftBindingPackageCopy></PropertyGroup></Project>",
+                     PackageCopyDeclarationEmitter.Compose(Id, "net10.0-windows10.0.17763.0", ".NET 10 + Xcode 26.3", "26.2", Generator),
+                     "not xml",
+                 })
+        {
+            File.WriteAllText(Path.Combine(windows, "Microsoft.Maui.Core.props"), text);
+            Assert.Empty(PackageCopyCheck.Evaluate([], [reference], "net10.0-ios", "26.2", requireExactCopy: false));
+        }
+
+        // Its own copy declaration would mark it (the package id compares without case).
+        File.WriteAllText(Path.Combine(windows, "Microsoft.Maui.Core.props"),
+            PackageCopyDeclarationEmitter.Compose("microsoft.maui.core", "net10.0-windows10.0.17763.0", ".NET 10 + Xcode 26.3", "26.2", Generator));
+        Assert.Equal(PackageCopyFindingKind.Mismatch,
+            Assert.Single(PackageCopyCheck.Evaluate([], [reference], "net10.0-ios", "26.2", requireExactCopy: false)).Kind);
+    }
+
+    [Fact]
+    public void Selection_APackageWithPerTfmNativesOfItsOwn_IsNotABindingPackage()
+    {
+        // A native/<platform tfm>/ folder is a layout any package can choose; without a copy
+        // declaration it marks a binding only beside an assembly the generator emitted.
+        var root = Path.Combine(tempDir, "packages", "contoso.native", "2.0.0");
+        Directory.CreateDirectory(Path.Combine(root, "native", "net10.0-ios26.0", "Contoso.framework"));
+        Directory.CreateDirectory(Path.Combine(root, "lib", "net10.0-ios26.0"));
+        var dll = Path.Combine(root, "lib", "net10.0-ios26.0", "Contoso.Native.dll");
+        var reference = new ResolvedReference(dll, "Contoso.Native", "2.0.0");
+
+        // A hand-written library that uses SwiftBindings.Runtime is no generated binding either.
+        var runtime = TransitionCheckTasksTests.ContractRuntime("11.0.0");
+        foreach (var image in new[]
+                 {
+                     SwiftTransitionScannerTests.Compile("public static class Contoso { }", "Contoso.Native"),
+                     SwiftTransitionScannerTests.Compile("public static class Contoso { public static void Go() => Swift.Runtime.SwiftFrameworkResolver.RegisterForAssembly(typeof(Contoso).Assembly); }",
+                         "Contoso.Native", [runtime]),
+                     "not an assembly"u8.ToArray(),
+                 })
+        {
+            File.WriteAllBytes(dll, image);
+            Assert.Empty(PackageCopyCheck.Evaluate([], [reference], "net10.0-ios", "26.2", requireExactCopy: false));
+        }
+        File.Delete(dll);
+        Assert.Empty(PackageCopyCheck.Evaluate([], [reference], "net10.0-ios", "26.2", requireExactCopy: false));
     }
 
     [Fact]
@@ -2134,6 +2258,16 @@ public sealed class PackageCopyTests : IDisposable
             File.WriteAllText(Path.Combine(root, "buildTransitive", tfm, "Acme.Kit.targets"), "<Project />");
             Directory.CreateDirectory(Path.Combine(root, "native", tfm));
         }
+        return root;
+    }
+
+    /// <summary>As <see cref="PackageRoot"/>, with each copy's declaration as SwiftBindings.Sdk packs it.</summary>
+    private string DeclaredPackageRoot(params string[] tfms)
+    {
+        var root = PackageRoot(tfms);
+        foreach (var tfm in tfms)
+            File.WriteAllText(Path.Combine(root, "buildTransitive", tfm, PackageCopyDeclarationEmitter.FileName(Id)),
+                PackageCopyDeclarationEmitter.Compose(Id, tfm, ".NET 10 + Xcode 26.3", "26.2", Generator));
         return root;
     }
 

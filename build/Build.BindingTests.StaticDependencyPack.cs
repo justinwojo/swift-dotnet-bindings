@@ -16,7 +16,10 @@
 //              SwiftBindings packages, and it ships neither the library nor the static primary.
 //   package    an app with one PackageReference to the binding: every archive and primary global is
 //              defined by exactly one image, the bundle carries no copy of the archive, and on the
-//              simulator every component registers exactly once.
+//              simulator every component registers exactly once. The app also references a package
+//              that is no binding but is laid out like Microsoft.Maui.Core (lib/<platform tfm>/, an
+//              ordinary buildTransitive/<platform tfm>/<id>.props, a native/<platform tfm>/ folder),
+//              which SwiftBindings.Runtime's copy check must leave alone (no SWIFTBIND136).
 //   projectref the same with a ProjectReference to the binding project, whose natives reach the app
 //              through GetNativeManifest (the static dependency is listed there with Kind=Framework;
 //              the checks prove that entry inert).
@@ -47,6 +50,7 @@ partial class Build
     const string StaticPackBindingId = "SbFlPack.Binding";
     const string StaticPackClassicId = "SbFlPack.Classic";
     const string StaticPackClassicProject = "SbFlClassic";
+    const string StaticPackForeignId = "SbFlPack.Foreign";
     // Prerelease: the package depends on the prerelease SwiftBindings feed (NU5104 otherwise).
     const string StaticPackFixtureVersion = "1.0.0-staticpack";
 
@@ -94,8 +98,19 @@ partial class Build
         receipt.Add($"pack: {nupkg.Name} {new FileInfo(nupkg).Length} bytes, dependencies=[{string.Join(",", NuspecDependencies(nupkg))}]");
 
         // ── package and projectref consumers ──
+        var foreignDir = scratch / "foreign";
+        var foreignLib = PackStaticPackForeignPackage(foreignDir, fixtureFeed);
         var packageApp = BuildStaticPackConsumer(scratch / "package-app", "SbFlPackageApp", "com.swiftbindings.staticpack.package",
-            $"""<PackageReference Include="{StaticPackBindingId}" Version="{StaticPackFixtureVersion}" />""", registry, primary, platform);
+            $"""
+                <PackageReference Include="{StaticPackBindingId}" Version="{StaticPackFixtureVersion}" />
+                    <PackageReference Include="{StaticPackForeignId}" Version="{StaticPackFixtureVersion}" />
+            """, registry, primary, platform);
+        // The foreign package reached the copy check only if NuGet selected its lib/ assembly as a compile asset of the app.
+        var foreignResolved = StaticPackCompileAssets(packageApp.AppDir / "obj" / "project.assets.json", StaticPackForeignId).Contains(foreignLib);
+        if (!foreignResolved)
+            failures.Add($"package: the app did not compile against {StaticPackForeignId}'s {foreignLib}, so the copy check never saw the foreign package.");
+        receipt.Add($"package: {StaticPackForeignId} ({foreignLib}, buildTransitive/{RuntimeLane.Framework}-windows10.0.17763.0/{StaticPackForeignId}.props) "
+                    + (foreignResolved ? "resolved, no SWIFTBIND136" : "NOT a compile asset of the app"));
         var projectApp = BuildStaticPackConsumer(scratch / "projectref-app", "SbFlProjectRefApp", "com.swiftbindings.staticpack.projectref",
             $"""<ProjectReference Include="{bindingDir / "SbFlPackBinding.csproj"}" />""", registry, primary, platform);
 
@@ -164,11 +179,75 @@ partial class Build
         if (failures.Count > 0)
             Assert.Fail("--static-dependency-pack:" + Environment.NewLine + string.Join(Environment.NewLine, failures));
 
-        foreach (var dir in new[] { bindingDir, packageApp.AppDir, projectApp.AppDir, duplicateApp.AppDir, classicDir, onlyReference, both })
+        foreach (var dir in new[] { bindingDir, packageApp.AppDir, projectApp.AppDir, duplicateApp.AppDir, classicDir, onlyReference, both, foreignDir })
             foreach (var output in new[] { dir / "bin", dir / "obj" })
                 if (Directory.Exists(output)) output.DeleteDirectory();
         nupkgDir.DeleteDirectory();
         Log.Information("--static-dependency-pack OK — the package carries the static library once, its consumers hold one copy and register each component once, and the controls fail as designed");
+    }
+
+    /// <summary>
+    /// Packs <see cref="StaticPackForeignId"/> into <paramref name="feed"/>: a package that is no SwiftBindings
+    /// binding but is laid out like Microsoft.Maui.Core 10.0.110 (issue #51), with its assembly under a
+    /// platform-versioned <c>lib/</c> folder, an ordinary per-TFM props file named for the package under a
+    /// platform-versioned <c>buildTransitive/</c> folder no iOS build selects, and a <c>native/</c> folder
+    /// of a platform-versioned TFM. Returns the assembly's path in the package (<c>lib/&lt;tfm&gt;/&lt;name&gt;.dll</c>).
+    /// </summary>
+    string PackStaticPackForeignPackage(AbsolutePath dir, AbsolutePath feed)
+    {
+        dir.CreateDirectory();
+        var libTfm = $"{RuntimeLane.Framework}-ios26.0";
+        var windowsTfm = $"{RuntimeLane.Framework}-windows10.0.17763.0";
+        File.WriteAllText(dir / "Foreign.cs", "namespace SbFlForeign { public static class Marker { public static int Value => 51; } }\n");
+        File.WriteAllText(dir / "foreign.props", "<Project><PropertyGroup><SbFlForeignWindows>true</SbFlForeignWindows></PropertyGroup></Project>\n");
+        File.WriteAllText(dir / "README.txt", "A native/ folder of a package that is no SwiftBindings binding.\n");
+        File.WriteAllText(dir / "SbFlForeign.csproj", $"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>{RuntimeLane.Framework}</TargetFramework>
+                <PackageId>{StaticPackForeignId}</PackageId>
+                <Version>{StaticPackFixtureVersion}</Version>
+                <Authors>SwiftBindings</Authors>
+                <Description>A package laid out like Microsoft.Maui.Core, for the copy check.</Description>
+                <IncludeBuildOutput>false</IncludeBuildOutput>
+                <NoWarn>$(NoWarn);NU5100;NU5128;NU5130</NoWarn>
+              </PropertyGroup>
+              <ItemGroup>
+                <None Include="foreign.props" Pack="true" PackagePath="buildTransitive/{windowsTfm}/{StaticPackForeignId}.props" />
+                <None Include="README.txt" Pack="true" PackagePath="native/{libTfm}/README.txt" />
+              </ItemGroup>
+              <Target Name="_SbFlForeignLib" BeforeTargets="_GetPackageFiles" DependsOnTargets="Build">
+                <ItemGroup>
+                  <None Include="$(TargetPath)" Pack="true" PackagePath="lib/{libTfm}/" />
+                </ItemGroup>
+              </Target>
+            </Project>
+            """);
+        var pack = RunStaticPackDotnet(dir, $"pack SbFlForeign.csproj -c Release -o \"{feed}\" -nologo");
+        if (pack.ExitCode != 0)
+            Assert.Fail($"--static-dependency-pack: the foreign fixture package did not pack (exit {pack.ExitCode}).\n{Tail(pack.Output)}");
+        var nupkg = feed / $"{StaticPackForeignId}.{StaticPackFixtureVersion}.nupkg";
+        using var zip = ZipFile.OpenRead(nupkg);
+        var entries = zip.Entries.Select(e => e.FullName).ToHashSet(StringComparer.Ordinal);
+        var lib = $"lib/{libTfm}/SbFlForeign.dll";
+        foreach (var expected in new[] { lib, $"buildTransitive/{windowsTfm}/{StaticPackForeignId}.props", $"native/{libTfm}/README.txt" })
+            if (!entries.Contains(expected))
+                Assert.Fail($"--static-dependency-pack: the foreign fixture package lacks {expected} ({string.Join(", ", entries.Order(StringComparer.Ordinal))}).");
+        return lib;
+    }
+
+    /// <summary>The compile assets NuGet selected for <paramref name="packageId"/> in any target of the restore at <paramref name="assetsFile"/>.</summary>
+    static HashSet<string> StaticPackCompileAssets(AbsolutePath assetsFile, string packageId)
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(assetsFile));
+        var assets = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var target in document.RootElement.GetProperty("targets").EnumerateObject())
+            foreach (var library in target.Value.EnumerateObject())
+                if (library.Name.StartsWith(packageId + "/", StringComparison.OrdinalIgnoreCase)
+                    && library.Value.TryGetProperty("compile", out var compile))
+                    foreach (var asset in compile.EnumerateObject())
+                        assets.Add(asset.Name);
+        return assets;
     }
 
     sealed record StaticPackApp(string Label, AbsolutePath AppDir, string AppName, AbsolutePath AppPath, string BundleId,
@@ -365,7 +444,7 @@ partial class Build
     {
         var cache = Environment.GetEnvironmentVariable("NUGET_PACKAGES")
             ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages");
-        foreach (var id in new[] { StaticPackBindingId, StaticPackClassicId })
+        foreach (var id in new[] { StaticPackBindingId, StaticPackClassicId, StaticPackForeignId })
         {
             var dir = Path.Combine(cache, id.ToLowerInvariant(), StaticPackFixtureVersion);
             if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);

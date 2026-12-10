@@ -107,13 +107,15 @@ public static class PackageCopyCheck
         }
 
         // A binding package laid out per copy, resolved with no copy declared: NuGet chose its lib/
-        // copy but no buildTransitive/ copy at all, so no native would be linked.
+        // copy but no buildTransitive/ copy at all, so no native would be linked. Only a package
+        // positively known as a SwiftBindings binding is judged: every other package an app references
+        // (Microsoft.Maui.Core ships buildTransitive/<platform tfm>/<id>.props of its own) is not ours to refuse.
         foreach (var group in references.Where(r => r.PackageId.Length > 0 && !declared.Contains(r.PackageId))
                      .GroupBy(r => r.PackageId, StringComparer.OrdinalIgnoreCase))
         {
             var first = group.First();
             var root = Directory(Path.Combine(Path.GetDirectoryName(first.Path) ?? "", "..", ".."));
-            if (!IsCopyLayout(root, group.Key))
+            if (!IsCopyLayoutBindingPackage(root, group.Key, group.Select(r => r.Path)))
                 continue;
             findings.Add(new PackageCopyFinding(PackageCopyFindingKind.Mismatch, group.Key,
                 $"{group.Key} {first.PackageVersion}: this build ({targetFramework}) resolved {Path.GetFileName(first.Path)} from '{Directory(Path.GetDirectoryName(first.Path) ?? "")}', "
@@ -128,18 +130,69 @@ public static class PackageCopyCheck
         copy.NativePayload.Trim().Length == 0 || copy.NativePayload.Trim() == BindingsGeneration.PackageCopyDeclarationEmitter.NativePayloadNative;
 
     /// <summary>
-    /// Whether the extracted package at <paramref name="root"/> is laid out per copy: natives under a
-    /// copy's <c>native/&lt;tfm&gt;/</c>, or a copy declaration (<c>buildTransitive/&lt;tfm&gt;/&lt;id&gt;.props</c>),
-    /// which a copy with no natives of its own still carries.
+    /// Whether the extracted package <paramref name="packageId"/> at <paramref name="root"/> is a
+    /// SwiftBindings binding package laid out per copy, from evidence no other package carries:
+    /// <list type="bullet">
+    /// <item>a copy declaration: a <c>buildTransitive/&lt;tfm&gt;/&lt;id&gt;.props</c> that declares a
+    /// <c>SwiftBindingPackageCopy</c> of this package. Every copy carries one, natives or not, so a
+    /// package that lost some of its <c>buildTransitive/</c> copies still shows it in another.</item>
+    /// <item>a copy's layout (natives under <c>native/&lt;tfm&gt;/</c>, or a props file of the package's
+    /// name under <c>buildTransitive/&lt;tfm&gt;/</c>) beside a resolved assembly SwiftBindings built
+    /// (<see cref="IsSwiftBindingsAssembly"/>): a package whose declarations are all missing or broken.</item>
+    /// </list>
+    /// The layout alone is no evidence: NuGet packages ship per-TFM props and natives of their own
+    /// (Microsoft.Maui.Core 10.0.110 ships <c>buildTransitive/net10.0-windows10.0.17763.0/Microsoft.Maui.Core.props</c>).
     /// </summary>
-    private static bool IsCopyLayout(string root, string packageId)
+    private static bool IsCopyLayoutBindingPackage(string root, string packageId, IEnumerable<string> assemblies)
     {
-        var native = Path.Combine(root, "native");
-        if (System.IO.Directory.Exists(native) && System.IO.Directory.EnumerateDirectories(native).Any(d => IsCopyTfm(Path.GetFileName(d))))
-            return true;
         var build = Path.Combine(root, "buildTransitive");
-        return System.IO.Directory.Exists(build) && System.IO.Directory.EnumerateDirectories(build)
-            .Any(d => IsCopyTfm(Path.GetFileName(d)) && File.Exists(Path.Combine(d, BindingsGeneration.PackageCopyDeclarationEmitter.FileName(packageId))));
+        var props = System.IO.Directory.Exists(build)
+            ? System.IO.Directory.EnumerateDirectories(build)
+                .Where(d => IsCopyTfm(Path.GetFileName(d)))
+                .Select(d => Path.Combine(d, BindingsGeneration.PackageCopyDeclarationEmitter.FileName(packageId)))
+                .Where(File.Exists)
+                .ToList()
+            : [];
+        if (props.Any(f => DeclaresCopy(f, packageId)))
+            return true;
+        var native = Path.Combine(root, "native");
+        var layout = props.Count > 0
+                     || (System.IO.Directory.Exists(native) && System.IO.Directory.EnumerateDirectories(native).Any(d => IsCopyTfm(Path.GetFileName(d))));
+        return layout && assemblies.Any(IsSwiftBindingsAssembly);
+    }
+
+    /// <summary>Whether the props file at <paramref name="path"/> declares a copy of <paramref name="packageId"/> (an unreadable file does not).</summary>
+    private static bool DeclaresCopy(string path, string packageId)
+    {
+        try
+        {
+            return TransitionGate.PackageCopyDeclaration.Declares(File.ReadAllText(path), packageId);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Whether SwiftBindings built the assembly at <paramref name="path"/>: the generator emitted its
+    /// module initializer (<see cref="TransitionGate.RuntimeContractCheck.ReadGenerated(byte[])"/>), or
+    /// SwiftBindings.Sdk stamped the platform SDK it was built against, as it does a pure Objective-C
+    /// binding (<see cref="TransitionGate.SwiftWrapperIdentityCheck.ReadPlatformSdks"/>). An unreadable file is not.
+    /// </summary>
+    private static bool IsSwiftBindingsAssembly(string path)
+    {
+        byte[] image;
+        try
+        {
+            image = File.ReadAllBytes(path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+        return TransitionGate.RuntimeContractCheck.ReadGenerated(image).Generated
+               || !TransitionGate.SwiftWrapperIdentityCheck.ReadPlatformSdks(image).IsEmpty;
     }
 
     /// <summary>
