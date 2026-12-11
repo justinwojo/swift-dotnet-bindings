@@ -69,19 +69,6 @@ public class UnownedSlotSinkRootingTests : TestBase
     }
 
     /// <summary>
-    /// Runs <paramref name="action"/> on a worker thread and waits for it to exit, so every
-    /// reference the action touched dies with a stack frame that no longer exists when the
-    /// collection runs.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void RunOnRetiredThread(Action action)
-    {
-        var worker = new System.Threading.Thread(() => action()) { IsBackground = true };
-        worker.Start();
-        worker.Join();
-    }
-
-    /// <summary>
     /// Builds a host and settles its slot through the setter — the arm under test — so nothing
     /// later reads a slot that only the initializer ever populated.
     /// </summary>
@@ -195,7 +182,7 @@ public class UnownedSlotSinkRootingTests : TestBase
     private static int AssignTransientThenRestoreAnchor(ReverseUnownedSlotHarness harness, UnownedSlotDelegateImpl anchor)
     {
         var whileAlive = 0;
-        RunOnRetiredThread(() =>
+        RunOnFinishedThread(() =>
         {
             var transient = new UnownedSlotDelegateImpl();
             harness.SlotDelegate = transient;

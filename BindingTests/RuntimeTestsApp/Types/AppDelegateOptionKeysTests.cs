@@ -136,15 +136,12 @@ public class AppDelegateOptionKeysTests : TestBase
         TestLibFunctions.ReleaseLaunchOptionsProbeKey();
         AssertEqual(baseline + 1, retained, "one extra reference moves the probe key's retain count (control)");
 
+        // Each read makes managed objects that hold a reference until the collector releases them, so
+        // the reads run isolated: a stale stack word that pinned one would leave the count up by one.
         nint before = TestLibFunctions.GetLaunchOptionsProbeKeyRetainCount();
-        ReadProbeKeyedOptions(25);
-        for (int i = 0; i < 4; i++)
-        {
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-        }
-        nint after = TestLibFunctions.GetLaunchOptionsProbeKeyRetainCount();
-        AssertEqual(before, after, "reading the returned dictionary 25 times leaves the key's retain count where it was");
+        RunOnFinishedThread(() => ReadProbeKeyedOptions(25));
+        LifetimeTracker.AssertCounterDrainsTo(() => (int)(TestLibFunctions.GetLaunchOptionsProbeKeyRetainCount() - before), 0,
+            "reading the returned dictionary 25 times leaves no extra reference on the key");
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]

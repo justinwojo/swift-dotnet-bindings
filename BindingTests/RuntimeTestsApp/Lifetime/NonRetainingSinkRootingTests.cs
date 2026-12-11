@@ -196,27 +196,13 @@ public class NonRetainingSinkRootingTests : TestBase
     private static WeakReference AssignWeakAndDropImpl(ReverseWeakSinkHarness harness)
     {
         WeakReference? implRef = null;
-        RunOnRetiredThread(() =>
+        RunOnFinishedThread(() =>
         {
             var impl = new WeakSinkDelegateImpl();
             harness.WeakDelegate = impl;
             implRef = new WeakReference(impl);
         });
         return implRef!;
-    }
-
-    /// <summary>
-    /// Runs <paramref name="action"/> on a worker thread and waits for it to exit, so every
-    /// reference the action touched dies with a stack frame that no longer exists when the
-    /// collection runs. Mono scans thread stacks conservatively: a dead slot left behind in a
-    /// still-live frame reads as a root, which would pin the very carrier under test.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void RunOnRetiredThread(Action action)
-    {
-        var worker = new System.Threading.Thread(() => action()) { IsBackground = true };
-        worker.Start();
-        worker.Join();
     }
 
     /// <summary>
@@ -265,7 +251,7 @@ public class NonRetainingSinkRootingTests : TestBase
         WeakReference? harnessRef = null;
         var whileAlive = 0;
 
-        RunOnRetiredThread(() =>
+        RunOnFinishedThread(() =>
         {
             var harness = new ReverseWeakSinkHarness();
             var impl = new ReceiverHoldingWeakSinkDelegateImpl(harness);
@@ -316,7 +302,7 @@ public class NonRetainingSinkRootingTests : TestBase
     private static int AssignUnownedAndDropEverything()
     {
         var whileAlive = 0;
-        RunOnRetiredThread(() =>
+        RunOnFinishedThread(() =>
         {
             var harness = new ReverseWeakSinkHarness();
             var impl = new WeakSinkDelegateImpl();
@@ -440,7 +426,7 @@ public class NonRetainingSinkRootingTests : TestBase
     private static int AssignWeakThenClearAndDrop(ReverseWeakSinkHarness harness)
     {
         var whileAlive = 0;
-        RunOnRetiredThread(() =>
+        RunOnFinishedThread(() =>
         {
             var impl = new WeakSinkDelegateImpl();
             harness.WeakDelegate = impl;

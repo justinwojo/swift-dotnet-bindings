@@ -50,7 +50,7 @@ public class ClassOverrideLifetimeTests : TestBase
 
         public override int Adjust(int x)
         {
-            ForceCollection();
+            ForceGC();
             return x + 1000;
         }
     }
@@ -148,12 +148,12 @@ public class ClassOverrideLifetimeTests : TestBase
 
     public void TestReferenceHeldAcrossCollection_KeepsReachingTheOverride()
     {
-        var live = OverrideHost.Live;
+        var live = SettledHosts();
         using (var driver = new OverrideHostDriver())
         {
             var host = new ConstantHost(seed: 3);
             driver.Store(host);
-            ForceCollection();
+            ForceGC();
 
             AssertEqual(OverrideResult, driver.RunStored(5), "a held object must keep reaching its override after collections");
             GC.KeepAlive(host);
@@ -165,14 +165,14 @@ public class ClassOverrideLifetimeTests : TestBase
 
     public void TestCollectedWithoutDispose_IsReportedNamingTheMember()
     {
-        var live = OverrideHost.Live;
+        var live = SettledHosts();
         string? report = null;
         SwiftOverrideRegistry.CollectedPeerDiagnosticForTesting = message => report = message;
         try
         {
             using var driver = new OverrideHostDriver();
             var weak = StoreUnreferencedHost(driver, keepAlive: false);
-            AssertTrue(CollectUntilDead(weak), "the unreferenced C# object must be collectable");
+            AssertTrue(LifetimeTracker.DrainUntilCollected(weak), "the unreferenced C# object must be collectable");
 
             var result = driver.RunStored(5);
 
@@ -187,19 +187,19 @@ public class ClassOverrideLifetimeTests : TestBase
         {
             SwiftOverrideRegistry.CollectedPeerDiagnosticForTesting = null;
         }
-        AssertTrue(WaitForLive(live), "every Swift host must be deinitialized again");
+        AssertHostsDrainTo(live, "every Swift host must be deinitialized again");
     }
 
     public void TestArgumentOfASwiftCall_StaysReachableAcrossItsCallbacks()
     {
-        var live = OverrideHost.Live;
+        var live = SettledHosts();
         string? report = null;
         SwiftOverrideRegistry.CollectedPeerDiagnosticForTesting = message => report = message;
         try
         {
             // Only the call's argument references the object while Swift calls its override twice.
             var result = 0;
-            OnThread(() => result = OverrideHostDriver.CallAdjustTwice(new CollectingHost(seed: 3), 5));
+            RunOnFinishedThread(() => result = OverrideHostDriver.CallAdjustTwice(new CollectingHost(seed: 3), 5));
 
             AssertTrue(report == null, $"an argument of a running call must not be taken for collected: {report}");
             AssertEqual(2005, result, "both of Swift's calls must reach the override");
@@ -208,12 +208,12 @@ public class ClassOverrideLifetimeTests : TestBase
         {
             SwiftOverrideRegistry.CollectedPeerDiagnosticForTesting = null;
         }
-        AssertTrue(WaitForLive(live), "every Swift host must be deinitialized again");
+        AssertHostsDrainTo(live, "every Swift host must be deinitialized again");
     }
 
     public void TestClosingTheHandleDirectly_EndsDispatchLikeDispose()
     {
-        var live = OverrideHost.Live;
+        var live = SettledHosts();
         using (var driver = new OverrideHostDriver())
         {
             var host = new ConstantHost(seed: 3);
@@ -228,7 +228,7 @@ public class ClassOverrideLifetimeTests : TestBase
             GC.KeepAlive(host);
             driver.Clear();
         }
-        AssertTrue(WaitForLive(live), "every Swift host must be deinitialized again");
+        AssertHostsDrainTo(live, "every Swift host must be deinitialized again");
     }
 
     public void TestDeinitializerCallingAHook_RunsSwiftsImplementationAfterDispose()
@@ -253,10 +253,9 @@ public class ClassOverrideLifetimeTests : TestBase
             var deinitialized = OverrideFarewell.Deinitialized;
             // The C# object is the only owner: finalizing it releases the Swift instance, whose
             // deinitializer calls the hook while nothing is left to dispatch it to.
-            var weak = DropFarewell();
-            AssertTrue(CollectUntilDead(weak), "the unreferenced C# object must be collectable");
-            for (var i = 0; i < 10 && OverrideFarewell.Deinitialized == deinitialized; i++)
-                ForceCollection();
+            var weak = RunOnFinishedThread(DropFarewell);
+            AssertTrue(LifetimeTracker.DrainUntilCollected(weak), "the unreferenced C# object must be collectable");
+            LifetimeTracker.DrainCounter(() => OverrideFarewell.Deinitialized == deinitialized ? 1 : 0);
 
             AssertTrue(OverrideFarewell.Deinitialized > deinitialized, "finalizing the only owner must deinitialize the Swift instance");
             AssertTrue(report == null, $"a deinitializer's call must not be taken for a call of a collected object's override: {report}");
@@ -278,20 +277,21 @@ public class ClassOverrideLifetimeTests : TestBase
 
     public void TestKeepAliveUntilDisposed_KeepsAnUnreferencedObjectUntilDispose()
     {
-        var live = OverrideHost.Live;
+        var live = SettledHosts();
         using var driver = new OverrideHostDriver();
         var weak = StoreUnreferencedHost(driver, keepAlive: true);
-        AssertFalse(CollectUntilDead(weak), "KeepAliveUntilDisposed must keep the object alive");
+        ForceGCThorough(cycles: 10);
+        AssertTrue(weak.IsAlive, "KeepAliveUntilDisposed must keep the object alive");
 
         AssertEqual(OverrideResult, driver.RunStored(5), "the kept object must keep reaching its override");
 
         // Swift hands back the same C# object, which is how code that kept no reference disposes it.
-        AssertTrue(DisposeStored(driver), "Swift must hand back the C# object it holds");
+        AssertTrue(RunOnFinishedThread(() => DisposeStored(driver)), "Swift must hand back the C# object it holds");
         AssertEqual(SwiftResult, driver.RunStored(5), "after Dispose, Swift's calls run Swift's implementation");
-        AssertTrue(CollectUntilDead(weak), "after Dispose the object must be collectable again");
+        AssertTrue(LifetimeTracker.DrainUntilCollected(weak), "after Dispose the object must be collectable again");
 
         driver.Clear();
-        AssertTrue(WaitForLive(live), "every Swift host must be deinitialized again");
+        AssertHostsDrainTo(live, "every Swift host must be deinitialized again");
     }
 
     public void TestKeepAliveUntilDisposed_IsFalseWhenNothingIsDispatched()
@@ -306,7 +306,7 @@ public class ClassOverrideLifetimeTests : TestBase
 
     public void TestDisposeInsideTheOverride_EndsDispatchWithoutDeadlock()
     {
-        var live = OverrideHost.Live;
+        var live = SettledHosts();
         using (var driver = new OverrideHostDriver())
         {
             var host = new SelfDisposingHost(seed: 3);
@@ -322,7 +322,7 @@ public class ClassOverrideLifetimeTests : TestBase
 
     public void TestDisposeInsideTheOverride_ThenItsBaseCall_StillReachesSwift()
     {
-        var live = OverrideHost.Live;
+        var live = SettledHosts();
         using (var driver = new OverrideHostDriver())
         {
             var host = new SelfDisposingBaseHost(seed: 3);
@@ -338,12 +338,12 @@ public class ClassOverrideLifetimeTests : TestBase
             AssertThrows<ObjectDisposedException>(() => host.RunTemplate(5), "once the override returned, the object is disposed");
             driver.Clear();
         }
-        AssertTrue(WaitForLive(live), "every Swift host must be deinitialized again");
+        AssertHostsDrainTo(live, "every Swift host must be deinitialized again");
     }
 
     public void TestDisposeFromAnotherThreadDuringTheOverride_ReleasesOnceItReturns()
     {
-        var live = OverrideHost.Live;
+        var live = SettledHosts();
         using (var driver = new OverrideHostDriver())
         {
             var host = new BlockingHost(seed: 3);
@@ -382,7 +382,7 @@ public class ClassOverrideLifetimeTests : TestBase
             AssertThrows<ObjectDisposedException>(() => host.RunTemplate(5), "once the override returned, the object is disposed");
             driver.Clear();
         }
-        AssertTrue(WaitForLive(live), "every Swift host must be deinitialized again");
+        AssertHostsDrainTo(live, "every Swift host must be deinitialized again");
     }
 
     public void TestConcurrentCallsAndDispose_EachCallRunsOneImplementation()
@@ -417,10 +417,11 @@ public class ClassOverrideLifetimeTests : TestBase
 
     public void TestThrowingConstructor_LeavesNoHostBehind()
     {
-        var live = OverrideHost.Live;
+        var live = SettledHosts();
         var threw = false;
-        // On a thread that then ends, so no stack slot keeps the half-constructed object alive.
-        var thread = new Thread(() =>
+        // The collector is the half-constructed object's only way out, so it is created isolated: a
+        // stale word in any live thread's frames that names its address would pin it on Mono.
+        RunOnFinishedThread(() =>
         {
             try
             {
@@ -431,15 +432,13 @@ public class ClassOverrideLifetimeTests : TestBase
                 threw = true;
             }
         });
-        thread.Start();
-        thread.Join();
         AssertTrue(threw, "the constructor's exception must reach the caller");
-        AssertTrue(WaitForLive(live), "the half-constructed object's Swift host must be released");
+        AssertHostsDrainTo(live, "the half-constructed object's Swift host must be released");
     }
 
     public void TestInitializerCallsAHookAndEscapes_RunsSwiftUntilConstructed()
     {
-        var live = OverrideHost.Live;
+        var live = SettledHosts();
         using (var host = new ConstantHost(seed: 3, registering: true))
         {
             AssertEqual(22, host.InitialTransform, "a hook called during Swift's initializer must run Swift's implementation");
@@ -451,7 +450,7 @@ public class ClassOverrideLifetimeTests : TestBase
 
     public void TestBoundDescendant_DispatchesInheritedAndOwnHooks()
     {
-        var live = OverrideHost.Live;
+        var live = SettledHosts();
         using (var host = new ChildOverride(seed: 3))
         {
             // T → Swift transform (S) → C# Adjust → Swift child adjust → Swift base adjust (A):
@@ -515,14 +514,14 @@ public class ClassOverrideLifetimeTests : TestBase
         // A leak of any one crossing is at least 40 bytes a call, 8 MB a batch.
         const long GrowthBoundBytes = 4 * 1024 * 1024;
 
-        var live = OverrideLabeler.Live;
+        var live = LifetimeTracker.DrainCounter(() => OverrideLabeler.Live);
         var text = string.Concat(Enumerable.Repeat("crossing-ü-", 4));
         var expected = "leak<" + text + ">é";
         using (var labeler = new SuffixLabeler())
         {
             AssertEqual(WarmupCount, labeler.DecorateRepeatedly(text, WarmupCount, expected),
                 "warmup: every call must reach the override and round-trip the text");
-            ForceCollection();
+            ForceGC();
 
             var growths = new List<long>(MeasuredBatches);
             for (var batch = 0; batch < MeasuredBatches; batch++)
@@ -530,7 +529,7 @@ public class ClassOverrideLifetimeTests : TestBase
                 labeler.ClearTrace();
                 var before = MemoryManagement.BorrowedCallbackArgLeakProbeTests.NativeFootprint.TryGetPhysFootprintBytes();
                 var matches = labeler.DecorateRepeatedly(text, MeasuredCount, expected);
-                ForceCollection();
+                ForceGC();
                 var after = MemoryManagement.BorrowedCallbackArgLeakProbeTests.NativeFootprint.TryGetPhysFootprintBytes();
                 AssertEqual(MeasuredCount, matches, $"batch {batch + 1}: every call must round-trip the text");
                 if (before <= 0 || after <= 0)
@@ -552,46 +551,25 @@ public class ClassOverrideLifetimeTests : TestBase
             }
         }
 
-        AssertTrue(WaitForLabelers(live), "the labeler must be deinitialized once disposed");
-    }
-
-    private static bool WaitForLabelers(int expected)
-    {
-        for (var i = 0; i < 10 && OverrideLabeler.Live != expected; i++)
-            ForceCollection();
-        return OverrideLabeler.Live == expected;
+        LifetimeTracker.AssertCounterDrainsTo(() => OverrideLabeler.Live, live, "the labeler must be deinitialized once disposed");
     }
 
     /// <summary>
     /// Creates a host on a thread that then ends, hands it to Swift, and keeps no reference, so no
     /// stack slot can keep it alive.
     /// </summary>
-    private static WeakReference StoreUnreferencedHost(OverrideHostDriver driver, bool keepAlive)
-    {
-        WeakReference? weak = null;
-        var thread = new Thread(() =>
+    private static WeakReference StoreUnreferencedHost(OverrideHostDriver driver, bool keepAlive) =>
+        RunOnFinishedThread(() =>
         {
             var host = new ConstantHost(seed: 3);
             if (keepAlive && !SwiftOverrides.KeepAliveUntilDisposed(host))
                 throw new InvalidOperationException("KeepAliveUntilDisposed refused a dispatched object");
             driver.Store(host);
-            weak = new WeakReference(host);
+            return new WeakReference(host);
         });
-        thread.Start();
-        thread.Join();
-        return weak!;
-    }
 
     private void AssertContains(string expected, string actual, string message) =>
         AssertTrue(actual.Contains(expected, StringComparison.Ordinal), $"{message}: \"{actual}\" lacks \"{expected}\"");
-
-    /// <summary>Runs on another thread, so no slot of the caller's frame holds what it creates.</summary>
-    private static void OnThread(Action action)
-    {
-        var thread = new Thread(() => action());
-        thread.Start();
-        thread.Join();
-    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool DisposeStored(OverrideHostDriver driver)
@@ -602,25 +580,12 @@ public class ClassOverrideLifetimeTests : TestBase
         return true;
     }
 
-    private static bool WaitForLive(int expected)
-    {
-        for (var i = 0; i < 10 && OverrideHost.Live != expected; i++)
-            ForceCollection();
-        return OverrideHost.Live == expected;
-    }
+    /// <summary>
+    /// The number of live Swift hosts a test starts from. The counter is process-wide, so whatever
+    /// an earlier test left for the collector is drained first and cannot land in this test's count.
+    /// </summary>
+    private static int SettledHosts() => LifetimeTracker.DrainCounter(() => OverrideHost.Live);
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool CollectUntilDead(WeakReference weak)
-    {
-        for (var i = 0; i < 10 && weak.IsAlive; i++)
-            ForceCollection();
-        return !weak.IsAlive;
-    }
-
-    private static void ForceCollection()
-    {
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
-    }
+    private static void AssertHostsDrainTo(int expected, string message) =>
+        LifetimeTracker.AssertCounterDrainsTo(() => OverrideHost.Live, expected, message);
 }

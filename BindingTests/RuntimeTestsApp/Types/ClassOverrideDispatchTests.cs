@@ -234,49 +234,50 @@ public class ClassOverrideDispatchTests : TestBase
 
     public void TestClassArgument_ReachesTheOverrideAsABoundObject()
     {
-        var live = OverrideGauge.Live;
+        var live = SettledGauges();
         using (var gauge = new FactoryGauge(callBase: false))
         using (var other = new OverrideGauge(level: 4))
         {
-            AssertEqual(1004, gauge.Pair(other), "Swift's call with a class argument must reach the C# override");
+            // The override's own object for the argument holds a reference of its own, released on
+            // collection, so the call runs isolated: no stale stack slot keeps that object reachable.
+            AssertEqual(1004, RunOnFinishedThread(() => gauge.Pair(other)), "Swift's call with a class argument must reach the C# override");
         }
 
-        // The override's own object for the argument holds a reference of its own, released on collection.
-        AssertTrue(WaitForGauges(live), "every Swift gauge must be deinitialized again");
+        AssertGaugesDrainTo(live, "every Swift gauge must be deinitialized again");
     }
 
     public void TestClassResult_SwiftOwnsWhatTheOverrideReturns()
     {
-        var live = OverrideGauge.Live;
+        var live = SettledGauges();
         using (var gauge = new FactoryGauge(callBase: false))
         {
-            AssertEqual(10, gauge.ProduceLevel(5), "Swift's call with a class result must reach the C# override");
-
-            // On a thread of its own, so no stale stack slot keeps the override's object reachable.
-            OnThread(() => gauge.ProduceAndKeep(6));
-            AssertTrue(CollectUntilDead(gauge.LastMade!), "the override's object must be collectable once returned");
+            // The override's objects are released by the collector, so each call runs isolated: no
+            // stale stack slot keeps one reachable.
+            AssertEqual(10, RunOnFinishedThread(() => gauge.ProduceLevel(5)), "Swift's call with a class result must reach the C# override");
+            RunOnFinishedThread(() => gauge.ProduceAndKeep(6));
+            AssertTrue(LifetimeTracker.DrainUntilCollected(gauge.LastMade!), "the override's object must be collectable once returned");
             AssertEqual(12, gauge.GetKeptLevel(), "Swift must hold its own reference to the returned instance");
 
             gauge.ClearKept();
         }
 
-        AssertTrue(WaitForGauges(live), "the returned instance must be released exactly once");
+        AssertGaugesDrainTo(live, "the returned instance must be released exactly once");
     }
 
     public void TestClassResult_BaseCallReturnsSwiftsInstance()
     {
-        var live = OverrideGauge.Live;
+        var live = SettledGauges();
         using (var gauge = new FactoryGauge(callBase: true))
         {
-            AssertEqual(6, gauge.ProduceLevel(5), "the override's base call must reach Swift's implementation");
+            AssertEqual(6, RunOnFinishedThread(() => gauge.ProduceLevel(5)), "the override's base call must reach Swift's implementation");
 
-            OnThread(() => gauge.ProduceAndKeep(8));
-            AssertTrue(CollectUntilDead(gauge.LastMade!), "the override's object must be collectable once returned");
+            RunOnFinishedThread(() => gauge.ProduceAndKeep(8));
+            AssertTrue(LifetimeTracker.DrainUntilCollected(gauge.LastMade!), "the override's object must be collectable once returned");
             AssertEqual(9, gauge.GetKeptLevel(), "Swift must hold its own reference to the instance its base call made");
             gauge.ClearKept();
         }
 
-        AssertTrue(WaitForGauges(live), "the returned instance must be released exactly once");
+        AssertGaugesDrainTo(live, "the returned instance must be released exactly once");
     }
 
     // ---- An override C# declares `new` ----
@@ -567,24 +568,29 @@ public class ClassOverrideDispatchTests : TestBase
 
     public void TestOptionalClassHook_CarriesInstancesAndNil()
     {
-        var live = OverrideLabeler.Live;
-        using (var labeler = new TextLabeler())
-        using (var other = new OverrideLabeler("other"))
+        var live = LifetimeTracker.DrainCounter(() => OverrideLabeler.Live);
+        // The override's own objects for its arguments are released on collection, so the calls run
+        // isolated: no stale stack slot keeps one reachable.
+        RunOnFinishedThread(() =>
         {
-            AssertEqual(null, labeler.RunPartner(null), "the override's null instance must reach Swift as nil");
+            using (var labeler = new TextLabeler())
+            using (var other = new OverrideLabeler("other"))
+            {
+                AssertEqual(null, labeler.RunPartner(null), "the override's null instance must reach Swift as nil");
 
-            using (var returned = labeler.RunPartner(other))
-                AssertEqual("other", returned?.Prefix, "the override's base call must pass and return the instance");
+                using (var returned = labeler.RunPartner(other))
+                    AssertEqual("other", returned?.Prefix, "the override's base call must pass and return the instance");
 
-            labeler.Spare = new OverrideLabeler("spare");
-            using (var spare = labeler.RunPartner(null))
-                AssertEqual("spare", spare?.Prefix, "Swift must take the instance the override returns");
-            labeler.Spare.Dispose();
-            labeler.Spare = null;
-            AssertEqual("PPP", labeler.Log, "each call must reach the override exactly once");
-        }
+                labeler.Spare = new OverrideLabeler("spare");
+                using (var spare = labeler.RunPartner(null))
+                    AssertEqual("spare", spare?.Prefix, "Swift must take the instance the override returns");
+                labeler.Spare.Dispose();
+                labeler.Spare = null;
+                AssertEqual("PPP", labeler.Log, "each call must reach the override exactly once");
+            }
+        });
 
-        AssertTrue(WaitForLabelers(live), "every labeler must be deinitialized again");
+        LifetimeTracker.AssertCounterDrainsTo(() => OverrideLabeler.Live, live, "every labeler must be deinitialized again");
     }
 
     public void TestOptionalArgumentOfAScalarOrVoidHook_ReachesTheOverride()
@@ -674,39 +680,10 @@ public class ClassOverrideDispatchTests : TestBase
             AssertEqual("cs:x!", defaults.RunStamp("x"), "the constructor taking the C#-spelled default must build the bridge");
     }
 
-    private static bool WaitForLabelers(int expected)
-    {
-        for (var i = 0; i < 10 && OverrideLabeler.Live != expected; i++)
-            ForceCollection();
-        return OverrideLabeler.Live == expected;
-    }
+    // The counters are process-wide, so what an earlier test left for the collector is drained
+    // before a test takes its starting count.
+    private static int SettledGauges() => LifetimeTracker.DrainCounter(() => OverrideGauge.Live);
 
-    private static void OnThread(Action action)
-    {
-        var thread = new Thread(() => action());
-        thread.Start();
-        thread.Join();
-    }
-
-    private static bool WaitForGauges(int expected)
-    {
-        for (var i = 0; i < 10 && OverrideGauge.Live != expected; i++)
-            ForceCollection();
-        return OverrideGauge.Live == expected;
-    }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private static bool CollectUntilDead(WeakReference weak)
-    {
-        for (var i = 0; i < 10 && weak.IsAlive; i++)
-            ForceCollection();
-        return !weak.IsAlive;
-    }
-
-    private static void ForceCollection()
-    {
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
-    }
+    private static void AssertGaugesDrainTo(int expected, string message) =>
+        LifetimeTracker.AssertCounterDrainsTo(() => OverrideGauge.Live, expected, message);
 }

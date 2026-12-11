@@ -82,20 +82,6 @@ public class CollectedImplDegradationTests : TestBase
         }
     }
 
-    /// <summary>
-    /// Runs <paramref name="action"/> on a worker thread and waits for it to exit, so every
-    /// reference the action touched dies with a stack frame that no longer exists when the
-    /// collection runs. Mono scans thread stacks conservatively: a dead slot left behind in a
-    /// still-live frame reads as a root, which would pin the implementation under test.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void RunOnRetiredThread(Action action)
-    {
-        var worker = new System.Threading.Thread(() => action()) { IsBackground = true };
-        worker.Start();
-        worker.Join();
-    }
-
     // ---- F1: Swift kept its own reference; the consumer dropped theirs ------
 
     /// <summary>
@@ -454,13 +440,13 @@ public class CollectedImplDegradationTests : TestBase
         GC.KeepAlive(harness);
     }
 
-    // ---- Assignment helpers (all drop their impl on a retired thread) ------
+    // ---- Assignment helpers (all drop their impl on a finished thread) ------
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static WeakReference AssignAndRetainInternally(CollectedDelegateHost host)
     {
         WeakReference? implRef = null;
-        RunOnRetiredThread(() =>
+        RunOnFinishedThread(() =>
         {
             var impl = new CollectedDelegateImpl();
             host.WeakDelegate = impl;
@@ -474,7 +460,7 @@ public class CollectedImplDegradationTests : TestBase
     private static WeakReference AssignThrowingAndRetainInternally(CollectedThrowingDelegateHost host)
     {
         WeakReference? implRef = null;
-        RunOnRetiredThread(() =>
+        RunOnFinishedThread(() =>
         {
             var impl = new CollectedThrowingDelegateImpl();
             host.WeakDelegate = impl;
@@ -488,7 +474,7 @@ public class CollectedImplDegradationTests : TestBase
     private static WeakReference AssignSyncThrowingAndRetainInternally(CollectedSyncThrowingDelegateHost host)
     {
         WeakReference? implRef = null;
-        RunOnRetiredThread(() =>
+        RunOnFinishedThread(() =>
         {
             var impl = new CollectedSyncThrowingDelegateImpl();
             host.WeakDelegate = impl;
@@ -502,7 +488,7 @@ public class CollectedImplDegradationTests : TestBase
     private static WeakReference AssignClosureAndRetainInternally(CollectedClosureDelegateHost host)
     {
         WeakReference? implRef = null;
-        RunOnRetiredThread(() =>
+        RunOnFinishedThread(() =>
         {
             var impl = new CollectedClosureDelegateImpl();
             host.WeakDelegate = impl;
@@ -516,7 +502,7 @@ public class CollectedImplDegradationTests : TestBase
     private static WeakReference AssignRaceAndRetainInternally(RaceDelegateHost host)
     {
         WeakReference? implRef = null;
-        RunOnRetiredThread(() =>
+        RunOnFinishedThread(() =>
         {
             var impl = new RaceDelegateImpl();
             host.WeakDelegate = impl;
@@ -529,7 +515,7 @@ public class CollectedImplDegradationTests : TestBase
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void AssignStoredAndDropImpl(ReverseInvariantHarness harness)
     {
-        RunOnRetiredThread(() =>
+        RunOnFinishedThread(() =>
         {
             var impl = new StoredReverseDelegateImpl();
             harness.StoredDelegate = impl;
