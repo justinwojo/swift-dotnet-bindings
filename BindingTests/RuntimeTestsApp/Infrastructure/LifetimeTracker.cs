@@ -249,6 +249,15 @@ public static class LifetimeTracker
             throw new AssertionException($"{context}: Expected {expected}, got {settled}");
     }
 
+    /// <summary>
+    /// Drains with <see cref="DrainCounter"/> until <paramref name="target"/>'s object has been
+    /// collected, and returns whether it was. The object must have been allocated by a
+    /// <see cref="RunIsolated{T}(Func{T})"/> churn: the drain cannot clear a stale word from a
+    /// live frame, so only the isolation keeps one from pinning the object.
+    /// </summary>
+    public static bool DrainUntilCollected(WeakReference target)
+        => DrainCounter(() => target.IsAlive ? 1 : 0) == 0;
+
     private static T DrainWhileAbove<T>(
         Func<T> drainAndRead, Func<T, int> liveOf, int target, int timeoutMs, bool requireFirstFollowUp)
     {

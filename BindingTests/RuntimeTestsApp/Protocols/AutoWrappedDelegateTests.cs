@@ -108,7 +108,7 @@ public class AutoWrappedDelegateTests : TestBase
     public void TestWeakSwiftStoreFollowsTheImplLifetime()
     {
         var monitor = new AutoWrappedMonitor();
-        var implRef = AssignWeakAndDispatchWhileHoldingImpl(monitor);
+        var implRef = RunOnFinishedThread(() => AssignWeakAndDispatchWhileHoldingImpl(monitor));
 
         // The implementation is now unreferenced by any live frame; the monitor is not.
         ForceGCThorough();
@@ -136,8 +136,7 @@ public class AutoWrappedDelegateTests : TestBase
         // Assign into the WEAK `delegate` slot only — no strong Swift retain anywhere.
         monitor.Delegate = impl;
 
-        // Collect from a worker thread so a stale conservative reference to the transient
-        // carrier in this frame cannot falsely keep it alive.
+        // Only the implementation's own lifetime may keep the carrier the assignment minted.
         ForceGCThorough();
 
         monitor.Fire();

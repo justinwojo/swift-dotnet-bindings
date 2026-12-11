@@ -61,20 +61,6 @@ public class ObjCNonRetainingSinkRootingTests : TestBase
         }
     }
 
-    /// <summary>
-    /// Runs <paramref name="action"/> on a worker thread and waits for it to exit, so every
-    /// reference the action touched dies with a stack frame that no longer exists when the
-    /// collection runs. A dead slot left behind in a still-live frame reads as a root under a
-    /// conservative stack scan, which would pin the very carrier under test.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void RunOnRetiredThread(Action action)
-    {
-        var worker = new System.Threading.Thread(() => action()) { IsBackground = true };
-        worker.Start();
-        worker.Join();
-    }
-
     // ---- The carrier follows the consumer's implementation ------------------
 
     /// <summary>
@@ -171,7 +157,7 @@ public class ObjCNonRetainingSinkRootingTests : TestBase
     private static WeakReference AssignObjCWeakAndDropImpl(ObjCReverseWeakSinkHarness harness)
     {
         WeakReference? implRef = null;
-        RunOnRetiredThread(() =>
+        RunOnFinishedThread(() =>
         {
             var impl = new ObjCWeakSinkDelegateImpl();
             harness.ObjcDelegate = impl;
@@ -217,7 +203,7 @@ public class ObjCNonRetainingSinkRootingTests : TestBase
     private static int AssignObjCWeakThenClearAndDrop(ObjCReverseWeakSinkHarness harness)
     {
         var whileAlive = 0;
-        RunOnRetiredThread(() =>
+        RunOnFinishedThread(() =>
         {
             var impl = new ObjCWeakSinkDelegateImpl();
             harness.ObjcDelegate = impl;

@@ -263,11 +263,8 @@ public class StringArgumentOwnershipTests : TestBase
 
     public void TestOptionalCallbackStringReleasesEscapingContext()
     {
-        var reference = InvokeUnstoredEscapingCallback();
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
-        AssertFalse(reference.IsAlive, "unstored optional escaping callback releases managed capture");
+        var reference = RunOnFinishedThread(InvokeUnstoredEscapingCallback);
+        AssertTrue(LifetimeTracker.DrainUntilCollected(reference), "unstored optional escaping callback releases managed capture");
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -287,11 +284,8 @@ public class StringArgumentOwnershipTests : TestBase
 
     public void TestOptionalCallbackStringThrowReleasesEscapingContext()
     {
-        var reference = InvokeThrowingEscapingCallback();
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
-        AssertFalse(reference.IsAlive, "throwing invocation releases optional escaping capture");
+        var reference = RunOnFinishedThread(InvokeThrowingEscapingCallback);
+        AssertTrue(LifetimeTracker.DrainUntilCollected(reference), "throwing invocation releases optional escaping capture");
     }
 
     public void TestOptionalCallbackStringMutationBeforeThrow()
