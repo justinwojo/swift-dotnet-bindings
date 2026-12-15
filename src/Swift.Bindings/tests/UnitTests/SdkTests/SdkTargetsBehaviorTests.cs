@@ -1998,8 +1998,14 @@ namespace BindingsGeneration.Tests
     {
         // ── Auto-detected dependency resolution behavioral tests ──
 
-        [Fact]
-        public void ResolveAutoDetectedDeps_FindsSiblingProject_InjectsProjectReference()
+        [Theory]
+        [InlineData(false, false, false)]
+        // The user references the sibling only for build order: an ordinary reference is not added beside it.
+        [InlineData(true, false, true)]
+        // The sibling supplies a declared dependency whose file name is not the module name.
+        [InlineData(true, true, false)]
+        public void ResolveAutoDetectedDeps_FindsSiblingProject_InjectsProjectReference(
+            bool buildOrderOnly, bool declared, bool warns)
         {
             SkipUnless(MsbuildAvailable.Value, "dotnet msbuild not available");
             // Resolution now runs in the generator's --resolve-auto-deps verb (Finding 1),
@@ -2055,6 +2061,8 @@ namespace BindingsGeneration.Tests
                   <PropertyGroup>
                     <TargetFramework>net10.0</TargetFramework>
                   </PropertyGroup>
+                  {(buildOrderOnly ? """<ItemGroup><ProjectReference Include="../PaymentSdkCore.Swift.iOS/PaymentSdkCore.Swift.iOS.csproj" ReferenceOutputAssembly="false" /></ItemGroup>""" : "")}
+                  {(declared ? """<ItemGroup><SwiftFrameworkDependency Include="../PaymentSdkCore.Swift.iOS/VendorCore.xcframework" /></ItemGroup>""" : "")}
                   <Import Project="{sdkTargetsPath}" />
                   <PropertyGroup>
                     <_SwiftBindingIntermediateDir>{intermediateDir}</_SwiftBindingIntermediateDir>
@@ -2080,7 +2088,9 @@ namespace BindingsGeneration.Tests
                 $"_ResolveSwiftAutoDetectedDependencies test failed.\nStdErr: {result.StdErr}\nStdOut: {result.StdOut}");
 
             var output = result.StdOut + "\n" + result.StdErr;
-            Assert.Contains("PaymentSdkCore.Swift.iOS.csproj", output);
+            var injected = "PROJREF_ITEM:" + Path.Combine(siblingDir, "PaymentSdkCore.Swift.iOS.csproj");
+            Assert.Equal(!buildOrderOnly, output.Contains(injected, StringComparison.Ordinal));
+            Assert.Equal(warns, output.Contains("warning SWIFTBIND080", StringComparison.Ordinal));
         }
 
         [Fact]

@@ -189,23 +189,28 @@ namespace BindingsGeneration.Tests
         /// A classic Objective-C binding project, with the name the SDK otherwise reserves for the
         /// companion it generates.
         /// </summary>
-        private void WriteForeignSibling() =>
+        private void WriteForeignSibling(string? targets = null) =>
             WriteProject("Common", $"""
                 <Project Sdk="Microsoft.NET.Sdk">
                   <PropertyGroup>
                     <TargetFramework>net10.0-ios</TargetFramework>
                   </PropertyGroup>
-                {DownloadTarget("BeforeBuild", "Common")}
+                {targets ?? DownloadTarget("BeforeBuild", "Common")}
                 {BuiltMarker}
                 </Project>
                 """, "Common.ObjC.iOS.csproj");
 
-        private string WriteDependent(string items)
+        private string WriteDependent(string items, string properties = "")
         {
-            var project = WriteBinding("Dependent", $"""<SwiftFramework Include="./Own.xcframework" />{items}""", ReaderProbes);
-            var copy = RunProcess("cp", $"-R \"{FixtureXcframework}\" \"{Path.Combine(Path.GetDirectoryName(project)!, "Own.xcframework")}\"");
-            Assert.Equal(0, copy.ExitCode);
+            var project = WriteBinding("Dependent", $"""<SwiftFramework Include="./Own.xcframework" />{items}""", ReaderProbes, properties);
+            CopyFixture("Dependent", "Own");
             return project;
+        }
+
+        private void CopyFixture(string project, string name)
+        {
+            var copy = RunProcess("cp", $"-R \"{FixtureXcframework}\" \"{Path.Combine(_tempDir, project, name + ".xcframework")}\"");
+            Assert.Equal(0, copy.ExitCode);
         }
 
         [Theory]
@@ -215,7 +220,7 @@ namespace BindingsGeneration.Tests
         [InlineData(false, """<ProjectReference Include="../Common/Common.csproj" />""" + SiblingXcframework)]
         // A project that only supplies the xcframework: a build-order reference, which adds no managed
         // reference and no second copy of the native library.
-        [InlineData(true, """<ProjectReference Include="../Common/Common.ObjC.iOS.csproj" ReferenceOutputAssembly="false" />""" + SiblingXcframework)]
+        [InlineData(true, BuildOrderReference + SiblingXcframework)]
         public void Dependent_SiblingXcframeworkSuppliedByItsBeforeBuild_IsThereBeforeTheFirstGeneration(bool foreign, string items)
         {
             if (foreign)
@@ -249,6 +254,92 @@ namespace BindingsGeneration.Tests
             Assert.Contains("'../Common/Common.xcframework'", output);
             Assert.Contains("""ReferenceOutputAssembly="false" />""", output);
             Assert.DoesNotContain(Downloaded, output);
+            Assert.DoesNotContain(Generated, output);
+        }
+
+        // ── A build-order reference supplies nothing but the build ──
+
+        private const string BuildOrderReference =
+            """<ProjectReference Include="../Common/Common.ObjC.iOS.csproj" ReferenceOutputAssembly="false" />""";
+
+        [Fact]
+        public void BuildOrderReference_UndeclaredXcframeworkInItsFolder_IsLeftAlone()
+        {
+            WriteForeignSibling();
+            CopyFixture("Common", "Undeclared");
+            var project = WriteDependent(BuildOrderReference + SiblingXcframework);
+
+            var (exitCode, output) = Dotnet("build", project);
+
+            Assert.True(exitCode == 0, output);
+            Assert.Contains("Common.xcframework", GeneratorCall(output, "Dependent"));
+            Assert.DoesNotContain("Undeclared.xcframework", output);
+        }
+
+        [Theory]
+        // An ordinary reference: the control that shows the dependent asks every question.
+        [InlineData("", true)]
+        [InlineData("ReferenceOutputAssembly=\"false\"", false)]
+        [InlineData("ReferenceOutputAssembly=\"False\"", false)]
+        // Also referenced without the attribute: the project is then more than a build-order reference.
+        [InlineData("ReferenceOutputAssembly=\"false\" /><ProjectReference Include=\"../Sibling/Sibling.csproj\"", true)]
+        public void BuildOrderReference_IsBuiltButAskedForNothing(string metadata, bool asked)
+        {
+            // Everything a dependent can take from a referenced binding, each behind its own target.
+            string[] questions =
+            [
+                "GetSwiftModuleDatabases", "GetSwiftTransitiveFrameworkDependencies",
+                "GetSwiftFrameworkSearchPaths", "GetSwiftObjCCompanionAssembly",
+            ];
+            WriteProject("Sibling", $"""
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>net10.0-ios</TargetFramework></PropertyGroup>
+                {string.Join("\n", questions.Select(q => $"""<Target Name="{q}"><Message Importance="High" Text="ASKED_{q}" /></Target>"""))}
+                {BuiltMarker}
+                </Project>
+                """);
+            // The stub generator compiles no wrapper; naming one is what makes the SDK collect the
+            // wrapper's search paths.
+            var project = WriteDependent($"""<ProjectReference Include="../Sibling/Sibling.csproj" {metadata} />""", """
+                <_SwiftBindingWrapperModuleName>DependentSwiftBindings</_SwiftBindingWrapperModuleName>
+                <SwiftWrapperRequired>false</SwiftWrapperRequired>
+                """);
+
+            var (exitCode, output) = Dotnet("build", project);
+
+            Assert.True(exitCode == 0, output);
+            Assert.Equal(1, Count(output, "SIBLING_BUILT"));
+            Assert.All(questions, q => Assert.Equal(asked, output.Contains("ASKED_" + q, StringComparison.Ordinal)));
+        }
+
+        [Fact]
+        public void BuildOrderReference_IsNoManagedReferenceForADynamicDependency()
+        {
+            // The stub generator reports no linkage, which the SDK treats as dynamic.
+            WriteForeignSibling();
+            var project = WriteDependent(BuildOrderReference
+                + """<SwiftFrameworkDependency Include="../Common/Common.xcframework" PackageId="Common" PackageVersion="1.0.0" />""");
+
+            var (exitCode, output) = Dotnet("build", project);
+
+            Assert.NotEqual(0, exitCode);
+            Assert.Contains("error SWIFTBIND081", output);
+        }
+
+        [Fact]
+        public void Dependent_ReferencedProjectFailsToSupplyTheXcframework_PointsAtItsBuildOutput()
+        {
+            WriteForeignSibling("""
+                  <Target Name="DownloadFile" BeforeTargets="BeforeBuild"><Error Text="DOWNLOAD_FAILED" /></Target>
+                """);
+            var project = WriteDependent(BuildOrderReference + SiblingXcframework);
+
+            var (exitCode, output) = Dotnet("build", project);
+
+            Assert.NotEqual(0, exitCode);
+            Assert.Matches(@"Common\.ObjC\.iOS\.csproj.* error .*DOWNLOAD_FAILED", output);
+            Assert.Contains("error SWIFTBIND148", output);
+            Assert.Contains("If the ProjectReference is already there, check the build output for errors from that project.", output);
             Assert.DoesNotContain(Generated, output);
         }
 
