@@ -2822,6 +2822,8 @@ namespace BindingsGeneration.Tests
                     <TargetFramework>net10.0</TargetFramework>
                   </PropertyGroup>
                   <Import Project="{sdkTargetsPath}" />
+                  <Target Name="_ValidateSwiftPackageItems" />
+                  <Target Name="_BuildSiblingSwiftBindingDeps" />
                   <Target Name="_SynthesizeAppleFrameworkXcframework" />
                   <Target Name="_DumpAppleFrameworkAbi" />
                   <Target Name="_CollectSwiftModuleDatabases" />
@@ -3114,11 +3116,8 @@ namespace BindingsGeneration.Tests
             // _BuildSiblingSwiftBindingDeps closes that by pre-building the sibling first.
             //
             // Drive the REAL _CollectSwiftModuleDatabases chain (not the pre-build target in
-            // isolation): _BuildSiblingSwiftBindingDeps gates its Condition on
-            // @(_UserProjectReference), which is populated by _DiscoverProjectReferenceDependencies
-            // running early via _ComputeSwiftFingerprint's BeforeTargets — exactly the ordering
-            // the pre-build target needs. Invoking the pre-build target alone would evaluate its
-            // Condition before that runs and skip it.
+            // isolation), so the test also holds the dependency that puts the pre-build ahead of
+            // the database scan.
 
             // A sibling "binding" project: a plain MSBuild project whose Build target echoes
             // a marker (a non-SDK <Project> so Targets="Build" hits our marker, not the MS default).
@@ -3140,13 +3139,10 @@ namespace BindingsGeneration.Tests
             var sdkTargetsPath = Path.Combine(FindRepoRoot(),
                 "src", "Swift.Bindings.Sdk", "Sdk", "Sdk.targets");
 
-            // Keep the REAL _DiscoverProjectReferenceDependencies (populates _UserProjectReference),
+            // Keep the REAL _CaptureUserProjectReferences (populates _UserProjectReference),
             // _DetectSwiftBindingTargetKind (sets the non-Apple kind), and _BuildSiblingSwiftBindingDeps.
             // Override the targets whose real bodies need an xcframework or reject the test TFM:
-            //   _ComputeSwiftFingerprint — empty body, but its BeforeTargets hooks
-            //     (_DiscoverProjectReferenceDependencies, _DetectSwiftBindingTargetKind) STILL fire,
-            //     which is exactly what populates _UserProjectReference + the kind before
-            //     _BuildSiblingSwiftBindingDeps's Condition is evaluated.
+            //   _ComputeSwiftFingerprint — would hash an xcframework that is not there.
             //   _DiscoverSwiftFrameworks — would error SWIFTBIND001 with no xcframework.
             //   _ValidateSwiftPackageItems — fires SWIFTBIND010 on the net10.0 test TFM.
             //   _DetectAppleFrameworkCrossModuleDeps — a _CollectSwiftModuleDatabases dep that
@@ -3319,7 +3315,7 @@ namespace BindingsGeneration.Tests
 
             // Neutralize the SDK targets whose real bodies need an xcframework or shell the
             // generator. Everything on the path under test stays real:
-            // _DiscoverProjectReferenceDependencies (populates _UserProjectReference),
+            // _CaptureUserProjectReferences (populates _UserProjectReference),
             // _BuildSiblingSwiftBindingDeps (the pre-build), and the stock
             // ResolveProjectReferences (the authoritative build).
             var project = $"""
